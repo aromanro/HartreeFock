@@ -371,15 +371,15 @@ void Test::TestIterationsAndPostHF(Systems::Molecule& molecule, HartreeFock::Har
 
 	file << "Total ECCSD(T): " << hartreeFock->GetTotalEnergy() + ((HartreeFock::RestrictedCCSD*)hartreeFock)->GetCCEnergy() + Te << std::endl;
 
-	Vector3D moment(hartreeFock->GetMoment()); // multiply with 2.541746473 for Debye
+	Vector3D moment(hartreeFock->GetMoment());
 
 	file << std::endl;
-	file << "Mu-x: " << moment.X << " au, " << moment.X * 2.541746473 << " D" << std::endl;
-	file << "Mu-y: " << moment.Y << " au, " << moment.Y * 2.541746473 << " D" << std::endl;
-	file << "Mu-z: " << moment.Z << " au, " << moment.Z * 2.541746473 << " D" << std::endl;
+	file << "Mu-x: " << moment.X << " au, " << moment.X * DebyePerAtomicUnit << " D" << std::endl;
+	file << "Mu-y: " << moment.Y << " au, " << moment.Y * DebyePerAtomicUnit << " D" << std::endl;
+	file << "Mu-z: " << moment.Z << " au, " << moment.Z * DebyePerAtomicUnit << " D" << std::endl;
 
 	const double total = moment.Length();
-	file << "Total dipole moment: " << total << " au, " << total * 2.541746473 << " D" << std::endl;
+	file << "Total dipole moment: " << total << " au, " << total * DebyePerAtomicUnit << " D" << std::endl;
 
 
 	// test CIS
@@ -650,12 +650,12 @@ void Test::TestWaterDipoleMoment(const std::string& fileName)
 	double E = hartreeFock->Calculate();
 	Vector3D scfMoment(hartreeFock->GetMoment());
 
-	file << "Scf Mu-x: " << scfMoment.X << " au, " << scfMoment.X * 2.541746473 << " D" << std::endl;
-	file << "Scf Mu-y: " << scfMoment.Y << " au, " << scfMoment.Y * 2.541746473 << " D" << std::endl;
-	file << "Scf Mu-z: " << scfMoment.Z << " au, " << scfMoment.Z * 2.541746473 << " D" << std::endl;
+	file << "Scf Mu-x: " << scfMoment.X << " au, " << scfMoment.X * DebyePerAtomicUnit << " D" << std::endl;
+	file << "Scf Mu-y: " << scfMoment.Y << " au, " << scfMoment.Y * DebyePerAtomicUnit << " D" << std::endl;
+	file << "Scf Mu-z: " << scfMoment.Z << " au, " << scfMoment.Z * DebyePerAtomicUnit << " D" << std::endl;
 
 	double total = scfMoment.Length();
-	file << "Scf Total dipole moment: " << total << " au, " << total * 2.541746473 << " D" << std::endl << std::endl;
+	file << "Scf Total dipole moment: " << total << " au, " << total * DebyePerAtomicUnit << " D" << std::endl << std::endl;
 
 	// the above method gives basically the same value as the following one (with numerical derivatives), if MP2 energy is not included
 	// that is, for STO3G basis and H2O molecule, the above gives 0.603521 au, the following gives 0.60352
@@ -722,12 +722,12 @@ void Test::TestWaterDipoleMoment(const std::string& fileName)
 	mu.Y += (Ey1 - Ey2) / deltaE2;
 	mu.Z += (Ez1 - Ez2) / deltaE2;
 
-	file << "Mu-x: " << mu.X << " au, " << mu.X * 2.541746473 << " D" << std::endl;
-	file << "Mu-y: " << mu.Y << " au, " << mu.Y * 2.541746473 << " D" << std::endl;
-	file << "Mu-z: " << mu.Z << " au, " << mu.Z * 2.541746473 << " D" << std::endl;
+	file << "Mu-x: " << mu.X << " au, " << mu.X * DebyePerAtomicUnit << " D" << std::endl;
+	file << "Mu-y: " << mu.Y << " au, " << mu.Y * DebyePerAtomicUnit << " D" << std::endl;
+	file << "Mu-z: " << mu.Z << " au, " << mu.Z * DebyePerAtomicUnit << " D" << std::endl;
 
 	total = mu.Length();
-	file << "Total dipole moment: " << total << " au, " << total * 2.541746473 << " D" << std::endl;
+	file << "Total dipole moment: " << total << " au, " << total * DebyePerAtomicUnit << " D" << std::endl;
 
 	file << std::endl;
 }

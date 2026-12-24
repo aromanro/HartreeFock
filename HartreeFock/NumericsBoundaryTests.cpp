@@ -1,6 +1,7 @@
 // Regression for Eigen allocations crossing the numerical-library boundary.
 #include "Basis.h"
 #include "ChemUtils.h"
+#include "Constants.h"
 #include "RestrictedHartreeFock.h"
 #include "UnrestrictedHartreeFock.h"
 #include "RestrictedCCSD.h"
@@ -12,6 +13,10 @@
 #include <type_traits>
 
 namespace {
+// The molecular energy tolerances are too loose to detect a stale conversion.
+static_assert(Hartree == 27.211386245981 && Bohr == 0.529177210544, "CODATA 2022 energy and length");
+static_assert(DebyePerAtomicUnit > 2.54174647146 && DebyePerAtomicUnit < 2.54174647148, "Dipole conversion");
+
 Systems::Molecule neutralAtom(const Chemistry::Basis& basis, unsigned int z)
 {
     Systems::Molecule mol;
@@ -94,9 +99,8 @@ struct UnrestrictedProbe : HartreeFock::UnrestrictedHartreeFock
 // Carrying the converged density along a scan must reach stretched geometries where the initial guess fails.
 void checkDensityReuse(const Chemistry::Basis& basis)
 {
-    constexpr double bohr = 0.529177210903;
     auto place = [](Systems::Molecule& mol, double angstroms) {
-        mol.atoms[1].SetPosition(Vector3D<double>(angstroms / bohr, 0., 0.));
+        mol.atoms[1].SetPosition(Vector3D<double>(angstroms / Bohr, 0., 0.));
     };
 
     auto hydrogenFluoride = diatomic(basis, 1, 9);
