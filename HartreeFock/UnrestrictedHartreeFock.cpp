@@ -8,7 +8,7 @@ namespace HartreeFock {
 
 
 	UnrestrictedHartreeFock::UnrestrictedHartreeFock(int iterations)
-		: HartreeFockAlgorithm(iterations), nrOccupiedLevelsPlus(0), nrOccupiedLevelsMinus(0), addAsymmetry(true), asymmetry(0.1)
+		: HartreeFockAlgorithm(iterations), nrOccupiedLevelsPlus(0), nrOccupiedLevelsMinus(0), addAsymmetry(true), asymmetry(0.1), startFromDensity(false)
 	{
 	}
 
@@ -19,6 +19,13 @@ namespace HartreeFock {
 
 	void UnrestrictedHartreeFock::Init(Systems::Molecule* molecule)
 	{
+		// must be done before the overlap changes
+		if (inited && converged)
+		{
+			convergedDensityPlus = OrthogonalizedDensity(DensityMatrixPlus);
+			convergedDensityMinus = OrthogonalizedDensity(DensityMatrixMinus);
+		}
+
 		HartreeFockAlgorithm::Init(molecule);
 		diisPlus.Clear();
 		diisMinus.Clear();
@@ -60,6 +67,20 @@ namespace HartreeFock {
 
 		occupiedPlus.resize(nrOccupiedLevelsPlus, true);
 		occupiedMinus.resize(nrOccupiedLevelsMinus, true);
+
+		Eigen::MatrixXd plus;
+		Eigen::MatrixXd minus;
+		startFromDensity = reuseDensity && RestoreDensity(convergedDensityPlus, nrOccupiedLevelsPlus, plus)
+			&& RestoreDensity(convergedDensityMinus, nrOccupiedLevelsMinus, minus)
+			// a spin symmetric density would never leave the symmetric solution,
+			// so keep using the asymmetric guess until the symmetry breaks
+			&& !(addAsymmetry && (plus - minus).norm() < 1E-3);
+
+		if (startFromDensity)
+		{
+			DensityMatrixPlus = plus;
+			DensityMatrixMinus = minus;
+		}
 	}
 
 
@@ -202,7 +223,7 @@ namespace HartreeFock {
 		// maybe I'll improve it later
 		// anyway, the slower part is dealing with electron-electron integrals
 
-		if (0 == iter)
+		if (0 == iter && !startFromDensity)
 		{
 			if (initGuess > 0)
 			{

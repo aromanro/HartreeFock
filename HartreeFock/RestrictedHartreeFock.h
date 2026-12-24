@@ -50,6 +50,9 @@ namespace HartreeFock {
 	protected:
 		DIIS<Eigen::MatrixXd> diis;
 
+		Eigen::MatrixXd convergedDensity; // the last one, in the orthonormal basis
+		bool startFromDensity;
+
 		void CalculateEnergy(const Eigen::VectorXd& eigenvals, const Eigen::MatrixXd& calcDensityMatrix/*, Eigen::MatrixXd& F*/);
 		void InitFockMatrix(int iter, Eigen::MatrixXd& FockMatrix) const;
 	};

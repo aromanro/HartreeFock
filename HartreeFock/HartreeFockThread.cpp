@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <stdexcept>
 
 #include "RestrictedHartreeFock.h"
@@ -108,6 +109,46 @@ void HartreeFockThread::Calculate() noexcept
 	--m_Doc->runningThreads;
 }
 
+void HartreeFockThread::SetBondLength(double length)
+{
+	const double dist = length / Bohr;
+
+	// adjust the molecule coordinates
+	if (molecule.atoms.size() <= 2)
+	{
+		molecule.atoms[0].position.X = -dist / 2.;
+		molecule.atoms[0].SetCenterForShells();
+		molecule.atoms[1].position.X = dist / 2.;
+		molecule.atoms[1].SetCenterForShells();
+	}
+	else
+	{
+		molecule.atoms[0].position.X = dist * cos(angle / 2.);
+		molecule.atoms[0].position.Y = dist * sin(angle / 2.);
+
+		molecule.atoms[2].position.X = molecule.atoms[0].position.X;
+		molecule.atoms[2].position.Y = -molecule.atoms[0].position.Y;
+
+		molecule.atoms[0].SetCenterForShells();
+		molecule.atoms[2].SetCenterForShells();
+	}
+}
+
+// Starting from the initial guess is not reliable for a stretched molecule, it might not converge
+// or it might reach a higher solution, which would then be followed for the whole interval.
+// So walk from the shortest bond with big steps, carrying the density along. The results are not kept.
+void HartreeFockThread::ApproachStart()
+{
+	const double bigStep = 0.5; // Angstroms
+
+	for (position = opt.XMinBondLength; !terminate && position < m_start - bigStep / 2.; position += bigStep)
+	{
+		SetBondLength(position);
+		algorithm->Init(&molecule);
+		algorithm->Calculate();
+	}
+}
+
 void HartreeFockThread::Scan()
 {
 	position = m_start;
@@ -115,36 +156,29 @@ void HartreeFockThread::Scan()
 		throw std::invalid_argument("The selected basis does not contain both requested elements.");
 	if (!SetAlgorithm(opt.alphaElectrons == opt.betaElectrons)) return;
 
-	for (; !terminate && position < m_end; position += m_step)
+	algorithm->reuseDensity = true;
+	ApproachStart();
+
+	for (position = m_start; !terminate && position < m_end; position += m_step)
 	{
-		const double dist = position / Bohr;
-
-		// adjust the molecule coordinates
-		if (molecule.atoms.size() <= 2)
-		{
-			molecule.atoms[0].position.X = -dist / 2.;
-			molecule.atoms[0].SetCenterForShells();
-			molecule.atoms[1].position.X = dist / 2.;
-			molecule.atoms[1].SetCenterForShells();
-		}
-		else
-		{
-			molecule.atoms[0].position.X = dist * cos(angle / 2.);
-			molecule.atoms[0].position.Y = dist * sin(angle / 2.);
-
-			molecule.atoms[2].position.X = molecule.atoms[0].position.X;
-			molecule.atoms[2].position.Y = -molecule.atoms[0].position.Y;
-
-			molecule.atoms[0].SetCenterForShells();
-			molecule.atoms[2].SetCenterForShells();
-		}
-
+		SetBondLength(position);
 		algorithm->Init(&molecule);
 		if (terminate) return;
-		const double result = algorithm->CalculateWithOptionalMp2(opt.computePostHF);
-		if (terminate) return;
-		if (!std::isfinite(result) || !std::isfinite(algorithm->HOMOEnergy))
-			throw std::runtime_error("The solver returned a non-finite energy.");
+
+		double result = 0;
+		try {
+			result = algorithm->CalculateWithOptionalMp2(opt.computePostHF);
+			if (terminate) return;
+			if (!std::isfinite(result) || !std::isfinite(algorithm->HOMOEnergy))
+				throw std::runtime_error("The solver returned a non-finite energy.");
+		}
+		catch (const std::runtime_error& e) {
+			// One bad geometry must not discard the others. Leave the point out and report a convergence problem.
+			if (!skipped[0])
+				std::snprintf(skipped, sizeof(skipped), "The first failure is at bond length %.8g angstrom. %s", position, e.what());
+			converged = false;
+			continue;
+		}
 
 		if (!algorithm->converged) converged = false;
 		results.emplace_back(position, result * Hartree, algorithm->HOMOEnergy * Hartree);
@@ -176,11 +210,17 @@ double HartreeFockThread::ComputeAtom(const Systems::AtomWithShells& atom)
 	molecule.Init();
 	algorithm->Init(&molecule);
 	if (terminate) return 0;
-	const double result = algorithm->CalculateWithOptionalMp2(opt.computePostHF);
-	if (terminate) return 0;
-	if (!std::isfinite(result))
-		throw std::runtime_error("The solver returned a non-finite energy.");
 
-	if (!algorithm->converged) converged = false;
+	double result = 0;
+	try {
+		result = algorithm->CalculateWithOptionalMp2(opt.computePostHF);
+	}
+	catch (const std::runtime_error&) {
+		// Only the binding energy needs the atoms, the scan results are still good.
+		result = std::numeric_limits<double>::quiet_NaN();
+	}
+	if (terminate) return 0;
+
+	if (!algorithm->converged || !std::isfinite(result)) converged = false;
 	return result * Hartree;
 }

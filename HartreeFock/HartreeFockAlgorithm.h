@@ -67,6 +67,10 @@ namespace HartreeFock {
 
 		int normalIterAfterDIIS;
 
+		// If set, Init starts from the last converged density instead of the initial guess.
+		// Meant for scans over geometries. Ignored if the basis size or the electron count changed.
+		bool reuseDensity;
+
 		HartreeFockAlgorithm(int iterations = 3000);
 		virtual ~HartreeFockAlgorithm();
 		
@@ -122,6 +126,12 @@ namespace HartreeFock {
 		virtual Vector3D<double> GetMoment() const = 0;
 
 	protected:
+		// The density in the orthonormal basis, S^1/2 * P * S^1/2
+		Eigen::MatrixXd OrthogonalizedDensity(const Eigen::MatrixXd& density) const;
+		// Goes back to the AO basis using the current overlap, so the density stays idempotent
+		// and keeps its electrons although the geometry changed
+		bool RestoreDensity(const Eigen::MatrixXd& orthogonalized, double electrons, Eigen::MatrixXd& density) const;
+
 		static double DiffDensityMatrices(const Eigen::MatrixXd& oldP, const Eigen::MatrixXd& newP);
 		void NormalizeC(Eigen::MatrixXd& C, const std::vector<bool>& occupied);
 

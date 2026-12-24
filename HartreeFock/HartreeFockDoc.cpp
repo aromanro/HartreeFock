@@ -29,6 +29,7 @@
 #include "HartreeFockView.h"
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 #include <propkey.h>
@@ -451,6 +452,15 @@ void CHartreeFockDoc::StopThreads(bool cancel)
 			results.insert(results.end(), thrd->results.begin(), thrd->results.end());
 			if (!thrd->Converged()) convergenceProblem = true;
 		}
+
+		if (results.empty()) {
+			for (const auto& thrd : threadsList) {
+				if (*thrd->SkippedMessage()) {
+					failure = L"The calculation failed for all bond lengths. " + CString(thrd->SkippedMessage());
+					break;
+				}
+			}
+		}
 	}
 
 	threadsList.clear();
@@ -542,6 +552,9 @@ void CHartreeFockDoc::SetChartData()
 
 		for (auto val : results)
 		{
+			// without the atoms there is no binding energy
+			if (2 == options.DisplayHOMOEnergy && !std::isfinite(convAtomsEnergy)) break;
+
 			if (options.displayHartrees) 
 			{
 				std::get<1>(val) /= Hartree;
@@ -605,7 +618,8 @@ void CHartreeFockDoc::SetChartTitle()
 	else
 		title += L" Binding Energy";
 
-	if (convergenceProblem) title += L" (convergence issues)";
+	if (2 == options.DisplayHOMOEnergy && !std::isfinite(atomsEnergy)) title += L" (atoms calculation failed)";
+	else if (convergenceProblem) title += L" (convergence issues)";
 
 	m_Chart.title = title;
 }

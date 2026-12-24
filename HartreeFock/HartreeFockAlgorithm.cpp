@@ -10,7 +10,7 @@ namespace HartreeFock {
 
 	HartreeFockAlgorithm::HartreeFockAlgorithm(int iterations)
 		: totalEnergy(std::numeric_limits<double>::infinity()), mp2Energy(0), nuclearRepulsionEnergy(0), nuclearElectricFieldEnergy(0), numberOfOrbitals(0),  maxIterations(iterations), inited(false), alpha(0.75), initGuess(0.75), terminate(false), converged(false),
-		HOMOEnergy(0), lastErrorEst(0), UseDIIS(true), maxDIISiterations(1000), normalIterAfterDIIS(500)
+		HOMOEnergy(0), lastErrorEst(0), UseDIIS(true), maxDIISiterations(1000), normalIterAfterDIIS(500), reuseDensity(false)
 	{
 	}
 
@@ -195,6 +195,23 @@ namespace HartreeFock {
 			converged = std::abs(prevEnergy - curEnergy) <= energyConvergenceDIIS
 				&& rmsD < rmsDConvergence;
 		} while (!converged && iter < maxIterations);
+	}
+
+
+	Eigen::MatrixXd HartreeFockAlgorithm::OrthogonalizedDensity(const Eigen::MatrixXd& density) const
+	{
+		const Eigen::MatrixXd sqrtS = V * overlapMatrix.matrix; // S^-1/2 * S
+
+		return sqrtS * density * sqrtS.transpose();
+	}
+
+	bool HartreeFockAlgorithm::RestoreDensity(const Eigen::MatrixXd& orthogonalized, double electrons, Eigen::MatrixXd& density) const
+	{
+		if (orthogonalized.rows() != V.rows() || !(std::abs(orthogonalized.trace() - electrons) < 1E-6)) return false;
+
+		density = V * orthogonalized * Vt;
+
+		return true;
 	}
 
 

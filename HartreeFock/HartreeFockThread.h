@@ -49,6 +49,7 @@ public:
 	void Terminate();
 	bool Converged() const;
 	const char* FailureMessage() const { return failure; } // Read after join().
+	const char* SkippedMessage() const { return skipped; } // The first point left out. Read after join().
 
 	bool computeFirstAtom;
 	bool computeSecondAtom;
@@ -58,10 +59,13 @@ public:
 
 private:
 	char failure[512] = {};
+	char skipped[512] = {};
 	double position = 0;
 	unsigned int atomicNumber = 0;
 
 	bool SetAlgorithm(bool restricted);
+	void SetBondLength(double length);
+	void ApproachStart();
 	void Scan();
 	double ComputeAtom(const Systems::AtomWithShells& atom);
 };

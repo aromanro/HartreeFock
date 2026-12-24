@@ -74,6 +74,91 @@ void checkAtomicScf(const Chemistry::Basis& basis)
         throw std::runtime_error("RHF DIIS energy differs from the final determinant");
 }
 
+Systems::Molecule diatomic(const Chemistry::Basis& basis, unsigned int z1, unsigned int z2)
+{
+    Systems::Molecule mol;
+    for (unsigned int z : {z1, z2})
+        for (const auto& atom : basis.atoms)
+            if (atom.Z == z) { mol.atoms.push_back(atom); break; }
+    if (mol.atoms.size() != 2) throw std::runtime_error("Diatomic test basis missing");
+    mol.alphaElectrons = mol.betaElectrons = (z1 + z2) / 2;
+    mol.Init();
+    return mol;
+}
+
+struct UnrestrictedProbe : HartreeFock::UnrestrictedHartreeFock
+{
+    using HartreeFock::UnrestrictedHartreeFock::startFromDensity;
+};
+
+// Carrying the converged density along a scan must reach stretched geometries where the initial guess fails.
+void checkDensityReuse(const Chemistry::Basis& basis)
+{
+    constexpr double bohr = 0.529177210903;
+    auto place = [](Systems::Molecule& mol, double angstroms) {
+        mol.atoms[1].SetPosition(Vector3D<double>(angstroms / bohr, 0., 0.));
+    };
+
+    auto hydrogenFluoride = diatomic(basis, 1, 9);
+    HartreeFock::RestrictedHartreeFock r;
+    r.alpha = 0.3;
+    r.initGuess = 1.75;
+    r.normalIterAfterDIIS = 0;
+    r.reuseDensity = true;
+    double e = 0.;
+    for (double distance : {0.9, 1.4, 1.9, 2.4, 2.9}) {
+        place(hydrogenFluoride, distance);
+        r.Init(&hydrogenFluoride);
+        e = r.Calculate();
+        const Eigen::MatrixXd spin = 0.5 * r.DensityMatrix;
+        const double direct = directEnergy(r, spin, spin) + hydrogenFluoride.NuclearRepulsionEnergy();
+        if (!r.converged || !(std::abs(e - direct) < 1e-8))
+            throw std::runtime_error("Stretched HF molecule did not converge from the previous density");
+    }
+    // Reference from a fine scan which had 0.03 angstrom between the points.
+    if (!(std::abs(e + 98.122949474) < 1e-7))
+        throw std::runtime_error("Incorrect stretched HF molecule energy");
+
+    // A different basis size must fall back to the initial guess.
+    auto hydrogen = diatomic(basis, 1, 1);
+    place(hydrogen, 0.7);
+    r.Init(&hydrogen);
+    if (!(std::abs(r.Calculate() + 1.117349035) < 1e-7) || !r.converged)
+        throw std::runtime_error("A density for another molecule was reused");
+
+    // Starting from the symmetric solution, the spin symmetry still has to break when the bond is stretched.
+    // The steps are small on purpose, bigger ones might break it by accident.
+    UnrestrictedProbe u;
+    u.alpha = 0.3;
+    u.initGuess = 1.75;
+    u.normalIterAfterDIIS = 0;
+    u.addAsymmetry = true;
+    u.reuseDensity = true;
+    for (double distance : {0.7, 0.9, 1.1, 1.3, 1.5, 1.7}) {
+        place(hydrogen, distance);
+        u.Init(&hydrogen);
+        e = u.Calculate();
+        if (!u.converged) throw std::runtime_error("UHF H2 scan did not converge");
+    }
+    if (!(std::abs(e + 0.945042229) < 1e-7))
+        throw std::runtime_error("UHF H2 scan kept the spin symmetric solution");
+
+    // The symmetry is broken now, so the density is used.
+    place(hydrogen, 1.9);
+    u.Init(&hydrogen);
+    if (!u.startFromDensity || !(std::abs(u.Calculate() + 0.938948134) < 1e-7) || !u.converged)
+        throw std::runtime_error("UHF H2 did not continue from the previous density");
+
+    // Same basis size, but one electron less.
+    place(hydrogen, 0.7);
+    hydrogen.betaElectrons = 0;
+    u.Init(&hydrogen);
+    if (u.startFromDensity)
+        throw std::runtime_error("A density with another electron count was reused");
+    if (!(std::abs(u.Calculate() + 0.521885562) < 1e-7) || !u.converged)
+        throw std::runtime_error("Incorrect H2+ energy after a scan");
+}
+
 void checkPostHF(Systems::Molecule& molecule)
 {
     struct Probe : HartreeFock::RestrictedHartreeFock {
@@ -160,6 +245,7 @@ int main(int argc, char** argv)
         molecule.alphaElectrons=molecule.betaElectrons=1;
         molecule.Init();
         checkAtomicScf(basis);
+        checkDensityReuse(basis);
         checkPostHF(molecule);
         auto run=[&](auto& hf) {
             hf.Init(&molecule);

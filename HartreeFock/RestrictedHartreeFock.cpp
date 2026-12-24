@@ -7,7 +7,7 @@ namespace HartreeFock {
 
 
 	RestrictedHartreeFock::RestrictedHartreeFock(int iterations)
-		: HartreeFockAlgorithm(iterations), nrOccupiedLevels(0)
+		: HartreeFockAlgorithm(iterations), nrOccupiedLevels(0), startFromDensity(false)
 	{
 	}
 
@@ -19,6 +19,9 @@ namespace HartreeFock {
 
 	void RestrictedHartreeFock::Init(Systems::Molecule* molecule)
 	{
+		// must be done before the overlap changes
+		if (inited && converged) convergedDensity = OrthogonalizedDensity(DensityMatrix);
+
 		HartreeFockAlgorithm::Init(molecule);
 		diis.Clear();
 
@@ -33,6 +36,8 @@ namespace HartreeFock {
 		if (nrOccupiedLevels > static_cast<unsigned int>(numberOfOrbitals)) nrOccupiedLevels = numberOfOrbitals;
 
 		occupied.resize(nrOccupiedLevels, true);
+
+		startFromDensity = reuseDensity && RestoreDensity(convergedDensity, 2. * nrOccupiedLevels, DensityMatrix);
 	}
 
 	bool RestrictedHartreeFock::DIISStep(int iter, Eigen::MatrixXd& FockMatrix)
@@ -176,7 +181,7 @@ namespace HartreeFock {
 		// maybe I'll improve it later
 		// anyway, the slower part is dealing with electron-electron integrals
 
-		if (0 == iter)
+		if (0 == iter && !startFromDensity)
 		{
 			if (initGuess > 0)
 			{
