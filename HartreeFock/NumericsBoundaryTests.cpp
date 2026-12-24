@@ -116,7 +116,56 @@ int main(int argc, char** argv)
         const double ccMP2=cc.MP2EnergyFromt4();
         if (!std::isfinite(ccMP2) || std::abs(ccMP2-cc.CalculateMp2Energy())>1E-8)
             throw std::runtime_error("CCSD initial-amplitude boundary test failed");
-        std::cout << "Allocation, RHF/UHF, MP2, CIS, and CCSD initialization passed\n";
+
+        // Verify GaussianOrbital::getGradient and getLaplacian (including axial/nodal points where R components are 0)
+        {
+            const Vector3D<double> center(0.3, -0.5, 0.7);
+            const std::vector<Vector3D<double>> testPts = {
+                center,                                    // exact origin (R = 0)
+                center + Vector3D<double>(0.8, 0.0, 0.0),  // Lebedev axial point (R.Y = R.Z = 0)
+                center + Vector3D<double>(0.0, -0.6, 0.0), // Lebedev axial point (R.X = R.Z = 0)
+                center + Vector3D<double>(0.0, 0.0, 1.1),  // Lebedev axial point (R.X = R.Y = 0)
+                center + Vector3D<double>(0.4, -0.3, 0.0), // nodal plane (R.Z = 0)
+                center + Vector3D<double>(0.4, -0.3, 0.5)  // general 3D point
+            };
+            const double h = 1e-5;
+            for (unsigned int L = 0; L <= 3; ++L) {
+                for (unsigned int l = 0; l <= L; ++l) {
+                    for (unsigned int m = 0; m <= L - l; ++m) {
+                        const unsigned int n = L - l - m;
+                        Orbitals::GaussianOrbital g;
+                        g.center = center;
+                        g.alpha = 1.35;
+                        g.coefficient = 0.75;
+                        g.angularMomentum = Orbitals::QuantumNumbers::QuantumNumbers(l, m, n);
+                        g.Normalize();
+
+                        for (const auto& pt : testPts) {
+                            const Vector3D<double> grad = g.getGradient(pt);
+                            const double lap = g.getLaplacian(pt);
+                            if (!std::isfinite(grad.X) || !std::isfinite(grad.Y) || !std::isfinite(grad.Z) || !std::isfinite(lap))
+                                throw std::runtime_error("Non-finite GaussianOrbital gradient or Laplacian");
+
+                            const double gx = (g(pt + Vector3D<double>(h, 0, 0)) - g(pt - Vector3D<double>(h, 0, 0))) / (2. * h);
+                            const double gy = (g(pt + Vector3D<double>(0, h, 0)) - g(pt - Vector3D<double>(0, h, 0))) / (2. * h);
+                            const double gz = (g(pt + Vector3D<double>(0, 0, h)) - g(pt - Vector3D<double>(0, 0, h))) / (2. * h);
+                            const double g0 = g(pt);
+                            const double lapFD = (
+                                g(pt + Vector3D<double>(h, 0, 0)) + g(pt - Vector3D<double>(h, 0, 0)) +
+                                g(pt + Vector3D<double>(0, h, 0)) + g(pt - Vector3D<double>(0, h, 0)) +
+                                g(pt + Vector3D<double>(0, 0, h)) + g(pt - Vector3D<double>(0, 0, h)) - 6. * g0) / (h * h);
+
+                            const double gradErr = std::max({ std::abs(grad.X - gx), std::abs(grad.Y - gy), std::abs(grad.Z - gz) });
+                            const double lapErr = std::abs(lap - lapFD);
+                            if (gradErr > 1e-7 || lapErr > 1e-5)
+                                throw std::runtime_error("GaussianOrbital gradient/Laplacian FD mismatch");
+                        }
+                    }
+                }
+            }
+        }
+
+        std::cout << "Allocation, RHF/UHF, MP2, CIS, CCSD, and GaussianOrbital derivative tests passed\n";
         return 0;
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n'; return 1;

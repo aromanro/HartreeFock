@@ -12,6 +12,20 @@
 
 namespace Orbitals {
 
+	namespace {
+		inline double intPow(double x, unsigned int p) noexcept
+		{
+			double res = 1.0;
+			while (p > 0)
+			{
+				if (p & 1u) res *= x;
+				x *= x;
+				p >>= 1u;
+			}
+			return res;
+		}
+	}
+
 	double GaussianOrbital::getCoefficient() const noexcept
 	{
 		return coefficient;
@@ -33,111 +47,59 @@ namespace Orbitals {
 	{
 		const Vector3D R(r - center);
 
-		return coeffProdNorm * pow(R.X, angularMomentum.l) * pow(R.Y, angularMomentum.m) *  pow(R.Z, angularMomentum.n) * exp(-alpha * R * R);
+		return coeffProdNorm * intPow(R.X, angularMomentum.l) * intPow(R.Y, angularMomentum.m) * intPow(R.Z, angularMomentum.n) * std::exp(-alpha * (R * R));
 	}
 
 	Vector3D<double> GaussianOrbital::getGradient(const Vector3D<double>& r) const noexcept
 	{
 		const Vector3D R(r - center);
+		const double pref = coeffProdNorm * std::exp(-alpha * (R * R));
+		const double twoAlpha = 2. * alpha;
 
-		const double pRX = pow(R.X, angularMomentum.l);
-		const double pRY = pow(R.Y, angularMomentum.m);
-		const double pRZ = pow(R.Z, angularMomentum.n);
-		const double powProd = pRX * pRY * pRZ;
-		const double expaR2 = exp(-alpha * R * R);
+		const unsigned int l = angularMomentum.l;
+		const unsigned int m = angularMomentum.m;
+		const unsigned int n = angularMomentum.n;
 
-		const Vector3D eD(-alpha * 2. * R);
+		const double pRX = intPow(R.X, l);
+		const double pRY = intPow(R.Y, m);
+		const double pRZ = intPow(R.Z, n);
 
-		double valX = eD.X;
-		if (angularMomentum.l > 0)
-			valX += static_cast<double>(angularMomentum.l) / R.X;
+		const double dRX = (l > 0 ? static_cast<double>(l) * intPow(R.X, l - 1) : 0.0) - twoAlpha * pRX * R.X;
+		const double dRY = (m > 0 ? static_cast<double>(m) * intPow(R.Y, m - 1) : 0.0) - twoAlpha * pRY * R.Y;
+		const double dRZ = (n > 0 ? static_cast<double>(n) * intPow(R.Z, n - 1) : 0.0) - twoAlpha * pRZ * R.Z;
 
-		double valY = eD.Y;
-		if (angularMomentum.m > 0)
-			valY += static_cast<double>(angularMomentum.m) / R.Y;
-
-		double valZ = eD.Z;
-		if (angularMomentum.n > 0)
-			valZ += static_cast<double>(angularMomentum.n) / R.Z;
-
-		return coeffProdNorm * expaR2 * powProd * Vector3D(valX, valY, valZ);
-
-		// Numerical, for tests:
-		/*
-		double h = 0.0001;
-
-		double val = operator()(r);
-
-		double dx = (operator()(Vector3D<double>(r.X + h, r.Y, r.Z)) - val) / h;
-		double dy = (operator()(Vector3D<double>(r.X, r.Y + h, r.Z)) - val) / h;
-		double dz = (operator()(Vector3D<double>(r.X, r.Y, r.Z + h)) - val) / h;
-
-		return Vector3D<double>(dx, dy, dz);
-		*/
+		return Vector3D<double>(
+			pref * dRX * pRY * pRZ,
+			pref * pRX * dRY * pRZ,
+			pref * pRX * pRY * dRZ);
 	}
 
 	double GaussianOrbital::getLaplacian(const Vector3D<double>& r) const noexcept
 	{
 		const Vector3D R(r - center);
+		const double r2 = R * R;
+		const double pref = coeffProdNorm * std::exp(-alpha * r2);
+		const double twoAlpha = 2. * alpha;
 
-		const double pRX = pow(R.X, angularMomentum.l);
-		const double pRY = pow(R.Y, angularMomentum.m);
-		const double pRZ = pow(R.Z, angularMomentum.n);
-		const double powProd = pRX * pRY * pRZ;
-		const double expaR2 = exp(-alpha * R * R);
+		const unsigned int l = angularMomentum.l;
+		const unsigned int m = angularMomentum.m;
+		const unsigned int n = angularMomentum.n;
 
-		const double twoalpha = 2. * alpha;
-		const Vector3D eD(-twoalpha * R);
+		const double pRX = intPow(R.X, l);
+		const double pRY = intPow(R.Y, m);
+		const double pRZ = intPow(R.Z, n);
 
-		double valX = eD.X;
-		if (angularMomentum.l > 0)
-			valX += static_cast<double>(angularMomentum.l) / R.X;
-		valX *= -R.X * twoalpha;
+		const double totalL = static_cast<double>(l + m + n);
+		double lap = (twoAlpha * twoAlpha * r2 - twoAlpha * (2. * totalL + 3.)) * pRX * pRY * pRZ;
 
-		double valY = eD.Y;
-		if (angularMomentum.m > 0)
-			valY += static_cast<double>(angularMomentum.m) / R.Y;
-		valY *= -R.Y * twoalpha;
+		if (l > 1)
+			lap += static_cast<double>(l * (l - 1)) * intPow(R.X, l - 2) * pRY * pRZ;
+		if (m > 1)
+			lap += static_cast<double>(m * (m - 1)) * pRX * intPow(R.Y, m - 2) * pRZ;
+		if (n > 1)
+			lap += static_cast<double>(n * (n - 1)) * pRX * pRY * intPow(R.Z, n - 2);
 
-		double valZ = eD.Z;
-		if (angularMomentum.n > 0)
-			valZ += static_cast<double>(angularMomentum.n) / R.Z;
-		valZ *= -R.Z * twoalpha;
-
-		double valX2 = -twoalpha * (angularMomentum.l + 1.);
-		if (angularMomentum.l > 1)
-			valX2 += static_cast<double>(angularMomentum.l)* (angularMomentum.l - 1.) / (R.X * R.X);
-
-		double valY2 = -twoalpha * (angularMomentum.m + 1.);
-		if (angularMomentum.m > 1)
-			valY2 += static_cast<double>(angularMomentum.m)* (angularMomentum.m - 1.) / (R.Y * R.Y);
-
-		double valZ2 = -twoalpha * (angularMomentum.n + 1.);
-		if (angularMomentum.n > 1)
-			valZ2 += static_cast<double>(angularMomentum.n)* (angularMomentum.n - 1.) / (R.Z * R.Z);
-
-		return (valX + valX2 + valY + valY2 + valZ + valZ2) * coeffProdNorm * powProd * expaR2;
-
-		/*
-		double h = 0.0001;
-		double h2 = h * h;
-
-		double val = operator()(r);
-
-		double d2x = operator()(Vector3D<double>(r.X + h, r.Y, r.Z));
-		double d2y = operator()(Vector3D<double>(r.X, r.Y + h, r.Z));
-		double d2z = operator()(Vector3D<double>(r.X, r.Y, r.Z + h));
-
-		d2x += operator()(Vector3D<double>(r.X - h, r.Y, r.Z)) - 2. * val;
-		d2y += operator()(Vector3D<double>(r.X, r.Y - h, r.Z)) - 2. * val;
-		d2z += operator()(Vector3D<double>(r.X, r.Y, r.Z - h)) - 2. * val;
-
-		d2x /= h2;
-		d2y /= h2;
-		d2z /= h2;
-
-		return d2x + d2y + d2z;
-		*/
+		return pref * lap;
 	}
 
 	Vector3D<double> GaussianOrbital::ProductCenter(const GaussianOrbital& other) const noexcept
