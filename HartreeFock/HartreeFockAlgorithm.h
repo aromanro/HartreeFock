@@ -73,6 +73,8 @@ namespace HartreeFock {
 		virtual void Init(Systems::Molecule* molecule);
 
 		double Calculate();
+		// A cancelled calculation returns its last HF estimate, never a partial MP2 result.
+		double CalculateWithOptionalMp2(bool includeMp2);
 		
 		virtual double Step(int iter) = 0;
 		

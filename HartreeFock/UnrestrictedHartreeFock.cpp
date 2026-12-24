@@ -20,6 +20,8 @@ namespace HartreeFock {
 	void UnrestrictedHartreeFock::Init(Systems::Molecule* molecule)
 	{
 		HartreeFockAlgorithm::Init(molecule);
+		diisPlus.Clear();
+		diisMinus.Clear();
 
 
 		DensityMatrixPlus = Eigen::MatrixXd::Zero(h.rows(), h.cols());
@@ -178,7 +180,8 @@ namespace HartreeFock {
 		// go to the next density matrices
 		// use mixing if alpha is set less then one
 		
-		if (UsedDIIS)
+		// Never damp the initial densities against empty spin channels.
+		if (iter == 0 || UsedDIIS)
 		{
 			DensityMatrixPlus = newDensityMatrixPlus;
 			DensityMatrixMinus = newDensityMatrixMinus;
@@ -305,6 +308,7 @@ namespace HartreeFock {
     {
         if (!std::isfinite(minimumGap) || minimumGap < 0.)
             throw std::invalid_argument("Invalid MP2 minimum denominator");
+        mp2Energy = 0.;
         // Separate caches are essential: their keys contain orbital indices,
         // not coefficients. Reusing an alpha cache for beta integrals is wrong.
         GaussianIntegrals::MolecularOrbitalsIntegralsRepository aa(integralsRepository),
@@ -327,6 +331,7 @@ namespace HartreeFock {
                 for (int j=0;j<numberOfOrbitals;++j) if (occupied(occ2,j) && (up!=tau || i<j))
                     for (int a=0;a<numberOfOrbitals;++a) if (!occupied(occ1,a))
                         for (int b=0;b<numberOfOrbitals;++b) if (!occupied(occ2,b) && (up!=tau || a<b)) {
+                            if (terminate) return 0.;
                             const double denominator=eps1(i)+eps2(j)-eps1(a)-eps2(b);
                             if (!std::isfinite(denominator) || denominator>=-minimumGap)
                                 throw std::runtime_error("UHF MP2 occupied-virtual denominator is too small or inverted");
@@ -338,6 +343,7 @@ namespace HartreeFock {
                             if (emit) emit(up,tau,i,j,a,b,amplitude);
                         }
         }
+        if (terminate) return 0.;
         if (!std::isfinite(energy)) throw std::runtime_error("Non-finite UHF MP2 energy");
         return mp2Energy=energy;
     }

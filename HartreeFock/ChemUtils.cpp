@@ -3,6 +3,7 @@
 
 #include <cassert>
 #include <iterator>
+#include <stdexcept>
 
 namespace Chemistry {
 
@@ -50,8 +51,8 @@ namespace Chemistry {
 		static_assert(std::size(atoms) == std::size(unpairedElectrons),
 			"atoms and unpairedElectrons lookup tables must have the same length");
 
-		if (0 == Z) return 0;
-		if (Z > _countof(unpairedElectrons)) return Z % 2;
+		if (Z == 0 || Z > std::size(unpairedElectrons))
+			throw std::out_of_range("No ground-state spin data for atomic number " + std::to_string(Z));
 
 		return unpairedElectrons[Z - 1];
 	}

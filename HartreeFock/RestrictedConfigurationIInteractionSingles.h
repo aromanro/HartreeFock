@@ -2,6 +2,7 @@
 
 #include "RestrictedHartreeFock.h"
 #include "SpinOrbitalsElectronElectronIntegralsRepository.h"
+#include <memory>
 
 namespace HartreeFock {
 
@@ -9,7 +10,7 @@ namespace HartreeFock {
 	{
 	public:
 		RestrictedConfigurationIInteractionSingles(RestrictedHartreeFock* hf = nullptr);
-		virtual ~RestrictedConfigurationIInteractionSingles();
+		virtual ~RestrictedConfigurationIInteractionSingles() = default;
 
 		bool Init();
 
@@ -233,23 +234,25 @@ namespace HartreeFock {
 			return i == j ? 1 : 0;
 		}
 
-		inline Eigen::MatrixXd getSpinOrbitalFockMatrix() const
+		inline Eigen::MatrixXd getSpinOrbitalFockMatrix(const Eigen::MatrixXd& core,
+			const GaussianIntegrals::SpinOrbitalsElectronElectronIntegralsRepository& integrals) const
 		{
-			Eigen::MatrixXd spinOrbitalFockMatrix(numberOfSpinOrbitals, numberOfSpinOrbitals);
+			const int size = 2 * m_HartreeFock->numberOfOrbitals;
+			Eigen::MatrixXd spinOrbitalFockMatrix(size, size);
 
-			for (int p = 0; p < numberOfSpinOrbitals; ++p)
+			for (int p = 0; p < size; ++p)
 			{
 				const int hp = p / 2;
 
-				for (int q = 0; q < numberOfSpinOrbitals; ++q)
+				for (int q = 0; q < size; ++q)
 				{
-					spinOrbitalFockMatrix(p, q) = (p % 2 == q % 2 ? 1 : 0) * FockMatrixMO(hp, q / 2);
-					for (int m = 0; m < numberOfSpinOrbitals; ++m)
+					spinOrbitalFockMatrix(p, q) = (p % 2 == q % 2 ? 1 : 0) * core(hp, q / 2);
+					for (int m = 0; m < size; ++m)
 					{
 						const int hm = m / 2;
 						if (hm >= m_HartreeFock->occupied.size() || !m_HartreeFock->occupied[hm]) continue; // only occupied
 
-						spinOrbitalFockMatrix(p, q) += (*m_spinOrbitalBasisIntegrals)(p, m, q, m);
+						spinOrbitalFockMatrix(p, q) += integrals(p, m, q, m);
 					}
 				}
 			}
@@ -318,10 +321,9 @@ namespace HartreeFock {
 		int numberOfOccupiedSpinOrbitals;
 
 
-		GaussianIntegrals::MolecularOrbitalsIntegralsRepository* m_molecularEEintegrals;
-		GaussianIntegrals::SpinOrbitalsElectronElectronIntegralsRepository* m_spinOrbitalBasisIntegrals;
+		std::unique_ptr<GaussianIntegrals::MolecularOrbitalsIntegralsRepository> m_molecularEEintegrals;
+		std::unique_ptr<GaussianIntegrals::SpinOrbitalsElectronElectronIntegralsRepository> m_spinOrbitalBasisIntegrals;
 
-		Eigen::MatrixXd FockMatrixMO;
 		Eigen::MatrixXd f;
 	};
 

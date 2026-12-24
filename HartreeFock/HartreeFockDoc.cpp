@@ -29,6 +29,7 @@
 #include "HartreeFockView.h"
 
 #include <algorithm>
+#include <stdexcept>
 
 #include <propkey.h>
 
@@ -352,22 +353,31 @@ void CHartreeFockDoc::Dump(CDumpContext& dc) const
 
 void CHartreeFockDoc::OnComputationStart()
 {
-	if (isFinished()) StartThreads();
-	else {
-		CHartreeFockView* view = GetView();
-		if (view) view->StopTimer();
+	// A finished scan can still be waiting for its final timer tick.
+	if (!threadsList.empty()) {
+		StopThreads(!isFinished());
+		return;
+	}
+
+	try {
+		StartThreads();
+	}
+	catch (const std::exception& e) {
+		// Thread creation can fail after some workers have already started.
 		StopThreads(true);
+		SetTitle(L"Failed");
+		AfxMessageBox(CString(e.what()), MB_ICONERROR);
+	}
+	catch (...) {
+		StopThreads(true);
+		throw; // Let MFC report its own exceptions.
 	}
 }
 
-
 bool CHartreeFockDoc::isFinished()
 {
-	if (runningThreads) return false;
-
-	return true;
+	return runningThreads == 0 || computationFailed;
 }
-
 
 void CHartreeFockDoc::StartThreads()
 {
@@ -379,6 +389,7 @@ void CHartreeFockDoc::StartThreads()
 	unsigned int nrThreads = theApp.options.nrThreads;
 	if (0 == nrThreads) options.nrThreads = nrThreads = 1;
 
+	computationFailed = false;
 	runningThreads = nrThreads;
 
 	const double step = (options.XMaxBondLength - options.XMinBondLength) / options.numberOfPoints;
@@ -400,56 +411,62 @@ void CHartreeFockDoc::StartThreads()
 		threadsList.back()->Start();
 	}
 
-	GetView()->StartTimer();
+	CHartreeFockView* view = GetView();
+	if (!view || !view->StartTimer())
+		throw std::runtime_error("Could not start the calculation timer.");
 }
 
 
 void CHartreeFockDoc::StopThreads(bool cancel)
 {
-	for (auto& thrd : threadsList) thrd->Terminate();
+	CHartreeFockView* view = GetView();
+	if (view) view->StopTimer();
 
+	if (cancel || computationFailed)
+		for (auto& thrd : threadsList) thrd->Terminate();
+
+	// No worker data is read until all writers have stopped. Also reset the
+	// count after a partial startup, when not every planned worker ran.
+	for (auto& thrd : threadsList) thrd->join();
+	runningThreads = 0;
 
 	results.clear();
-
 	convergenceProblem = false;
-
-
 	atomsEnergy = 0;
-
-	// now join them then get the data out of them
-	for (auto& thrd : threadsList)
-	{
-		thrd->join();
-
-		if (!cancel)
-		{
-			if (thrd->computeFirstAtom)
-			{
-				if (options.twoAtom1) atomsEnergy += thrd->firstAtomEnergy * 2;
-				else atomsEnergy += thrd->firstAtomEnergy;
+	CString failure;
+	if (!cancel && computationFailed) {
+		for (const auto& thrd : threadsList) {
+			if (*thrd->FailureMessage()) {
+				failure = CString(thrd->FailureMessage());
+				break;
 			}
-
+		}
+	}
+	else if (!cancel) {
+		for (const auto& thrd : threadsList) {
+			if (thrd->computeFirstAtom)
+				atomsEnergy += thrd->firstAtomEnergy * (options.twoAtom1 ? 2 : 1);
 			if (thrd->computeSecondAtom)
 				atomsEnergy += thrd->secondAtomEnergy;
-
 			results.insert(results.end(), thrd->results.begin(), thrd->results.end());
+			if (!thrd->Converged()) convergenceProblem = true;
 		}
-
-		if (!thrd->Converged()) convergenceProblem = true;
 	}
 
 	threadsList.clear();
-
-	SetChartData();
-
-	if (cancel) SetTitle(L"Canceled");
-	else SetTitle(L"Finished");
-
-	CHartreeFockView* view = GetView();
-	if (view) {
-		view->StopTimer();
-		view->Invalidate();
+	if (!failure.IsEmpty()) {
+		m_Chart.clear();
+		m_Chart.title = L"Calculation failed";
+		SetTitle(L"Failed");
 	}
+	else if (cancel) SetTitle(L"Canceled");
+	else {
+		SetChartData();
+		SetTitle(L"Finished");
+	}
+
+	if (view) view->Invalidate();
+	if (!failure.IsEmpty()) AfxMessageBox(failure, MB_ICONERROR);
 }
 
 CHartreeFockView* CHartreeFockDoc::GetView()
@@ -467,7 +484,7 @@ CHartreeFockView* CHartreeFockDoc::GetView()
 
 void CHartreeFockDoc::OnUpdateComputationStart(CCmdUI* pCmdUI)
 {
-	pCmdUI->SetCheck(runningThreads == 0 ? FALSE : TRUE);
+	pCmdUI->SetCheck(threadsList.empty() ? FALSE : TRUE);
 }
 
 

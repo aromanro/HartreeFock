@@ -2,6 +2,8 @@
 #include "HartreeFockAlgorithm.h"
 
 #include "Constants.h"
+#include <cmath>
+#include <stdexcept>
 
 
 namespace HartreeFock {
@@ -20,7 +22,10 @@ namespace HartreeFock {
 
 	void HartreeFockAlgorithm::Init(Systems::Molecule* molecule)
 	{
+		inited = false;
 		converged = false;
+		totalEnergy = std::numeric_limits<double>::infinity();
+		HOMOEnergy = mp2Energy = lastErrorEst = 0.;
 		integralsRepository.Reset(molecule);
 
 		overlapMatrix.SetRepository(&integralsRepository);
@@ -104,31 +109,41 @@ namespace HartreeFock {
 
 	double HartreeFockAlgorithm::Calculate()
 	{
-		double curEnergy = 0;
+		converged = false;
+		mp2Energy = 0.;
+		double curEnergy = std::numeric_limits<double>::infinity();
 		double prevEnergy = std::numeric_limits<double>::infinity();
 
-		if (!inited) return prevEnergy;
+		if (!inited || terminate) return curEnergy;
 
 		int iter = 0;
 		FirstIterations(iter, curEnergy, prevEnergy);
-		if (terminate) return curEnergy;
-
-		// did it converge with DIIS?
-		if (UseDIIS && iter < maxDIISiterations && converged && normalIterAfterDIIS)
-		{
+		// Even a zero commutator can leave DIIS using an old Fock matrix.
+		// Only accept a solution after checking the physical Fock build.
+		if (UseDIIS && iter < maxDIISiterations && converged && !terminate)
 			SelfConsistentIterations(iter, curEnergy, prevEnergy);
-			if (terminate) return curEnergy;
-		}
 
-		// now continue with normal iteration with convergence checking
-		NormalIterations(iter, curEnergy, prevEnergy);
-
+		if (terminate) converged = false;
 		return curEnergy;
+	}
+
+	double HartreeFockAlgorithm::CalculateWithOptionalMp2(bool includeMp2)
+	{
+		const double energy = Calculate();
+		if (terminate || !includeMp2) return energy;
+		if (!converged || !std::isfinite(energy))
+			throw std::runtime_error("MP2 requires a converged Hartree-Fock reference");
+
+		const double correction = CalculateMp2Energy();
+		if (terminate) return energy;
+		if (!std::isfinite(correction))
+			throw std::runtime_error("Non-finite MP2 correction");
+		return energy + correction;
 	}
 
 	void HartreeFockAlgorithm::FirstIterations(int& iter, double& curEnergy, double& prevEnergy)
 	{
-		for (; iter < maxIterations; ++iter)
+		for (; iter < maxIterations && !terminate; ++iter)
 		{
 			const double rmsD = Step(iter);
 
@@ -148,47 +163,38 @@ namespace HartreeFock {
 
 	void HartreeFockAlgorithm::SelfConsistentIterations(int& iter, double& curEnergy, double& prevEnergy)
 	{
-		UseDIIS = false;
-
-		// do a loop without checking the convergence, sometimes DIIS gets stuck in a bad position close to the minimum
-		for (int i = 0; i < normalIterAfterDIIS; ++i)
+		struct RestoreDIIS
 		{
-			Step(iter + i);
+			bool& flag;
+			~RestoreDIIS() { flag = true; }
+		} restore{UseDIIS};
+		UseDIIS = false;
+		converged = false;
 
+		// Honour the requested extra steps. The final one is also the first
+		// convergence check, which is mandatory even when the setting is zero.
+		++iter;
+		for (int i = 1; i < normalIterAfterDIIS && !terminate; ++i)
+		{
+			Step(iter++);
 			curEnergy = GetTotalEnergy();
-			if (terminate)
-			{
-				UseDIIS = true; // restore it back
-				return;
-			}
-			prevEnergy = curEnergy;
 		}
-
-		iter += normalIterAfterDIIS;
-
-		UseDIIS = true; // restore it back
+		NormalIterations(iter, curEnergy, prevEnergy);
 	}
 
 	void HartreeFockAlgorithm::NormalIterations(int& iter, double& curEnergy, double& prevEnergy)
 	{
-		if (!converged)
+		// Do at least one physical step, even if the configured extra steps
+		// have used the remaining SCF budget. Never keep a stale success flag.
+		do
 		{
-			for (; iter < maxIterations; ++iter)
-			{
-				const double rmsD = Step(iter);
-
-				curEnergy = GetTotalEnergy();
-
-				if (abs(prevEnergy - curEnergy) <= energyConvergence && rmsD < rmsDConvergence) {
-					converged = true;
-					return;
-				}
-
-				if (terminate) return;
-
-				prevEnergy = curEnergy;
-			}
-		}
+			if (terminate) return;
+			prevEnergy = curEnergy;
+			const double rmsD = Step(iter++);
+			curEnergy = GetTotalEnergy();
+			converged = std::abs(prevEnergy - curEnergy) <= energyConvergenceDIIS
+				&& rmsD < rmsDConvergence;
+		} while (!converged && iter < maxIterations);
 	}
 
 

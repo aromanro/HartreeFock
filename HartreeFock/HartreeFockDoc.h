@@ -59,6 +59,7 @@ public:
 	Chart m_Chart;
 
 	std::atomic_int runningThreads;
+	std::atomic_bool computationFailed{ false };
 
 	Options options; // to save options into, will let the options from the app to be changed while running threads
 

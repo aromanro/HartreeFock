@@ -7,6 +7,8 @@
 #include "Molecule.h"
 
 #include <atomic>
+#include <memory>
+#include <mutex>
 #include <vector>
 
 namespace HartreeFock {
@@ -20,10 +22,11 @@ class HartreeFockThread :
 {
 protected:
 	std::atomic_bool terminate;
-	HartreeFock::HartreeFockAlgorithm *algorithm;
 	CHartreeFockDoc* m_Doc;
 
 	Systems::Molecule molecule;
+	std::mutex algorithmMutex;
+	std::unique_ptr<HartreeFock::HartreeFockAlgorithm> algorithm;
 
 	double m_start;
 	double m_end;
@@ -42,9 +45,10 @@ public:
 
 	std::vector<std::tuple<double, double, double>> results;
 
-	void Calculate() override;
+	void Calculate() noexcept override;
 	void Terminate();
 	bool Converged() const;
+	const char* FailureMessage() const { return failure; } // Read after join().
 
 	bool computeFirstAtom;
 	bool computeSecondAtom;
@@ -53,7 +57,12 @@ public:
 	double secondAtomEnergy;
 
 private:
-	void ComputeAtoms();
+	char failure[512] = {};
+	double position = 0;
+	unsigned int atomicNumber = 0;
+
+	bool SetAlgorithm(bool restricted);
+	void Scan();
 	double ComputeAtom(const Systems::AtomWithShells& atom);
 };
 

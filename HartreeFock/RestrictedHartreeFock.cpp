@@ -20,6 +20,7 @@ namespace HartreeFock {
 	void RestrictedHartreeFock::Init(Systems::Molecule* molecule)
 	{
 		HartreeFockAlgorithm::Init(molecule);
+		diis.Clear();
 
 		DensityMatrix = Eigen::MatrixXd::Zero(h.rows(), h.cols());
 
@@ -157,7 +158,8 @@ namespace HartreeFock {
 		// ***************************************************************************************************
 		// go to the next density matrix
 
-		if (UsedDIIS)
+		// The zero matrix is not a previous, correctly populated density.
+		if (iter == 0 || UsedDIIS)
 			DensityMatrix = newDensityMatrix;
 		else
 			DensityMatrix = alpha * newDensityMatrix + (1. - alpha) * DensityMatrix;  // use mixing if alpha is set less than 1
@@ -205,7 +207,7 @@ namespace HartreeFock {
 		}
 
 		// let's be sure it's symmetric
-		FockMatrix = (FockMatrix + FockMatrix.transpose()) * 0.5;
+		FockMatrix = ((FockMatrix + FockMatrix.transpose()) * 0.5).eval();
 	}
 
 	void RestrictedHartreeFock::CalculateEnergy(const Eigen::VectorXd& eigenvalues, const Eigen::MatrixXd& calcDensityMatrix/*, Eigen::MatrixXd& F*/)
@@ -252,7 +254,7 @@ namespace HartreeFock {
 
 	double RestrictedHartreeFock::CalculateMp2Energy()
     {
-        return VisitMp2Amplitudes({}, 0.);
+        return VisitMp2Amplitudes({});
     }
 
     double RestrictedHartreeFock::VisitMp2Amplitudes(
@@ -261,7 +263,8 @@ namespace HartreeFock {
     {
         if (!std::isfinite(minimumGap) || minimumGap < 0.)
             throw std::invalid_argument("Invalid MP2 minimum denominator");
-        mp2Energy = 0;
+        mp2Energy = 0.;
+        double energy = 0.;
 
 		GaussianIntegrals::MolecularOrbitalsIntegralsRepository MP2repo(integralsRepository);
 
@@ -281,24 +284,24 @@ namespace HartreeFock {
 					{
 						if (b < occupied.size() && occupied[b]) continue;  // only unoccupied
 
+						if (terminate) return 0.;
 						const double Esumdif = eigenvals(i) + eigenvals(j) - eigenvals(a) - eigenvals(b);
-						
-						if (minimumGap > 0. && (!std::isfinite(Esumdif) || Esumdif >= -minimumGap))
-                            throw std::runtime_error("RHF MP2 occupied-virtual denominator is too small or inverted");
-                        const double eeiajb = moIntegrals ? moIntegrals(i,a,j,b) : MP2repo.getElectronElectron(i, a, j, b, C);
-                        const double eeibja = moIntegrals ? moIntegrals(i,b,j,a) : MP2repo.getElectronElectron(i, b, j, a, C);
-                        if (emit) emit(i,j,a,b,eeiajb / Esumdif);
-						
-						const double partE = eeiajb * (2. * eeiajb - eeibja) / Esumdif;
-
-						mp2Energy += partE;
+						if (!std::isfinite(Esumdif) || Esumdif >= -minimumGap)
+							throw std::runtime_error("RHF MP2 occupied-virtual denominator is too small or inverted");
+						const double eeiajb = moIntegrals ? moIntegrals(i,a,j,b) : MP2repo.getElectronElectron(i, a, j, b, C);
+						const double eeibja = moIntegrals ? moIntegrals(i,b,j,a) : MP2repo.getElectronElectron(i, b, j, a, C);
+						const double amplitude = eeiajb / Esumdif;
+						if (!std::isfinite(amplitude)) throw std::runtime_error("Non-finite RHF MP2 amplitude");
+						energy += amplitude * (2. * eeiajb - eeibja);
+						if (emit) emit(i,j,a,b,amplitude);
 					}
 				}
 			}
 		}
 
-
-		return mp2Energy;
+		if (terminate) return 0.;
+		if (!std::isfinite(energy)) throw std::runtime_error("Non-finite RHF MP2 energy");
+		return mp2Energy = energy;
 	}
 
 

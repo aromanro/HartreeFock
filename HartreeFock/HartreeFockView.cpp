@@ -129,18 +129,9 @@ void CHartreeFockView::OnTimer(UINT_PTR nIDEvent)
 
 	CHartreeFockDoc* pDoc = GetDocument();
 
-	if (pDoc->isFinished())
-	{
-		KillTimer(timer);
-		timer = 0;
-		
-		pDoc->StopThreads(); // this also retrieves data from them
-		
-		EndWaitCursor();
-		Invalidate();
-	}
+	if (timer && nIDEvent == timer && pDoc->isFinished())
+		pDoc->StopThreads(); // Stops the timer and retrieves the results.
 }
-
 
 void CHartreeFockView::OnDestroy()
 {
@@ -178,14 +169,14 @@ BOOL CHartreeFockView::OnEraseBkgnd(CDC* /*pDC*/)
 }
 
 
-void CHartreeFockView::StartTimer()
+bool CHartreeFockView::StartTimer()
 {
-	if (!timer) timer = SetTimer(1, 100, nullptr);
-
-	CHartreeFockDoc* pDoc = GetDocument();
-	if (pDoc && !pDoc->isFinished()) BeginWaitCursor();
+	if (timer) return true;
+	timer = SetTimer(1, 100, nullptr);
+	if (!timer) return false;
+	BeginWaitCursor();
+	return true;
 }
-
 
 void CHartreeFockView::StopTimer()
 {

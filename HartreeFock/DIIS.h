@@ -12,6 +12,12 @@ public:
 	std::list<ValueType> errors;
 	std::list<ValueType> values;
 
+	void Clear()
+	{
+		errors.clear();
+		values.clear();
+	}
+
 	// returns true if there is enough data to estimate the next value
 	bool AddValueAndError(const ValueType& value, const ValueType& error)
 	{

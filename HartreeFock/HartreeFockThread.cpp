@@ -1,6 +1,8 @@
 #include "stdafx.h"
 
-
+#include <cmath>
+#include <cstdio>
+#include <stdexcept>
 
 #include "RestrictedHartreeFock.h"
 #include "UnrestrictedHartreeFock.h"
@@ -12,28 +14,9 @@
 #include "Constants.h"
 
 HartreeFockThread::HartreeFockThread(const Options& options, CHartreeFockDoc* doc, const double start, const double end, const double step)
-	: m_Doc(doc), m_start(start), m_end(end), m_step(step), terminate(false), converged(true),
+	: terminate(false), m_Doc(doc), m_start(start), m_end(end), m_step(step), converged(true), opt(options),
 	computeFirstAtom(false), computeSecondAtom(false), firstAtomEnergy(0), secondAtomEnergy(0)
 {
-	if (options.restricted && options.alphaElectrons == options.betaElectrons) {
-		algorithm = new HartreeFock::RestrictedHartreeFock(options.iterations);
-	}
-	else {
-		HartreeFock::UnrestrictedHartreeFock *alg = new HartreeFock::UnrestrictedHartreeFock(options.iterations);
-		alg->addAsymmetry = options.addAsymmetry;
-		alg->asymmetry = options.asymmetry;
-		algorithm = alg;
-	}
-
-	algorithm->alpha = options.alpha;
-	algorithm->initGuess = options.initialGuess;
-
-	algorithm->integralsRepository.SetUseLotsOfMemory(options.useLotsOfMemory);
-
-	algorithm->maxDIISiterations = options.maxDIISiterations;
-	algorithm->UseDIIS = options.useDIIS;
-	algorithm->normalIterAfterDIIS = options.normalIterAfterDIIS;
-
 	CT2CA psz1(options.m_atom1);
 	std::string str1(psz1);
 	const unsigned int Z1 = Chemistry::ChemUtils::GetZForAtom(str1);
@@ -65,22 +48,76 @@ HartreeFockThread::HartreeFockThread(const Options& options, CHartreeFockDoc* do
 	molecule.betaElectrons = options.betaElectrons;
 
 	molecule.SetIDs();
-	opt = options;
 }
-
 
 HartreeFockThread::~HartreeFockThread()
 {
-	if (mThread.joinable()) mThread.join();
-
-	delete algorithm;
+	Terminate();
+	join();
 }
 
-void HartreeFockThread::Calculate()
+bool HartreeFockThread::SetAlgorithm(bool restricted)
 {
-	for (double pos = m_start; pos < m_end; pos += m_step)
+	std::unique_ptr<HartreeFock::HartreeFockAlgorithm> next;
+	if (opt.restricted && restricted)
+		next = std::make_unique<HartreeFock::RestrictedHartreeFock>(opt.iterations);
+	else {
+		auto uhf = std::make_unique<HartreeFock::UnrestrictedHartreeFock>(opt.iterations);
+		uhf->addAsymmetry = opt.addAsymmetry;
+		uhf->asymmetry = opt.asymmetry;
+		next = std::move(uhf);
+	}
+
+	next->alpha = opt.alpha;
+	next->initGuess = opt.initialGuess;
+	next->integralsRepository.SetUseLotsOfMemory(opt.useLotsOfMemory);
+	next->maxDIISiterations = opt.maxDIISiterations;
+	next->UseDIIS = opt.useDIIS;
+	next->normalIterAfterDIIS = opt.normalIterAfterDIIS;
+
+	// Only the worker replaces the solver. Terminate must signal the active
+	// solver or prevent installing its successor, including between atoms.
+	std::lock_guard<std::mutex> lock(algorithmMutex);
+	if (terminate) return false;
+	algorithm.swap(next);
+	return true;
+}
+
+void HartreeFockThread::Calculate() noexcept
+{
+	try {
+		Scan();
+		if (!terminate && computeFirstAtom) firstAtomEnergy = ComputeAtom(atom1);
+		if (!terminate && computeSecondAtom) secondAtomEnergy = ComputeAtom(atom2);
+	}
+	catch (const std::exception& e) {
+		if (atomicNumber)
+			std::snprintf(failure, sizeof(failure), "Atomic calculation failed for Z = %u. %s", atomicNumber, e.what());
+		else
+			std::snprintf(failure, sizeof(failure), "Calculation failed at bond length %.8g angstrom. %s", position, e.what());
+	}
+	catch (CException* e) {
+		e->Delete();
+		std::snprintf(failure, sizeof(failure), "An MFC error interrupted the calculation.");
+	}
+	catch (...) {
+		std::snprintf(failure, sizeof(failure), "An unexpected error interrupted the calculation.");
+	}
+
+	if (failure[0]) m_Doc->computationFailed = true;
+	--m_Doc->runningThreads;
+}
+
+void HartreeFockThread::Scan()
+{
+	position = m_start;
+	if (!atom1.Z || !atom2.Z)
+		throw std::invalid_argument("The selected basis does not contain both requested elements.");
+	if (!SetAlgorithm(opt.alphaElectrons == opt.betaElectrons)) return;
+
+	for (; !terminate && position < m_end; position += m_step)
 	{
-		const double dist = pos / Bohr;
+		const double dist = position / Bohr;
 
 		// adjust the molecule coordinates
 		if (molecule.atoms.size() <= 2)
@@ -102,79 +139,48 @@ void HartreeFockThread::Calculate()
 			molecule.atoms[2].SetCenterForShells();
 		}
 
-
 		algorithm->Init(&molecule);
-
-		double result = algorithm->Calculate();
-		if (opt.computePostHF) result += algorithm->CalculateMp2Energy();
+		if (terminate) return;
+		const double result = algorithm->CalculateWithOptionalMp2(opt.computePostHF);
+		if (terminate) return;
+		if (!std::isfinite(result) || !std::isfinite(algorithm->HOMOEnergy))
+			throw std::runtime_error("The solver returned a non-finite energy.");
 
 		if (!algorithm->converged) converged = false;
-
-		results.emplace_back(std::make_tuple(pos, result * Hartree, algorithm->HOMOEnergy * Hartree));
-		if (terminate) break;
+		results.emplace_back(position, result * Hartree, algorithm->HOMOEnergy * Hartree);
 	}
-
-	ComputeAtoms();
-
-
-	--m_Doc->runningThreads;
 }
-
 
 void HartreeFockThread::Terminate()
 {
-	algorithm->terminate = true;
+	std::lock_guard<std::mutex> lock(algorithmMutex);
 	terminate = true;
+	if (algorithm) algorithm->terminate = true;
 }
-
 
 bool HartreeFockThread::Converged() const
 {
 	return converged;
 }
 
-
-void HartreeFockThread::ComputeAtoms()
-{
-	if (!terminate && computeFirstAtom) firstAtomEnergy = ComputeAtom(atom1);
-	if (!terminate && computeSecondAtom) secondAtomEnergy = ComputeAtom(atom2);
-}
-
-
 double HartreeFockThread::ComputeAtom(const Systems::AtomWithShells& atom)
 {
-	delete algorithm;
-
-	Systems::Molecule atomM;
-	atomM.atoms.push_back(atom);
+	atomicNumber = atom.Z;
 	const auto [alphaE, betaE] = Chemistry::ChemUtils::GetGroundStateElectronsForZ(atom.Z);
-	atomM.alphaElectrons = alphaE;
-	atomM.betaElectrons = betaE;
-	atomM.Init();
+	if (!SetAlgorithm(alphaE == betaE)) return 0;
 
-	if (opt.restricted && alphaE == betaE)
-		algorithm = new HartreeFock::RestrictedHartreeFock(opt.iterations);
-	else {
-		HartreeFock::UnrestrictedHartreeFock *alg = new HartreeFock::UnrestrictedHartreeFock(opt.iterations);
-		alg->addAsymmetry = opt.addAsymmetry;
-		alg->asymmetry = opt.asymmetry;
-		algorithm = alg;
-	}
+	// Keep the molecule alive as long as the solver's integral repository.
+	molecule.atoms.assign(1, atom);
+	molecule.alphaElectrons = alphaE;
+	molecule.betaElectrons = betaE;
+	molecule.Init();
+	algorithm->Init(&molecule);
+	if (terminate) return 0;
+	const double result = algorithm->CalculateWithOptionalMp2(opt.computePostHF);
+	if (terminate) return 0;
+	if (!std::isfinite(result))
+		throw std::runtime_error("The solver returned a non-finite energy.");
 
-	algorithm->alpha = opt.alpha;
-	algorithm->initGuess = opt.initialGuess;
-	algorithm->integralsRepository.SetUseLotsOfMemory(opt.useLotsOfMemory);
-
-	algorithm->maxDIISiterations = opt.maxDIISiterations;
-	algorithm->UseDIIS = opt.useDIIS;
-	algorithm->normalIterAfterDIIS = opt.normalIterAfterDIIS;
-
-	algorithm->Init(&atomM);
-
-	double result = algorithm->Calculate();
-	if (opt.computePostHF) result += algorithm->CalculateMp2Energy();
-
-	if (converged) converged = algorithm->converged;
-
+	if (!algorithm->converged) converged = false;
 	return result * Hartree;
 }

@@ -5,9 +5,139 @@
 #include "UnrestrictedHartreeFock.h"
 #include "RestrictedCCSD.h"
 #include "RestrictedConfigurationIInteractionSingles.h"
+#include <cmath>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <type_traits>
+
+namespace {
+Systems::Molecule neutralAtom(const Chemistry::Basis& basis, unsigned int z)
+{
+    Systems::Molecule mol;
+    for (const auto& atom : basis.atoms)
+        if (atom.Z == z) { mol.atoms.push_back(atom); break; }
+    if (mol.atoms.empty()) throw std::runtime_error("Atomic test basis missing");
+    const auto [a, b] = Chemistry::ChemUtils::GetGroundStateElectronsForZ(z);
+    mol.alphaElectrons = a;
+    mol.betaElectrons = b;
+    mol.Init();
+    return mol;
+}
+
+// Evaluate the atomic determinant energy without using DIIS orbital energies.
+double directEnergy(const HartreeFock::HartreeFockAlgorithm& hf,
+                    const Eigen::MatrixXd& pa, const Eigen::MatrixXd& pb)
+{
+    const Eigen::MatrixXd p = pa + pb;
+    double e = (p * hf.h).trace();
+    const auto& eri = hf.integralsRepository;
+    const int n = hf.numberOfOrbitals;
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j)
+            for (int k = 0; k < n; ++k)
+                for (int l = 0; l < n; ++l)
+                    e += 0.5 * (p(i,j) * p(k,l) * eri.getElectronElectron(i,j,k,l)
+                        - (pa(i,j) * pa(k,l) + pb(i,j) * pb(k,l)) * eri.getElectronElectron(i,l,k,j));
+    return e;
+}
+
+void checkAtomicScf(const Chemistry::Basis& basis)
+{
+    HartreeFock::UnrestrictedHartreeFock u;
+    u.addAsymmetry = false;
+    u.alpha = 0.3;
+    u.initGuess = 1.75;
+    u.normalIterAfterDIIS = 0;
+    // Reuse a solver across atoms with different orbital counts, as in a scan.
+    for (unsigned int z : {6u, 1u, 8u}) {
+        auto mol = neutralAtom(basis, z);
+        u.Init(&mol);
+        const double e = u.CalculateWithOptionalMp2(false);
+        const double direct = directEnergy(u, u.DensityMatrixPlus, u.DensityMatrixMinus);
+        if (!u.converged || !u.UseDIIS || !(std::abs(e - direct) < 1e-9))
+            throw std::runtime_error("UHF DIIS energy differs from the final determinant");
+        const double expected = z == 6 ? -37.198392564 : z == 8 ? -73.804150233 : -0.46658184956;
+        if (!(std::abs(e - expected) < 1e-7))
+            throw std::runtime_error("Incorrect atomic STO-3G ground-state energy");
+    }
+
+    auto closed = neutralAtom(basis, 10);
+    HartreeFock::RestrictedHartreeFock r;
+    r.alpha = 0.3;
+    r.initGuess = 1.75;
+    r.normalIterAfterDIIS = 0;
+    r.Init(&closed);
+    const double e = r.Calculate();
+    const Eigen::MatrixXd spin = 0.5 * r.DensityMatrix;
+    if (!r.converged || !(std::abs(e - directEnergy(r, spin, spin)) < 1e-9))
+        throw std::runtime_error("RHF DIIS energy differs from the final determinant");
+}
+
+void checkPostHF(Systems::Molecule& molecule)
+{
+    struct Probe : HartreeFock::RestrictedHartreeFock {
+        using RestrictedHartreeFock::RestrictedHartreeFock;
+        bool cancel = false;
+        bool stale = false;
+        int physicalSteps = 0;
+        int mp2Calls = 0;
+        double Step(int iter) override {
+            const double change = RestrictedHartreeFock::Step(iter);
+            // Model a stale DIIS energy even when the occupied space is stable.
+            if (stale && UseDIIS) totalEnergy -= 1.;
+            if (!UseDIIS) ++physicalSteps;
+            if (cancel) terminate = true;
+            return change;
+        }
+        double CalculateMp2Energy() override {
+            ++mp2Calls;
+            return RestrictedHartreeFock::CalculateMp2Energy();
+        }
+    };
+
+    Probe probe;
+    probe.Init(&molecule);
+    probe.cancel = true;
+    probe.CalculateWithOptionalMp2(true);
+    if (probe.converged || probe.mp2Calls) throw std::runtime_error("MP2 ran after cancellation");
+
+    Probe exhausted(1);
+    exhausted.Init(&molecule);
+    bool rejected = false;
+    try { exhausted.CalculateWithOptionalMp2(true); }
+    catch (const std::runtime_error&) { rejected = true; }
+    if (!rejected || exhausted.mp2Calls) throw std::runtime_error("MP2 accepted an unconverged reference");
+
+    for (int extra : {0, 1, 3}) {
+        Probe stale;
+        stale.Init(&molecule);
+        stale.stale = true;
+        stale.normalIterAfterDIIS = extra;
+        const double e = stale.Calculate();
+        if (!stale.converged || !stale.UseDIIS || stale.physicalSteps < 2 ||
+            stale.physicalSteps < extra || !(std::abs(e + 1.11671432506) < 1e-7))
+            throw std::runtime_error("SCF accepted a stale DIIS energy without reconverging");
+    }
+
+    probe.terminate = false;
+    probe.cancel = false;
+    probe.normalIterAfterDIIS = 0;
+    probe.Init(&molecule);
+    const double e = probe.CalculateWithOptionalMp2(true);
+    if (!probe.converged || probe.mp2Calls != 1 || !(std::abs(e + 1.129872196) < 1e-7))
+        throw std::runtime_error("HF plus MP2 energy incorrect after restart");
+
+    probe.VisitMp2Amplitudes([&](int,int,int,int,double) { probe.terminate = true; });
+    if (!probe.terminate || probe.GetMP2Energy() != 0.)
+        throw std::runtime_error("RHF kept a cancelled MP2 correction");
+    probe.terminate = false;
+    probe.eigenvals(1) = probe.eigenvals(0);
+    try { probe.CalculateMp2Energy(); }
+    catch (const std::runtime_error&) { return; }
+    throw std::runtime_error("RHF accepted a zero MP2 denominator");
+}
+}
 
 int main(int argc, char** argv)
 {
@@ -29,6 +159,8 @@ int main(int argc, char** argv)
         molecule.atoms[1].SetPosition(Vector3D<double>(0.,0.,1.4));
         molecule.alphaElectrons=molecule.betaElectrons=1;
         molecule.Init();
+        checkAtomicScf(basis);
+        checkPostHF(molecule);
         auto run=[&](auto& hf) {
             hf.Init(&molecule);
             const double energy=hf.Calculate();
@@ -44,8 +176,13 @@ int main(int argc, char** argv)
         if(!amplitudes || std::abs(visitedMP2-originalMP2)>1e-12)
             throw std::runtime_error("Shared MP2 amplitude visitor changed the RHF energy");
         HartreeFock::RestrictedConfigurationIInteractionSingles cis(&rhf);
+        static_assert(!std::is_copy_constructible_v<decltype(cis)>);
+        static_assert(!std::is_copy_assignable_v<decltype(cis)>);
         if (!cis.Init() || !cis.getSpinOrbitalCISMatrix().allFinite())
             throw std::runtime_error("CIS boundary test failed");
+        const Eigen::MatrixXd before = cis.getSpinOrbitalCISMatrix();
+        if (!cis.Init() || !before.isApprox(cis.getSpinOrbitalCISMatrix()))
+            throw std::runtime_error("CIS reinitialization changed the reference matrix");
         // Library allocates; client frees the matrix buffer.
         rhf.C.resize(0,0); rhf.h.resize(0,0);
         HartreeFock::UnrestrictedHartreeFock uhf; run(uhf);
@@ -103,6 +240,10 @@ int main(int argc, char** argv)
             std::swap(u.occupiedPlus,u.occupiedMinus);
             if(std::abs(u.CalculateMp2Energy()-reference)>1e-10)
                 throw std::runtime_error("UMP2 spin-swap invariance failed");
+            int calls = 0;
+            u.VisitMp2Amplitudes([&](bool,bool,int,int,int,int,double) { ++calls; u.terminate = true; });
+            if (calls != 1 || u.GetMP2Energy() != 0.)
+                throw std::runtime_error("UMP2 failed to stop after cancellation");
             std::cout<<"UMP2 Z="<<z<<" direct="<<reference<<" aa="<<emitted[0]
                 <<" bb="<<emitted[1]<<" ab="<<emitted[2]<<'\n';
         };
@@ -158,7 +299,8 @@ int main(int argc, char** argv)
 
                             const double gradErr = std::max({ std::abs(grad.X - gx), std::abs(grad.Y - gy), std::abs(grad.Z - gz) });
                             const double lapErr = std::abs(lap - lapFD);
-                            if (gradErr > 1e-7 || lapErr > 1e-5)
+                            if (!std::isfinite(gx) || !std::isfinite(gy) || !std::isfinite(gz) ||
+                                !std::isfinite(lapFD) || gradErr > 1e-7 || lapErr > 1e-5)
                                 throw std::runtime_error("GaussianOrbital gradient/Laplacian FD mismatch");
                         }
                     }
@@ -188,6 +330,12 @@ int main(int argc, char** argv)
             expectAB(24, 15, 9); // Cr (3d5 4s1, ^7S)
             expectAB(29, 15, 14);// Cu (3d10 4s1, ^2S)
             expectAB(46, 23, 23);// Pd (4d10, ^1S)
+            for (unsigned int invalid : {0u, 58u, 64u}) {
+                try {
+                    Chemistry::ChemUtils::GetGroundStateElectronsForZ(invalid);
+                    throw std::runtime_error("Unsupported atomic spin guessed from parity");
+                } catch (const std::out_of_range&) {}
+            }
         }
 
         std::cout << "Allocation, RHF/UHF, MP2, CIS, CCSD, ChemUtils, and GaussianOrbital derivative tests passed\n";

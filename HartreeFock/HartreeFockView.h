@@ -16,7 +16,7 @@ public:
 	CHartreeFockDoc* GetDocument() const;
 
 // Operations   
-	void StartTimer();
+	bool StartTimer();
 	void StopTimer();
 
 
