@@ -12,6 +12,7 @@ namespace HartreeFock {
 	RestrictedConfigurationIInteractionSingles::~RestrictedConfigurationIInteractionSingles()
 	{
 		delete m_spinOrbitalBasisIntegrals;
+		delete m_molecularEEintegrals;
 	}
 
 

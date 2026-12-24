@@ -91,6 +91,26 @@ namespace HartreeFock {
 			return mp2Energy;
 		}
 
+		const Matrices::OverlapMatrix& GetOverlapMatrix() const
+		{
+			return overlapMatrix;
+		}
+
+		Matrices::OverlapMatrix& GetOverlapMatrix()
+		{
+			return overlapMatrix;
+		}
+
+		const Matrices::MomentMatrix& GetMomentMatrix() const
+		{
+			return momentMatrix;
+		}
+
+		Matrices::MomentMatrix& GetMomentMatrix()
+		{
+			return momentMatrix;
+		}
+
 		virtual double CalculateMp2Energy() = 0;
 
 		virtual double CalculateAtomicCharge(int atom) const = 0;
