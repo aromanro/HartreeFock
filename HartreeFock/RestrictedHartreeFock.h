@@ -47,7 +47,7 @@ namespace HartreeFock {
 		double CalculateAtomicCharge(int atom) const override;
 		Vector3D<double> GetMoment() const override;
 
-	private:
+	protected:
 		DIIS<Eigen::MatrixXd> diis;
 
 		void CalculateEnergy(const Eigen::VectorXd& eigenvals, const Eigen::MatrixXd& calcDensityMatrix/*, Eigen::MatrixXd& F*/);

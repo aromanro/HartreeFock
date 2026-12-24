@@ -1,5 +1,6 @@
 // Regression for Eigen allocations crossing the numerical-library boundary.
 #include "Basis.h"
+#include "ChemUtils.h"
 #include "RestrictedHartreeFock.h"
 #include "UnrestrictedHartreeFock.h"
 #include "RestrictedCCSD.h"
@@ -165,7 +166,31 @@ int main(int argc, char** argv)
             }
         }
 
-        std::cout << "Allocation, RHF/UHF, MP2, CIS, CCSD, and GaussianOrbital derivative tests passed\n";
+        // Verify Hund's-rule atomic ground-state (alpha, beta) electron counts in ChemUtils
+        {
+            for (unsigned int Z = 1; Z <= 57; ++Z) {
+                const unsigned int unpaired = Chemistry::ChemUtils::GetUnpairedElectronsForZ(Z);
+                const auto [a, b] = Chemistry::ChemUtils::GetGroundStateElectronsForZ(Z);
+                if (a + b != Z || a < b || a - b != unpaired)
+                    throw std::runtime_error("ChemUtils ground-state electron parity/count mismatch");
+            }
+            auto expectAB = [](unsigned int Z, unsigned int expA, unsigned int expB) {
+                const auto [a, b] = Chemistry::ChemUtils::GetGroundStateElectronsForZ(Z);
+                if (a != expA || b != expB)
+                    throw std::runtime_error("ChemUtils Hund's-rule occupation mismatch for Z=" + std::to_string(Z));
+            };
+            expectAB(1, 1, 0);   // H
+            expectAB(2, 1, 1);   // He
+            expectAB(6, 4, 2);   // C (^3P)
+            expectAB(7, 5, 2);   // N (^4S)
+            expectAB(8, 5, 3);   // O (^3P)
+            expectAB(10, 5, 5);  // Ne
+            expectAB(24, 15, 9); // Cr (3d5 4s1, ^7S)
+            expectAB(29, 15, 14);// Cu (3d10 4s1, ^2S)
+            expectAB(46, 23, 23);// Pd (4d10, ^1S)
+        }
+
+        std::cout << "Allocation, RHF/UHF, MP2, CIS, CCSD, ChemUtils, and GaussianOrbital derivative tests passed\n";
         return 0;
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n'; return 1;

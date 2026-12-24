@@ -2,6 +2,7 @@
 #include "ChemUtils.h"
 
 #include <cassert>
+#include <iterator>
 
 namespace Chemistry {
 
@@ -12,6 +13,16 @@ namespace Chemistry {
 		"K", "Ca", "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Ga", "Ge", "As", "Se", "Br", "Kr",
 		"Rb", "Sr", "Y", "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd", "In", "Sn", "Sb", "Te", "I", "Xe",
 		"Cs", "Ba", "La"
+	};
+
+	// Ground-state number of unpaired electrons (2S = alpha - beta) following Hund's rule
+	const unsigned int ChemUtils::unpairedElectrons[] = {
+		1, 0,                                                       // H - He
+		1, 0, 1, 2, 3, 2, 1, 0,                                     // Li - Ne
+		1, 0, 1, 2, 3, 2, 1, 0,                                     // Na - Ar
+		1, 0, 1, 2, 3, 6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 2, 1, 0,       // K - Kr (Cr=6, Cu=1)
+		1, 0, 1, 2, 5, 6, 5, 4, 3, 0, 1, 0, 1, 2, 3, 2, 1, 0,       // Rb - Xe (Nb=5, Mo=6, Ru=4, Rh=3, Pd=0, Ag=1)
+		1, 0, 1                                                     // Cs - La
 	};
 
 
@@ -31,6 +42,28 @@ namespace Chemistry {
 		if (Z > _countof(atoms)) return "Unknown";
 
 		return atoms[Z - 1];
+	}
+
+
+	unsigned int ChemUtils::GetUnpairedElectronsForZ(unsigned int Z)
+	{
+		static_assert(std::size(atoms) == std::size(unpairedElectrons),
+			"atoms and unpairedElectrons lookup tables must have the same length");
+
+		if (0 == Z) return 0;
+		if (Z > _countof(unpairedElectrons)) return Z % 2;
+
+		return unpairedElectrons[Z - 1];
+	}
+
+
+	std::pair<unsigned int, unsigned int> ChemUtils::GetGroundStateElectronsForZ(unsigned int Z)
+	{
+		const unsigned int unpaired = GetUnpairedElectronsForZ(Z);
+		const unsigned int alpha = (Z + unpaired) / 2;
+		const unsigned int beta = Z - alpha;
+
+		return { alpha, beta };
 	}
 
 }

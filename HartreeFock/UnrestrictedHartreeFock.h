@@ -50,7 +50,7 @@ namespace HartreeFock {
 		double CalculateAtomicCharge(int atom) const override;
 		Vector3D<double> GetMoment() const override;
 
-	private:
+	protected:
 		DIIS<Eigen::MatrixXd> diisPlus;
 		DIIS<Eigen::MatrixXd> diisMinus;
 

@@ -147,11 +147,12 @@ double HartreeFockThread::ComputeAtom(const Systems::AtomWithShells& atom)
 
 	Systems::Molecule atomM;
 	atomM.atoms.push_back(atom);
-	atomM.alphaElectrons = static_cast<int>(atom.Z / 2);
-	atomM.betaElectrons = atom.Z - atomM.alphaElectrons;
+	const auto [alphaE, betaE] = Chemistry::ChemUtils::GetGroundStateElectronsForZ(atom.Z);
+	atomM.alphaElectrons = alphaE;
+	atomM.betaElectrons = betaE;
 	atomM.Init();
 
-	if (opt.restricted && atom.Z % 2 == 0)
+	if (opt.restricted && alphaE == betaE)
 		algorithm = new HartreeFock::RestrictedHartreeFock(opt.iterations);
 	else {
 		HartreeFock::UnrestrictedHartreeFock *alg = new HartreeFock::UnrestrictedHartreeFock(opt.iterations);
