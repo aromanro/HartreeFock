@@ -183,6 +183,12 @@
     <ClInclude Include="HartreeFockEigenABI.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="ElectronicTransition.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="ElectronicSpectrum.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="HartreeFock.cpp">

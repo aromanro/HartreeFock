@@ -6,11 +6,14 @@
 #include "UnrestrictedHartreeFock.h"
 #include "RestrictedCCSD.h"
 #include "RestrictedConfigurationIInteractionSingles.h"
+#include "ElectronicSpectrum.h"
 #include <cmath>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
 #include <type_traits>
+
+
 
 namespace {
 // The molecular energy tolerances are too loose to detect a stale conversion.
@@ -226,6 +229,62 @@ void checkPostHF(Systems::Molecule& molecule)
     catch (const std::runtime_error&) { return; }
     throw std::runtime_error("RHF accepted a zero MP2 denominator");
 }
+
+
+void checkSpectrum()
+{
+    using namespace Spectral;
+    using Shape = ElectronicSpectrum::LineShape;
+
+    auto near = [](double actual, double expected,
+        const char* name)
+        {
+            if (!(std::abs(actual - expected) <
+                1e-10 * (1. + std::abs(expected))))
+                throw std::runtime_error(name);
+        };
+
+    ElectronicTransition t;
+
+    t.energy = 0.15;
+    t.transitionDipole = Vector3D<double>(1., 0., 2.);
+
+    ElectronicSpectrum s;
+
+    s.transitions.push_back(t);
+    s.populations = { 0.8, 0.2 };
+
+    near(t.getEnergyEV(), 4.08170793689715, "eV");
+    near(t.getWavelengthNm(), 303.75568352753, "Wavelength");
+    near(t.getWavenumberCmInv(), 32921.194704471, "Wavenumber");
+
+    near(t.getOscillatorStrength(), 0.5, "Oscillator strength");
+    near(t.getEinsteinA(), 361462631.0625, "Einstein A");
+
+    near(s.getAbsorptionWeight(t), 0.4, "Absorption weight");
+    near(s.getPhotonRate(t), 72292526.2125, "Photon rate");
+    near(s.getEmittedPowerHartreePerSecond(t),
+        10843878.931875, "Power");
+
+    s.fwhmHartree = 0.01;
+
+    for (auto shape : { Shape::Gaussian, Shape::Lorentzian })
+    {
+        s.lineShape = shape;
+
+        const double peak = shape == Shape::Gaussian
+            ? 37.577491147986 : 25.464790894703;
+
+        near(s.getAbsorptionDensity(0.150), peak, "Peak");
+
+        near(s.getAbsorptionDensity(0.145),
+            peak / 2., "Left half height");
+
+        near(s.getAbsorptionDensity(0.155),
+            peak / 2., "Right half height");
+    }
+}
+
 }
 
 int main(int argc, char** argv)
@@ -248,6 +307,7 @@ int main(int argc, char** argv)
         molecule.atoms[1].SetPosition(Vector3D<double>(0.,0.,1.4));
         molecule.alphaElectrons=molecule.betaElectrons=1;
         molecule.Init();
+        checkSpectrum();
         checkAtomicScf(basis);
         checkDensityReuse(basis);
         checkPostHF(molecule);
@@ -259,8 +319,29 @@ int main(int argc, char** argv)
                 throw std::runtime_error("H2 HF/MP2 calculation failed");
             std::cout << "HF=" << energy << ", MP2=" << mp2 << '\n';
         };
-        HartreeFock::RestrictedHartreeFock rhf; run(rhf);
-        const double originalMP2=rhf.GetMP2Energy();int amplitudes=0;
+        HartreeFock::RestrictedHartreeFock rhf; 
+        run(rhf);
+        
+        Spectral::ElectronicSpectrum spectrum;
+
+        spectrum.reference =
+            Spectral::ElectronicSpectrum::captureReference(rhf);
+
+        const auto& ref = spectrum.reference;
+
+        if (ref.type != Spectral::SpectrumReference::Type::RHF ||
+            ref.occupiedAlpha != std::vector<bool>{true, false} ||
+            ref.occupiedBeta != ref.occupiedAlpha ||
+            ref.geometry.size() != 2 ||
+            ref.geometry[1].positionBohr.Z != 1.4 ||
+            ref.energyHartree != rhf.GetTotalEnergy())
+        {
+            throw std::runtime_error("Incorrect H2 spectrum reference");
+        }
+
+        const double originalMP2 = rhf.GetMP2Energy(); 
+        int amplitudes = 0;
+        
         const double visitedMP2=rhf.VisitMp2Amplitudes([&](int,int,int,int,double t){
             if(!std::isfinite(t))throw std::runtime_error("Non-finite exposed MP2 amplitude");++amplitudes;});
         if(!amplitudes || std::abs(visitedMP2-originalMP2)>1e-12)
@@ -343,6 +424,16 @@ int main(int argc, char** argv)
         int emitted=0;
         if(!one.converged || one.VisitMp2Amplitudes([&](bool,bool,int,int,int,int,double){++emitted;})!=0. || emitted)
             throw std::runtime_error("One-electron UMP2 must vanish");
+
+        const auto ion = Spectral::ElectronicSpectrum::captureReference(one);
+
+        if (ion.type != Spectral::SpectrumReference::Type::UHF ||
+            ion.occupiedAlpha != std::vector<bool>{true, false} ||
+            ion.occupiedBeta != std::vector<bool>{false, false})
+        {
+            throw std::runtime_error("Incorrect H2+ spectrum reference");
+        }
+
         molecule.alphaElectrons=molecule.betaElectrons=1;molecule.Init();
         HartreeFock::RestrictedCCSD cc; run(cc); cc.InitCC();
         const double ccMP2=cc.MP2EnergyFromt4();
@@ -428,7 +519,7 @@ int main(int argc, char** argv)
             }
         }
 
-        std::cout << "Allocation, RHF/UHF, MP2, CIS, CCSD, ChemUtils, and GaussianOrbital derivative tests passed\n";
+        std::cout << "Allocation, RHF/UHF, MP2, CIS, CCSD, ChemUtils, Spectral, and GaussianOrbital derivative tests passed\n";
         return 0;
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n'; return 1;

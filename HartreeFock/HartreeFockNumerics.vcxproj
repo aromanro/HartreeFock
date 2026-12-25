@@ -62,6 +62,7 @@
     <ClCompile Include="ChemUtils.cpp" />
     <ClCompile Include="Coefficients.cpp" />
     <ClCompile Include="ContractedGaussianOrbital.cpp" />
+    <ClCompile Include="ElectronicSpectrum.cpp" />
     <ClCompile Include="GaussianKinetic.cpp" />
     <ClCompile Include="GaussianMoment.cpp" />
     <ClCompile Include="GaussianNuclear.cpp" />

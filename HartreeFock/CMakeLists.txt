@@ -41,6 +41,7 @@ add_library(hartreefock_numerics STATIC
   RestrictedConfigurationIInteractionSingles.cpp
   SpinOrbitalsElectronElectronIntegralsRepository.cpp
   UnrestrictedHartreeFock.cpp
+  ElectronicSpectrum.cpp
 )
 add_library(HartreeFock::Numerics ALIAS hartreefock_numerics)
 target_compile_features(hartreefock_numerics PUBLIC cxx_std_20)

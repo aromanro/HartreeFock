@@ -1,0 +1,126 @@
+#pragma once
+
+
+#include "ElectronicTransition.h"
+
+#include <vector>
+#define _USE_MATH_DEFINES
+#include <math.h>
+#include <stdexcept>
+
+namespace HartreeFock {
+    class HartreeFockAlgorithm;
+}
+
+namespace Spectral {
+
+    struct SpectrumReference {
+        enum class Type {
+            None,
+            RHF,
+            UHF
+        };
+
+        struct Nucleus {
+            unsigned int Z;
+            Vector3D<double> positionBohr;
+        };
+
+        Type type = Type::None;
+
+        double energyHartree = 0.;
+
+        std::vector<Nucleus> geometry;
+
+        std::vector<bool> occupiedAlpha;
+        std::vector<bool> occupiedBeta;
+    };
+
+    class ElectronicSpectrum {
+    public:
+        enum class LineShape {
+            Stick,
+            Gaussian,
+            Lorentzian
+        };
+
+        double getPopulation(unsigned int state) const
+        {
+            return state < populations.size() ? populations[state] : 0.;
+        }
+
+        double getAbsorptionWeight(const ElectronicTransition& transition) const
+        {
+            return getPopulation(transition.lowerState) * transition.getOscillatorStrength();
+        }
+
+        double getPhotonRate(const ElectronicTransition& transition) const
+        {
+            return getPopulation(transition.upperState) * transition.getEinsteinA();
+        }
+
+        double getEmittedPowerHartreePerSecond(const ElectronicTransition& tr) const
+        {
+            return tr.energy * getPhotonRate(tr);
+        }
+
+        double getLineProfile(double offsetHartree) const
+        {
+            if (lineShape == LineShape::Stick)
+                throw std::logic_error("Sticks have discrete weights");
+
+            if (!std::isfinite(fwhmHartree) || fwhmHartree <= 0.)
+                throw std::invalid_argument("FWHM must be finite and positive");
+
+            const double x = 2. * offsetHartree / fwhmHartree;
+
+            if (lineShape == LineShape::Gaussian)
+                return 2. * std::sqrt(std::log(2.) / M_PI) * std::exp2(-x * x) / fwhmHartree;
+
+            return 2. / (M_PI * fwhmHartree * (1. + x * x));
+        }
+
+        double getAbsorptionDensity(double energyHartree) const
+        {
+            double sum = 0.;
+
+            for (const auto& transition : transitions)
+                sum += getAbsorptionWeight(transition) * getLineProfile(energyHartree - transition.energy);
+
+            return sum;
+        }
+
+        double getPhotonRateDensity(double energyHartree) const
+        {
+            double sum = 0.;
+
+            for (const auto& transition : transitions)
+                sum += getPhotonRate(transition) * getLineProfile(energyHartree - transition.energy);
+
+            return sum;
+        }
+
+        double getEmittedPowerDensity(double energyHartree) const
+        {
+            double sum = 0.;
+
+            for (const auto& transition : transitions)
+                sum += getEmittedPowerHartreePerSecond(transition) * getLineProfile(energyHartree - transition.energy);
+
+            return sum;
+        }
+
+        static SpectrumReference captureReference(const HartreeFock::HartreeFockAlgorithm& hf);
+
+        std::vector<ElectronicTransition> transitions;
+
+        std::vector<double> populations{ 1.0 };
+
+        LineShape lineShape = LineShape::Stick;
+
+        double fwhmHartree = 0.;
+
+        SpectrumReference reference;
+    };
+
+}

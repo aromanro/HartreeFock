@@ -222,6 +222,8 @@
     <ClInclude Include="ComputationThread.h" />
     <ClInclude Include="ContractedGaussianOrbital.h" />
     <ClInclude Include="DataSets.h" />
+    <ClInclude Include="ElectronicSpectrum.h" />
+    <ClInclude Include="ElectronicTransition.h" />
     <ClInclude Include="RestrictedConfigurationIInteractionSingles.h" />
     <ClInclude Include="SpinOrbitalsElectronElectronIntegralsRepository.h" />
     <ClInclude Include="DIIS.h" />
