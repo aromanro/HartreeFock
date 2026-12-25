@@ -236,9 +236,6 @@
     <ClCompile Include="HartreeFockThread.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="Test.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="PostHFProperyPage.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

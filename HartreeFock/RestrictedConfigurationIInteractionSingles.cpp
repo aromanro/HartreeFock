@@ -1,6 +1,9 @@
 #include "stdafx.h"
 #include "RestrictedConfigurationIInteractionSingles.h"
 
+#include <cmath>
+#include <stdexcept>
+#include <Eigen/Eigenvalues>
 
 namespace HartreeFock {
 
@@ -30,5 +33,281 @@ namespace HartreeFock {
 
 		return true;
 	}
+
+
+    MOPositionMatrices RestrictedConfigurationIInteractionSingles::getMOPositionMatrices() const
+    {
+        const auto* hf = m_HartreeFock;
+
+        if (!hf || hf->terminate || !hf->converged || !std::isfinite(hf->GetTotalEnergy()))
+            throw std::logic_error("A converged RHF reference is required");
+
+        const auto& C = hf->C;
+        const auto& r = hf->GetMomentMatrix();
+
+        const int n = hf->numberOfOrbitals;
+
+        if (n <= 0 || C.rows() != n || C.cols() != n || !C.allFinite())
+            throw std::logic_error("Invalid RHF coefficients");
+
+        auto toMO = [&C](const Eigen::MatrixXd& ao) -> Eigen::MatrixXd
+            {
+                if (ao.rows() != C.rows() || ao.cols() != C.rows() || !ao.allFinite())
+                    throw std::logic_error("Invalid AO position matrix");
+
+                return C.transpose() * ao * C;
+            };
+
+        return {
+            toMO(r.matrix),
+            toMO(r.matrixY),
+            toMO(r.matrixZ)
+        };
+    }
+
+
+    std::vector<std::pair<int, int>> RestrictedConfigurationIInteractionSingles::getSpatialExcitations() const
+    {
+        const auto* hf = m_HartreeFock;
+
+        if (!hf || hf->numberOfOrbitals <= 0)
+            throw std::logic_error("Invalid RHF reference");
+
+        const int n = hf->numberOfOrbitals;
+        const auto& mask = hf->occupied;
+
+        if (mask.size() > static_cast<std::size_t>(n))
+            throw std::logic_error("Occupation mask exceeds orbital count");
+
+        std::vector<int> occ, virt;
+
+        for (int p = 0; p < n; ++p)
+        {
+            if (p < static_cast<int>(mask.size()) && mask[p])
+                occ.push_back(p);
+            else
+                virt.push_back(p);
+        }
+
+        if (occ.size() != hf->nrOccupiedLevels)
+            throw std::logic_error("Inconsistent RHF occupation count");
+
+        // Match getSpinAdaptedCISSinglet(): occupied outer, virtual inner.
+        std::vector<std::pair<int, int>> pairs;
+        pairs.reserve(occ.size() * virt.size());
+        for (int i : occ)
+            for (int a : virt)
+                pairs.emplace_back(i, a);
+
+        return pairs;
+    }
+
+
+    Eigen::MatrixXd RestrictedConfigurationIInteractionSingles::getOccupiedVirtualPositionMatrix() const
+    {
+        const auto pairs = getSpatialExcitations();
+        const auto r = getMOPositionMatrices();
+        Eigen::MatrixXd ov(static_cast<Eigen::Index>(pairs.size()), 3);
+
+        for (Eigen::Index row = 0; row < ov.rows(); ++row)
+        {
+            const auto [i, a] = pairs[row];
+            ov.row(row) << r.x(i, a), r.y(i, a), r.z(i, a);
+        }
+
+        return ov;
+    }
+
+    // CIS uses X. TDHF uses the metric-normalized X + Y.
+    static void appendSingletTransitions(Spectral::ElectronicSpectrum& spectrum, const Eigen::MatrixXd& ov, const Eigen::VectorXd& energies, const Eigen::MatrixXd& amplitudes)
+    {
+        if (ov.cols() != 3 || ov.rows() != amplitudes.rows() ||
+            amplitudes.cols() != energies.size())
+            throw std::logic_error("Inconsistent singlet transition dimensions");
+
+        const Eigen::MatrixXd mu = -std::sqrt(2.) * (ov.transpose() * amplitudes);
+        if (!mu.allFinite())
+            throw std::runtime_error("Invalid singlet transition dipoles");
+
+        spectrum.transitions.reserve(energies.size());
+        for (Eigen::Index n = 0; n < energies.size(); ++n)
+        {
+            Spectral::ElectronicTransition tr;
+            tr.lowerState = 0;
+            tr.upperState = static_cast<unsigned int>(n + 1);
+            tr.energy = energies(n);
+            tr.transitionDipole = Vector3D<double>(mu(0, n), mu(1, n), mu(2, n));
+            spectrum.transitions.emplace_back(std::move(tr));
+        }
+    }
+
+
+    Spectral::ElectronicSpectrum RestrictedConfigurationIInteractionSingles::getSingletCISSpectrum()
+    {
+        if (!m_molecularEEintegrals || !m_spinOrbitalBasisIntegrals)
+            throw std::logic_error("Call cis.Init() first");
+
+        const auto ov = getOccupiedVirtualPositionMatrix();
+        const auto& hf = *m_HartreeFock;
+
+        if (numberOfSpinOrbitals != 2 * hf.numberOfOrbitals || numberOfOccupiedSpinOrbitals != 2 * static_cast<int>(hf.nrOccupiedLevels))
+            throw std::logic_error("RHF dimensions changed. Repeat cis.Init()");
+
+        Spectral::ElectronicSpectrum spectrum;
+        spectrum.reference = Spectral::ElectronicSpectrum::captureReference(hf);
+
+        if (ov.rows() == 0)
+            return spectrum;
+
+        const auto A = getSpinAdaptedCISSinglet();
+
+        if (A.rows() != ov.rows() || A.cols() != ov.rows() || !A.allFinite() || !A.isApprox(A.transpose()))
+            throw std::runtime_error("Invalid singlet CIS matrix");
+
+        Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver(A, Eigen::ComputeEigenvectors);
+
+        if (solver.info() != Eigen::Success || !solver.eigenvalues().allFinite())
+            throw std::runtime_error("Singlet CIS diagonalization failed");
+
+        const auto& energies = solver.eigenvalues();
+
+        if (energies.minCoeff() <= 0.)
+            throw std::runtime_error("Nonpositive CIS excitation energy");
+
+        appendSingletTransitions(spectrum, ov, energies, solver.eigenvectors());
+
+        return spectrum;
+    }
+
+    Eigen::MatrixXd RestrictedConfigurationIInteractionSingles::getSpinAdaptedSingletB()
+    {
+        return getSpinAdaptedB(SpinChannel::Singlet);
+    }
+
+
+    Eigen::MatrixXd RestrictedConfigurationIInteractionSingles::getSpinAdaptedTripletB()
+    {
+        return getSpinAdaptedB(SpinChannel::Triplet);
+    }
+
+
+    Eigen::MatrixXd RestrictedConfigurationIInteractionSingles::getSpinAdaptedB(SpinChannel channel)
+    {
+        if (!m_molecularEEintegrals || !m_spinOrbitalBasisIntegrals)
+            throw std::logic_error("Call cis.Init() first");
+
+        const auto pairs = getSpatialExcitations();
+        const auto& hf = *m_HartreeFock;
+        const auto& C = hf.C;
+        const int n = hf.numberOfOrbitals;
+
+        if (hf.terminate || !hf.converged || !std::isfinite(hf.GetTotalEnergy()) ||
+            C.rows() != n || C.cols() != n || !C.allFinite())
+            throw std::logic_error("Invalid RHF reference for TDHF");
+
+        if (numberOfSpinOrbitals != 2 * n ||
+            numberOfOccupiedSpinOrbitals != 2 * static_cast<int>(hf.nrOccupiedLevels))
+            throw std::logic_error("RHF dimensions changed. Repeat cis.Init()");
+
+        auto& eri = *m_molecularEEintegrals;
+        const Eigen::Index m = static_cast<Eigen::Index>(pairs.size());
+        Eigen::MatrixXd B(m, m);
+
+        for (Eigen::Index p = 0; p < m; ++p)
+        {
+            const auto [i, a] = pairs[p];
+
+            for (Eigen::Index q = 0; q <= p; ++q)
+            {
+                const auto [j, b] = pairs[q];
+
+                // Chemist's notation. Both spin channels contain -(aj|bi).
+                double value = -eri.getElectronElectron(a, j, b, i, C);
+                if (channel == SpinChannel::Singlet)
+                    value += 2. * eri.getElectronElectron(a, i, b, j, C);
+
+                if (!std::isfinite(value))
+                    throw std::runtime_error("Non-finite TDHF B matrix element");
+
+                B(p, q) = B(q, p) = value;
+            }
+        }
+
+        return B;
+    }
+
+    RestrictedConfigurationIInteractionSingles::TDHFModes RestrictedConfigurationIInteractionSingles::solveSymmetricTDHF(const Eigen::MatrixXd& A, const Eigen::MatrixXd& B)
+    {
+        if (A.rows() != A.cols() || B.rows() != A.rows() || B.cols() != A.cols())
+            throw std::invalid_argument("TDHF requires matching square A and B matrices");
+        if (A.rows() == 0)
+            return {};
+
+        if (!A.allFinite() || !B.allFinite() || !A.isApprox(A.transpose()) || !B.isApprox(B.transpose()))
+            throw std::invalid_argument("TDHF requires finite symmetric A and B matrices");
+
+        const Eigen::MatrixXd minus = A - B;
+        const Eigen::MatrixXd plus = A + B;
+        if (!minus.allFinite() || !plus.allFinite())
+            throw std::runtime_error("Non-finite TDHF stability matrix");
+
+        // Step 1. Diagonalize A - B before taking its square root or inverse.
+        Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> esMinus(minus);
+        if (esMinus.info() != Eigen::Success || !esMinus.eigenvalues().allFinite() ||
+            !esMinus.eigenvectors().allFinite())
+            throw std::runtime_error("TDHF diagonalization of A - B failed");
+
+        const auto& d = esMinus.eigenvalues();
+        if (d.minCoeff() <= 1e-12)  // hartree
+            throw std::runtime_error("TDHF A - B is unstable or nearly singular");
+
+        const auto& U = esMinus.eigenvectors();
+        const Eigen::VectorXd rootD = d.cwiseSqrt();
+        const Eigen::MatrixXd R = U * rootD.asDiagonal() * U.transpose();
+
+        // Step 2. R is invertible, so M is positive definite exactly when A + B is.
+        const Eigen::MatrixXd M = R * plus * R;
+        if (!M.allFinite())
+            throw std::runtime_error("Non-finite symmetric TDHF reduction");
+
+        Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> esM(M);
+        if (esM.info() != Eigen::Success || !esM.eigenvalues().allFinite() || !esM.eigenvectors().allFinite())
+            throw std::runtime_error("Symmetric TDHF diagonalization failed");
+        if (esM.eigenvalues().minCoeff() <= 1e-12)  // hartree squared
+            throw std::runtime_error("Check TDHF A + B stability or near-zero frequencies");
+
+        // Step 3. Scale each column independently to give (X+Y)^T (X-Y) = I.
+        TDHFModes modes;
+        modes.energies = esM.eigenvalues().cwiseSqrt();
+        const Eigen::VectorXd rootOmega = modes.energies.cwiseSqrt();
+        const auto& T = esM.eigenvectors();
+        const Eigen::MatrixXd invR = U * rootD.cwiseInverse().asDiagonal() * U.transpose();
+
+        modes.xPlusY = R * T * rootOmega.cwiseInverse().asDiagonal();
+        modes.xMinusY = invR * T * rootOmega.asDiagonal();
+        if (!modes.xPlusY.allFinite() || !modes.xMinusY.allFinite())
+            throw std::runtime_error("Non-finite TDHF amplitudes");
+
+        return modes;
+    }
+
+
+    Spectral::ElectronicSpectrum RestrictedConfigurationIInteractionSingles::getSingletTDHFSpectrum()
+    {
+        // The B builder checks Init(), RHF convergence, dimensions and occupations.
+        const auto B = getSpinAdaptedSingletB();
+        const auto A = getSpinAdaptedCISSinglet();
+        const auto modes = solveSymmetricTDHF(A, B);
+
+        Spectral::ElectronicSpectrum spectrum;
+        spectrum.reference = Spectral::ElectronicSpectrum::captureReference(*m_HartreeFock);
+        if (modes.energies.size() == 0)
+            return spectrum;
+
+        const auto ov = getOccupiedVirtualPositionMatrix();
+        appendSingletTransitions(spectrum, ov, modes.energies, modes.xPlusY);
+
+        return spectrum;
+    }
 }
 

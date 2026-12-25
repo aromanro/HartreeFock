@@ -2,9 +2,21 @@
 
 #include "RestrictedHartreeFock.h"
 #include "SpinOrbitalsElectronElectronIntegralsRepository.h"
+#include "ElectronicSpectrum.h"
+
 #include <memory>
+#include <utility>
+#include <vector>
 
 namespace HartreeFock {
+
+	class MOPositionMatrices
+	{
+	public:
+		Eigen::MatrixXd x;
+		Eigen::MatrixXd y;
+		Eigen::MatrixXd z;
+	};
 
 	class RestrictedConfigurationIInteractionSingles
 	{
@@ -13,6 +25,26 @@ namespace HartreeFock {
 		virtual ~RestrictedConfigurationIInteractionSingles() = default;
 
 		bool Init();
+
+		MOPositionMatrices getMOPositionMatrices() const;
+
+		Eigen::MatrixXd getOccupiedVirtualPositionMatrix() const;
+
+		Spectral::ElectronicSpectrum getSingletCISSpectrum();
+
+		Eigen::MatrixXd getSpinAdaptedSingletB();
+		Eigen::MatrixXd getSpinAdaptedTripletB();
+
+		struct TDHFModes
+		{
+			Eigen::VectorXd energies;
+			Eigen::MatrixXd xPlusY;
+			Eigen::MatrixXd xMinusY;
+		};
+
+		static TDHFModes solveSymmetricTDHF(const Eigen::MatrixXd& A, const Eigen::MatrixXd& B);
+
+		Spectral::ElectronicSpectrum getSingletTDHFSpectrum();
 
 		inline Eigen::MatrixXd getSpinOrbitalCISMatrix() const
 		{
@@ -228,6 +260,10 @@ namespace HartreeFock {
 
 	private:		
 		// there is some common functionality with coupled cluster - move it in a common base class or member?
+		enum class SpinChannel { Singlet, Triplet };
+
+		std::vector<std::pair<int, int>> getSpatialExcitations() const;
+		Eigen::MatrixXd getSpinAdaptedB(SpinChannel channel);
 
 		static inline int delta(int i, int j)
 		{
