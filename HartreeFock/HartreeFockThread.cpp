@@ -1,5 +1,6 @@
 #include "stdafx.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -7,6 +8,8 @@
 
 #include "RestrictedHartreeFock.h"
 #include "UnrestrictedHartreeFock.h"
+#include "RestrictedConfigurationIInteractionSingles.h"
+#include "UnrestrictedConfigurationInteractionSingles.h"
 
 #include "HartreeFockThread.h"
 #include "HartreeFockDoc.h"
@@ -14,8 +17,8 @@
 
 #include "Constants.h"
 
-HartreeFockThread::HartreeFockThread(const Options& options, CHartreeFockDoc* doc, const double start, const double end, const double step)
-	: terminate(false), m_Doc(doc), m_start(start), m_end(end), m_step(step), converged(true), opt(options),
+HartreeFockThread::HartreeFockThread(const Options& options, CHartreeFockDoc* doc, int firstIndex, int endIndex)
+	: terminate(false), m_Doc(doc), m_firstIndex(firstIndex), m_endIndex(endIndex), converged(true), opt(options),
 	computeFirstAtom(false), computeSecondAtom(false), firstAtomEnergy(0), secondAtomEnergy(0)
 {
 	CT2CA psz1(options.m_atom1);
@@ -87,12 +90,32 @@ bool HartreeFockThread::SetAlgorithm(bool restricted)
 void HartreeFockThread::Calculate() noexcept
 {
 	try {
-		Scan();
-		if (!terminate && computeFirstAtom) firstAtomEnergy = ComputeAtom(atom1);
-		if (!terminate && computeSecondAtom) secondAtomEnergy = ComputeAtom(atom2);
+		if (spectrumRun)
+		{
+			auto& run = *spectrumRun;
+			if (!run.HasReference()) CalculateSpectrum();
+
+			if (!terminate)
+			{
+				using Shape = Spectral::ElectronicSpectrum::LineShape;
+				run.spectrum.lineShape = static_cast<Shape>(opt.spectrumLineShape);
+				run.spectrum.fwhmHartree = run.spectrum.lineShape == Shape::Stick
+					? 0. : opt.spectrumFwhmEV / Hartree;
+				run.curveEV.clear();
+				if (run.spectrum.lineShape != Shape::Stick)
+					run.curveEV = run.spectrum.sampleAbsorptionEV(run.maxEV, &terminate);
+			}
+		}
+		else {
+			Scan();
+			if (!terminate && computeFirstAtom) firstAtomEnergy = ComputeAtom(atom1);
+			if (!terminate && computeSecondAtom) secondAtomEnergy = ComputeAtom(atom2);
+		}
 	}
 	catch (const std::exception& e) {
-		if (atomicNumber)
+		if (spectrumRun && spectrumRun->HasReference())
+			std::snprintf(failure, sizeof(failure), "Could not plot the absorption spectrum. %s", e.what());
+		else if (atomicNumber)
 			std::snprintf(failure, sizeof(failure), "Atomic calculation failed for Z = %u. %s", atomicNumber, e.what());
 		else
 			std::snprintf(failure, sizeof(failure), "Calculation failed at bond length %.8g angstrom. %s", position, e.what());
@@ -111,6 +134,8 @@ void HartreeFockThread::Calculate() noexcept
 
 void HartreeFockThread::SetBondLength(double length)
 {
+	if (!(length > 0.) || !std::isfinite(length))
+		throw std::invalid_argument("A calculation requires a positive, finite bond length.");
 	const double dist = length / Bohr;
 
 	// adjust the molecule coordinates
@@ -137,11 +162,12 @@ void HartreeFockThread::SetBondLength(double length)
 // Starting from the initial guess is not reliable for a stretched molecule, it might not converge
 // or it might reach a higher solution, which would then be followed for the whole interval.
 // So walk from the shortest bond with big steps, carrying the density along. The results are not kept.
-void HartreeFockThread::ApproachStart()
+void HartreeFockThread::ApproachStart(const BondLengthScan& scan)
 {
-	const double bigStep = 0.5; // Angstroms
+	const double bigStep = (std::max)(0.5, scan.Step()); // Angstroms
+	const double start = scan.Distance(m_firstIndex);
 
-	for (position = opt.XMinBondLength; !terminate && position < m_start - bigStep / 2.; position += bigStep)
+	for (position = scan.Distance(scan.FirstIndex()); !terminate && position < start - bigStep / 2.; position += bigStep)
 	{
 		SetBondLength(position);
 		algorithm->Init(&molecule);
@@ -151,16 +177,18 @@ void HartreeFockThread::ApproachStart()
 
 void HartreeFockThread::Scan()
 {
-	position = m_start;
+	const auto scan = opt.GetBondScan();
+	position = scan.Distance(m_firstIndex);
 	if (!atom1.Z || !atom2.Z)
 		throw std::invalid_argument("The selected basis does not contain both requested elements.");
 	if (!SetAlgorithm(opt.alphaElectrons == opt.betaElectrons)) return;
 
 	algorithm->reuseDensity = true;
-	ApproachStart();
+	ApproachStart(scan);
 
-	for (position = m_start; !terminate && position < m_end; position += m_step)
+	for (int i = m_firstIndex; !terminate && i < m_endIndex; ++i)
 	{
+		position = scan.Distance(i);
 		SetBondLength(position);
 		algorithm->Init(&molecule);
 		if (terminate) return;
@@ -223,4 +251,76 @@ double HartreeFockThread::ComputeAtom(const Systems::AtomWithShells& atom)
 
 	if (!algorithm->converged || !std::isfinite(result)) converged = false;
 	return result * Hartree;
+}
+
+void HartreeFockThread::CalculateSpectrum()
+{
+	auto& run = *spectrumRun;
+	using Target = SpectrumRun::Target;
+
+	if (run.target == Target::Molecule)
+	{
+		position = run.bondAngstrom;
+		if (!atom1.Z || !atom2.Z || molecule.atoms.size() < 2)
+			throw std::invalid_argument("Missing molecular basis.");
+		if (run.diffuseH)
+			throw std::invalid_argument("Extra p shells require an isolated H atom.");
+		SetBondLength(position);
+	}
+	else
+	{
+		const auto& atom = run.target == Target::Atom1 ? atom1 : atom2;
+		atomicNumber = atom.Z;
+		if (!atomicNumber)
+			throw std::invalid_argument("Missing atomic basis.");
+
+		const auto [na, nb] =
+			Chemistry::ChemUtils::GetGroundStateElectronsForZ(atomicNumber);
+		molecule.atoms.assign(1, atom);
+		molecule.alphaElectrons = na;
+		molecule.betaElectrons = nb;
+
+		if (run.diffuseH)
+		{
+			if (atomicNumber != 1 || opt.basis != 20)
+				throw std::invalid_argument("Select H and the 6-311++G** basis.");
+			auto& h = molecule.atoms.front();
+			for (double a : { 0.25, 0.25 / 3., 0.25 / 9. })
+			{
+				h.AddShell("P");
+				auto& shell = h.shells.back();
+				shell.AddGaussians(a);
+				shell.Normalize();
+			}
+		}
+	}
+
+	molecule.Init();
+	const auto n = molecule.CountNumberOfContractedGaussians();
+	if (!n || molecule.alphaElectrons > n || molecule.betaElectrons > n)
+		throw std::invalid_argument("Electron counts exceed the basis capacity.");
+
+	if (!SetAlgorithm(molecule.alphaElectrons == molecule.betaElectrons)) return;
+	algorithm->Init(&molecule);
+	if (terminate) return;
+	const double energy = algorithm->Calculate();
+	if (terminate) return;
+	if (!algorithm->converged || !std::isfinite(energy))
+		throw std::runtime_error("Spectrum requires a converged HF solution.");
+
+	if (auto* rhf = dynamic_cast<HartreeFock::RestrictedHartreeFock*>(algorithm.get()))
+	{
+		HartreeFock::RestrictedConfigurationIInteractionSingles cis(rhf);
+		if (!cis.Init()) throw std::runtime_error("RHF CIS setup failed.");
+		if (terminate) return;
+		run.spectrum = run.tdhf ? cis.getSingletTDHFSpectrum()
+			: cis.getSingletCISSpectrum();
+	}
+	else if (auto* uhf = dynamic_cast<HartreeFock::UnrestrictedHartreeFock*>(algorithm.get()))
+	{
+		HartreeFock::UnrestrictedConfigurationInteractionSingles cis(*uhf);
+		run.spectrum = run.tdhf ? cis.getUTDHFSpectrum() : cis.getUCISSpectrum();
+	}
+	else
+		throw std::logic_error("Unknown HF solver.");
 }

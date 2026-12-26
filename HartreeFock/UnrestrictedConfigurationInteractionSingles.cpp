@@ -1,0 +1,549 @@
+#include "stdafx.h"
+#include "UnrestrictedConfigurationInteractionSingles.h"
+#include "RestrictedConfigurationIInteractionSingles.h"
+
+#include <stdexcept>
+#include <cmath>
+#include <algorithm>
+#include <map>
+#include <utility>
+#include <Eigen/Eigenvalues>
+
+namespace HartreeFock {
+
+    UnrestrictedConfigurationInteractionSingles::UnrestrictedConfigurationInteractionSingles(const UnrestrictedHartreeFock& hf)
+        : m_HartreeFock(hf)
+    {}
+
+    UnrestrictedConfigurationInteractionSingles::MOIntegrals::MOIntegrals(const UnrestrictedHartreeFock& hf)
+        : m_HartreeFock(hf),
+        aa(hf.integralsRepository),
+        bb(hf.integralsRepository),
+        ab(hf.integralsRepository, hf.Cminus)
+    {
+        Spectral::ElectronicSpectrum::captureReference(hf);
+
+        const int n = hf.numberOfOrbitals;
+
+        if (hf.Cplus.rows() != n || hf.Cplus.cols() != n ||
+            hf.Cminus.rows() != n || hf.Cminus.cols() != n ||
+            !hf.Cplus.allFinite() || !hf.Cminus.allFinite())
+        {
+            throw std::logic_error(
+                "Invalid UHF molecular orbital coefficients");
+        }
+    }
+
+
+    double UnrestrictedConfigurationInteractionSingles::MOIntegrals::get(Spin left, int p, int q, Spin right, int r, int s)
+    {
+        const auto& hf = m_HartreeFock;
+
+        const int n = hf.numberOfOrbitals;
+
+        if (p < 0 || p >= n || q < 0 || q >= n || r < 0 || r >= n || s < 0 || s >= n)
+            throw std::out_of_range("Invalid MO integral index");
+
+        if (left == Spin::Alpha && right == Spin::Alpha)
+            return aa.getElectronElectron(p, q, r, s, hf.Cplus);
+
+        if (left == Spin::Beta && right == Spin::Beta)
+            return bb.getElectronElectron(p, q, r, s, hf.Cminus);
+
+        if (left == Spin::Alpha && right == Spin::Beta)
+            return ab.getElectronElectron(p, q, r, s, hf.Cplus);
+
+        // (p_beta q_beta | r_alpha s_alpha)
+        // = (r_alpha s_alpha | p_beta q_beta)
+
+        return ab.getElectronElectron(r, s, p, q, hf.Cplus);
+    }
+
+    std::vector<UnrestrictedConfigurationInteractionSingles::Excitation> UnrestrictedConfigurationInteractionSingles::getExcitations() const
+    {
+        const auto& hf = m_HartreeFock;
+
+        const auto ref = Spectral::ElectronicSpectrum::captureReference(hf);
+
+        const int n = hf.numberOfOrbitals;
+
+        std::vector<Excitation> excitations;
+
+        auto appendExcitations =
+            [&](Spin spin, const std::vector<bool>& occupied)
+            {
+                for (int i = 0; i < n; ++i)
+                {
+                    if (!occupied[i])
+                        continue;
+
+                    for (int a = 0; a < n; ++a)
+                    {
+                        if (occupied[a])
+                            continue;
+
+                        excitations.push_back({ spin, i, a });
+                    }
+                }
+            };
+
+        appendExcitations(Spin::Alpha, ref.occupiedAlpha);
+        appendExcitations(Spin::Beta, ref.occupiedBeta);
+
+        return excitations;
+    }
+
+    Eigen::MatrixXd UnrestrictedConfigurationInteractionSingles::getAlphaBetaOverlap() const
+    {
+        const auto& hf = m_HartreeFock;
+        const auto& S = hf.GetOverlapMatrix().matrix;
+        const int n = hf.numberOfOrbitals;
+
+        if (n <= 0 || hf.Cplus.rows() != n || hf.Cplus.cols() != n ||
+            hf.Cminus.rows() != n || hf.Cminus.cols() != n ||
+            S.rows() != n || S.cols() != n || !hf.Cplus.allFinite() ||
+            !hf.Cminus.allFinite() || !S.allFinite())
+            throw std::logic_error("Invalid UHF coefficients or AO overlap matrix");
+
+        const Eigen::MatrixXd overlap = hf.Cplus.transpose() * S * hf.Cminus;
+
+        if (!overlap.allFinite())
+            throw std::runtime_error("Invalid alpha-beta MO overlap matrix");
+
+        return overlap;
+    }
+
+    double UnrestrictedConfigurationInteractionSingles::getGroundStateSpinSquared() const
+    {
+        const auto& hf = m_HartreeFock;
+        const auto ref = Spectral::ElectronicSpectrum::captureReference(hf);
+
+        const double nAlpha = hf.nrOccupiedLevelsPlus;
+        const double nBeta = hf.nrOccupiedLevelsMinus;
+
+        const double ms = 0.5 * (nAlpha - nBeta);
+        const auto overlap = getAlphaBetaOverlap();
+        const int n = hf.numberOfOrbitals;
+
+        double sum = 0.;
+
+        for (int i = 0; i < n; ++i)
+        {
+            if (!ref.occupiedAlpha[i])
+                continue;
+
+            for (int j = 0; j < n; ++j)
+            {
+                if (!ref.occupiedBeta[j])
+                    continue;
+
+                const double value = overlap(i, j);
+
+                sum += value * value;
+            }
+        }
+
+        const double spinSquared = ms * (ms + 1.) + nBeta - sum;
+
+        if (!std::isfinite(spinSquared))
+            throw std::runtime_error("Invalid UHF spin expectation value");
+
+        return spinSquared;
+    }
+
+    Eigen::MatrixXd UnrestrictedConfigurationInteractionSingles::getUCISMatrix() const
+    {
+        const auto excitations = getExcitations();
+
+        MOIntegrals eri(m_HartreeFock);
+
+        return buildA(excitations, eri);
+    }
+
+    Eigen::MatrixXd UnrestrictedConfigurationInteractionSingles::buildA(const std::vector<Excitation>& excitations, MOIntegrals& eri) const
+    {
+        const auto& hf = m_HartreeFock;
+        const int n = hf.numberOfOrbitals;
+
+        if (hf.eigenvalsplus.size() != n || hf.eigenvalsminus.size() != n || !hf.eigenvalsplus.allFinite() || !hf.eigenvalsminus.allFinite())
+            throw std::logic_error("Invalid UHF orbital energies");
+
+        const auto m = static_cast<Eigen::Index>(excitations.size());
+
+        Eigen::MatrixXd A(m, m);
+
+        for (Eigen::Index row = 0; row < m; ++row)
+        {
+            if (hf.terminate)
+                throw std::runtime_error("UCIS matrix construction cancelled");
+
+            const auto [sigma, i, a] = excitations[row];
+
+            const auto& eps = sigma == Spin::Alpha
+                ? hf.eigenvalsplus : hf.eigenvalsminus;
+
+            for (Eigen::Index col = row; col < m; ++col)
+            {
+                const auto [tau, j, b] = excitations[col];
+
+                // Coulomb contribution: (ai|jb)
+                double value = eri.get(sigma, a, i, tau, j, b);
+
+                // Exchange contribution: -(ab|ji)
+                if (sigma == tau)
+                    value -= eri.get(sigma, a, b, tau, j, i);
+
+                // Canonical Fock contribution
+                if (row == col)
+                    value += eps(a) - eps(i);
+
+                if (!std::isfinite(value))
+                    throw std::runtime_error("Non-finite UCIS matrix element");
+
+                A(row, col) = A(col, row) = value;
+            }
+        }
+
+        return A;
+    }
+
+    UnrestrictedConfigurationInteractionSingles::UTDHFBlocks UnrestrictedConfigurationInteractionSingles::getUTDHFBlocks() const
+    {
+        const auto excitations = getExcitations();
+
+        MOIntegrals eri(m_HartreeFock);
+
+        return {
+            buildA(excitations, eri),
+            buildB(excitations, eri)
+        };
+    }
+
+    Eigen::MatrixXd UnrestrictedConfigurationInteractionSingles::buildB(const std::vector<Excitation>& excitations, MOIntegrals& eri) const
+    {
+        const auto m = static_cast<Eigen::Index>(excitations.size());
+
+        Eigen::MatrixXd B = Eigen::MatrixXd::Zero(m, m);
+
+        for (Eigen::Index row = 0; row < m; ++row)
+        {
+            if (m_HartreeFock.terminate)
+                throw std::runtime_error("UTDHF matrix construction cancelled");
+
+            const auto [sigma, i, a] = excitations[row];
+
+			for (Eigen::Index col = row + 1; col < m; ++col) // upper triangle only, B is symmetric
+            {
+                const auto [tau, j, b] = excitations[col];
+
+                // Equal-spin direct and exchange terms cancel.
+                if (sigma == tau && (i == j || a == b))
+                    continue;
+
+                // (ai|bj) = (ai|jb) for real orbitals.
+                // Reuse the Coulomb integral cached by buildA().
+                double value = eri.get(sigma, a, i, tau, j, b);
+
+                // Exchange contribution: -(aj|bi)
+                if (sigma == tau)
+                    value -= eri.get(sigma, a, j, tau, b, i);
+
+                if (!std::isfinite(value))
+                    throw std::runtime_error("Non-finite UTDHF B matrix element");
+
+                B(row, col) = B(col, row) = value;
+            }
+        }
+
+        return B;
+    }
+
+    Eigen::MatrixXd UnrestrictedConfigurationInteractionSingles::getOccupiedVirtualPositionMatrix() const
+    {
+        const auto& hf = m_HartreeFock;
+
+        const auto ex = getExcitations();
+        const auto& r = hf.GetMomentMatrix();
+
+        const int n = hf.numberOfOrbitals;
+
+        auto valid = [n](const Eigen::MatrixXd& M)
+            {
+                return M.rows() == n &&
+                    M.cols() == n &&
+                    M.allFinite();
+            };
+
+        if (!valid(hf.Cplus) || !valid(hf.Cminus))
+            throw std::logic_error("Invalid UHF coefficients");
+
+        Eigen::MatrixXd ov(static_cast<Eigen::Index>(ex.size()), 3);
+
+        if (ov.rows() == 0)
+            return ov;
+
+        auto fillAxis = [&](int axis, const Eigen::MatrixXd& ao)
+            {
+                if (!valid(ao))
+                    throw std::logic_error("Invalid AO position matrix");
+
+                const Eigen::MatrixXd alpha = hf.Cplus.transpose() * ao * hf.Cplus;
+                const Eigen::MatrixXd beta = hf.Cminus.transpose() * ao * hf.Cminus;
+
+                for (Eigen::Index row = 0; row < ov.rows(); ++row)
+                {
+                    const auto [spin, i, a] = ex[row];
+
+                    ov(row, axis) = spin == Spin::Alpha ? alpha(i, a) : beta(i, a);
+                }
+            };
+
+        fillAxis(0, r.matrix);
+        fillAxis(1, r.matrixY);
+        fillAxis(2, r.matrixZ);
+
+        if (!ov.allFinite())
+            throw std::runtime_error("Non-finite UHF position integrals");
+
+        return ov;
+    }
+
+    static void appendUnrestrictedTransitions(Spectral::ElectronicSpectrum& spectrum, const Eigen::MatrixXd& ov, const Eigen::VectorXd& energies, const Eigen::MatrixXd& amplitudes, double zeroTol = 0., Eigen::Index rootOffset = 0)
+    {
+        if (ov.cols() != 3 || ov.rows() != amplitudes.rows() || amplitudes.cols() != energies.size())
+            throw std::logic_error("Inconsistent transition dimensions");
+
+        const Eigen::MatrixXd mu = -(ov.transpose() * amplitudes);
+
+        if (!energies.allFinite() || !mu.allFinite())
+            throw std::runtime_error("Non-finite transition data");
+
+        spectrum.transitions.reserve(energies.size());
+
+        for (Eigen::Index k = 0; k < energies.size(); ++k)
+        {
+            if (energies(k) < -zeroTol)
+                throw std::runtime_error("Negative excitation energy. Check the UHF reference.");
+
+            if (energies(k) <= zeroTol)
+                continue;
+
+            Spectral::ElectronicTransition tr;
+
+            tr.lowerState = 0;
+            tr.upperState = static_cast<unsigned int>(rootOffset + k + 1);
+
+            tr.energy = energies(k);
+
+            tr.transitionDipole = Vector3D<double>(mu(0, k), mu(1, k), mu(2, k));
+
+            spectrum.transitions.push_back(tr);
+        }
+    }
+
+    namespace {
+        using Determinant = std::vector<bool>;
+
+        int applyOneBody(Determinant& det, int from, int to)
+        {
+            if (!det[from] || det[to])
+                return 0;
+
+            const int lo = (std::min)(from, to);
+            const int hi = (std::max)(from, to);
+
+            const auto between = std::count(det.begin() + lo + 1, det.begin() + hi, true);
+
+            det[from] = false;
+            det[to] = true;
+
+            return between % 2 ? -1 : 1;
+        }
+    }
+
+    Eigen::VectorXd UnrestrictedConfigurationInteractionSingles::buildUCISSpinSquared(const Spectral::SpectrumReference& ref, const Eigen::MatrixXd& X) const
+    {
+        const auto& hf = m_HartreeFock;
+        const int n = hf.numberOfOrbitals;
+
+        const auto ex = getExcitations();
+        const auto O = getAlphaBetaOverlap();
+
+        if (X.rows() != static_cast<Eigen::Index>(ex.size()))
+            throw std::logic_error("Incorrect UCIS amplitude dimensions");
+
+        Determinant ground = ref.occupiedAlpha;
+
+        ground.insert(ground.end(), ref.occupiedBeta.begin(), ref.occupiedBeta.end());
+
+        using Term = std::pair<Eigen::Index, double>;
+
+        std::map<Determinant, std::vector<Term>> raised;
+
+        for (Eigen::Index row = 0; row < X.rows(); ++row)
+        {
+            if (hf.terminate)
+                throw std::runtime_error("UCIS spin calculation cancelled");
+
+            const auto [spin, i, a] = ex[row];
+            const int offset = spin == Spin::Alpha ? 0 : n;
+            auto excited = ground;
+            const int sign = applyOneBody(excited, offset + i, offset + a);
+
+            if (!sign)
+                throw std::logic_error("Invalid UCIS excitation");
+
+            for (int q = 0; q < n; ++q)
+            {
+                if (!excited[n + q])
+                    continue;
+
+                for (int p = 0; p < n; ++p)
+                {
+                    if (excited[p] || O(p, q) == 0.)
+                        continue;
+
+                    auto dest = excited;
+                    const int flip = applyOneBody(dest, n + q, p);
+
+                    raised[dest].emplace_back(row, sign * flip * O(p, q));
+                }
+            }
+        }
+
+        const double na = hf.nrOccupiedLevelsPlus;
+        const double nb = hf.nrOccupiedLevelsMinus;
+
+        const double ms = 0.5 * (na - nb);
+
+        Eigen::VectorXd s2 = Eigen::VectorXd::Constant(X.cols(), ms * (ms + 1.));
+
+        Eigen::RowVectorXd amplitude(X.cols());
+
+        for (const auto& entry : raised)
+        {
+            if (hf.terminate)
+                throw std::runtime_error("UCIS spin calculation cancelled");
+
+            amplitude.setZero();
+
+            for (const auto& [row, weight] : entry.second)
+                amplitude += weight * X.row(row);
+
+            s2.array() += amplitude.transpose().array().square();
+        }
+
+        if (!s2.allFinite())
+            throw std::runtime_error("Invalid UCIS spin expectation value");
+
+        return s2;
+    }
+
+    Spectral::ElectronicSpectrum UnrestrictedConfigurationInteractionSingles::getUCISSpectrum(Eigen::VectorXd* spinSquared) const
+    {
+        Spectral::ElectronicSpectrum spectrum;
+
+        spectrum.reference = Spectral::ElectronicSpectrum::captureReference(m_HartreeFock);
+
+        const auto A = getUCISMatrix();
+
+        if (A.rows() == 0)
+        {
+            if (spinSquared)
+                spinSquared->resize(0);
+
+            return spectrum;
+        }
+
+        if (A.rows() != A.cols() || !A.allFinite() || !A.isApprox(A.transpose()))
+            throw std::runtime_error("Invalid UCIS matrix");
+
+        Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver(A, Eigen::ComputeEigenvectors);
+
+        if (solver.info() != Eigen::Success || !solver.eigenvalues().allFinite() || !solver.eigenvectors().allFinite())
+            throw std::runtime_error("UCIS diagonalization failed");
+
+        const auto& energies = solver.eigenvalues();
+
+        const double zeroTol = 1e-12 * (std::max)(1., energies.cwiseAbs().maxCoeff());
+
+        const auto ov = getOccupiedVirtualPositionMatrix();
+
+        appendUnrestrictedTransitions(spectrum, ov, energies, solver.eigenvectors(), zeroTol);
+
+        if (spinSquared)
+            *spinSquared = buildUCISSpinSquared(spectrum.reference, solver.eigenvectors()); 
+
+        return spectrum;
+    }
+
+
+    static Eigen::Index removeDarkZeroModes(Eigen::MatrixXd& A, Eigen::MatrixXd& B, Eigen::MatrixXd& ov)
+    {
+        Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(A);
+
+        if (es.info() != Eigen::Success || !es.eigenvalues().allFinite() || !es.eigenvectors().allFinite())
+            throw std::runtime_error("UTDHF zero-mode analysis failed");
+
+        const auto& d = es.eigenvalues();
+
+        constexpr double energyTol = 1e-12; // Hartree
+        constexpr double positionTol = 1e-10; // bohr
+
+        if (d(0) < -energyTol)
+            throw std::runtime_error("UTDHF reference has a negative A eigenvalue");
+
+        Eigen::Index k = 0;
+
+        while (k < d.size() && d(k) <= energyTol)
+            ++k;
+
+        if (k == 0)
+            return 0;
+
+        const auto Z = es.eigenvectors().leftCols(k);
+
+        if (!((A * Z).norm() <= energyTol && (B * Z).norm() <= energyTol && (ov.transpose() * Z).norm() <= positionTol))
+            throw std::runtime_error("UTDHF zero modes are coupled or dipole-active");
+
+        const auto keep = d.size() - k;
+        const auto Q = es.eigenvectors().rightCols(keep);
+
+        A = d.tail(keep).asDiagonal();
+        B = (Q.transpose() * B * Q).eval();
+        ov = (Q.transpose() * ov).eval();
+
+        return k;
+    }
+
+    Spectral::ElectronicSpectrum UnrestrictedConfigurationInteractionSingles::getUTDHFSpectrum() const
+    {
+        Spectral::ElectronicSpectrum spectrum;
+
+        spectrum.reference = Spectral::ElectronicSpectrum::captureReference(m_HartreeFock);
+
+        auto [A, B] = getUTDHFBlocks();
+
+        if (A.rows() == 0)
+            return spectrum;
+
+        auto ov = getOccupiedVirtualPositionMatrix();
+
+        const auto skipped = removeDarkZeroModes(A, B, ov);
+
+        if (A.rows() == 0)
+            return spectrum;
+
+        using CIS = RestrictedConfigurationIInteractionSingles;
+
+        const auto modes = CIS::solveSymmetricTDHF(A, B);
+
+        if (m_HartreeFock.terminate)
+            throw std::runtime_error("UTDHF spectrum calculation cancelled");
+
+        appendUnrestrictedTransitions(spectrum, ov, modes.energies, modes.xPlusY, 0., skipped);
+
+        return spectrum;
+    }
+
+}

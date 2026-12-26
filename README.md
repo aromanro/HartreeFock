@@ -23,6 +23,18 @@ Eigen 5 is also used. It worked with an older version as well, but I recommend u
 
 [![Program video](https://img.youtube.com/vi/tmCRJxOAIH8/0.jpg)](https://youtu.be/tmCRJxOAIH8)
 
+### Absorption spectra
+
+Open **Computation > Absorption spectrum** to calculate CIS or TDHF for the chosen molecule or either atom. The reference determines whether the restricted or unrestricted solver runs.
+
+Select **Sticks** for the discrete oscillator strengths, or **Gaussian** or **Lorentzian** for oscillator-strength density per eV. The full width at half maximum (FWHM) is in eV and defaults to 0.20 eV. A maximum energy of zero fits the full spectrum. A narrower window clips the curve without renormalizing it.
+
+Use **Replot last** to change the line shape, width or energy range of the last spectrum. **Calculate** runs a new calculation with the current geometry and method.
+
+### Bond length scans
+
+Set the range in **Computation > Options > Molecule**. The minimum may be zero and the maximum must be greater than the minimum. The chart always starts at zero. Calculations include both endpoints except at zero separation, where the nuclei coincide. For example, 80 intervals from 0 to 2 angstroms give 80 calculated distances from 0.025 to 2 angstroms. A positive minimum includes the starting point and gives 81 distances.
+
 ### HOW TO COMPUTE
 
 Here are some things about usage:
@@ -107,7 +119,8 @@ Most of those are already implemented:
 https://github.com/CrawfordGroup/ProgrammingProjects
 
 Projects for MP2, DIIS, CCSD(T), CIS and TDHF/RPA are implemented.
-DIIS and MP2 are implemented for both the restricted and unrestricted methods.
+DIIS, MP2, CIS and TDHF are implemented for both the restricted and unrestricted methods.
+At this point CIS and TDHF also allow computing the spectrum (both the restricted and the unrestricted ones).
 
 Projects 1 and 2 are not implemented here, maybe I'll add a python workbook for those in the python repository, 3 was already implemented obviously before finding this.
 Project 7 is also not implemented, also 9 and 13.

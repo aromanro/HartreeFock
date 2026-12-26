@@ -34,7 +34,7 @@ END_MESSAGE_MAP()
 
 BOOL ComputationPropertyPage::OnApply()
 {
-	UpdateData();
+	if (!UpdateData(TRUE)) return FALSE;
 
 	ApplyValues();
 
@@ -71,8 +71,8 @@ void ComputationPropertyPage::DoDataExchange(CDataExchange* pDX)
 	DDX_Check(pDX, IDC_CHECK1, m_useLotsOfMemory);
 	DDX_Text(pDX, IDC_EDIT3, m_nrPoints);
 
-	DDV_MinMaxUInt(pDX, m_nrThreads, 1, 256);
-	DDV_MinMaxUInt(pDX, m_nrPoints, theApp.options.nrThreads > 0 ? theApp.options.nrThreads * 2 : 2, 1000);
+	DDV_MinMaxUInt(pDX, m_nrThreads, 1, Options::maxThreads);
+	DDV_MinMaxUInt(pDX, m_nrPoints, 2 * m_nrThreads, BondLengthScan::maxIntervals);
 }
 
 

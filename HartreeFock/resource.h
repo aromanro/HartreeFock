@@ -79,14 +79,22 @@
 #define IDC_RADIO24                     1030
 #define ID_COMPUTATION_OPTIONS          32771
 #define ID_COMPUTATION_START            32772
+#define IDD_SPECTRUM                    314
+#define ID_COMPUTATION_SPECTRUM         32773
+#define IDC_DIFFUSE_H                   1031
+#define IDC_SHAPE_STICK                 1032
+#define IDC_SHAPE_GAUSSIAN              1033
+#define IDC_SHAPE_LORENTZIAN            1034
+#define IDC_SPECTRUM_FWHM               1035
+#define IDC_SPECTRUM_REPLOT             1036
 
 // Next default values for new objects
 // 
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        313
-#define _APS_NEXT_COMMAND_VALUE         32773
-#define _APS_NEXT_CONTROL_VALUE         1011
+#define _APS_NEXT_RESOURCE_VALUE        315
+#define _APS_NEXT_COMMAND_VALUE         32774
+#define _APS_NEXT_CONTROL_VALUE         1037
 #define _APS_NEXT_SYMED_VALUE           311
 #endif
 #endif

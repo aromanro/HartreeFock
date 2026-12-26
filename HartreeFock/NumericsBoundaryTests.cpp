@@ -1,11 +1,13 @@
 // Regression for Eigen allocations crossing the numerical-library boundary.
 #include "Basis.h"
+#include "BondLengthScan.h"
 #include "ChemUtils.h"
 #include "Constants.h"
 #include "RestrictedHartreeFock.h"
 #include "UnrestrictedHartreeFock.h"
 #include "RestrictedCCSD.h"
 #include "RestrictedConfigurationIInteractionSingles.h"
+#include "UnrestrictedConfigurationInteractionSingles.h"
 #include "ElectronicSpectrum.h"
 #include <cmath>
 #include <iostream>
@@ -16,6 +18,8 @@
 #include <string>
 #include <algorithm>
 #include <vector>
+#include <filesystem>
+#include <limits>
 
 
 namespace {
@@ -71,6 +75,31 @@ namespace {
 			const double expected = z == 6 ? -37.198392564 : z == 8 ? -73.804150233 : -0.46658184956;
 			if (!(std::abs(e - expected) < 1e-7))
 				throw std::runtime_error("Incorrect atomic STO-3G ground-state energy");
+
+			if (z == 1)
+			{
+				HartreeFock::UnrestrictedConfigurationInteractionSingles ucis(u);
+
+				const auto uov = ucis.getOccupiedVirtualPositionMatrix();
+
+				if (uov.rows() != 0 || uov.cols() != 3)
+					throw std::runtime_error("Expected 0 x 3 positions for H/STO-3G");
+
+				Eigen::VectorXd spinSquared = Eigen::VectorXd::Ones(1);
+
+				const auto uSpec = ucis.getUCISSpectrum(&spinSquared);
+
+				if (spinSquared.size() != 0)
+					throw std::runtime_error("Expected empty H/STO-3G UCIS spin vector");
+
+				if (!uSpec.transitions.empty() || uSpec.reference.type != Spectral::SpectrumReference::Type::UHF)
+					throw std::runtime_error("Expected empty H/STO-3G UCIS spectrum");
+
+				const auto td = ucis.getUTDHFSpectrum();
+
+				if (!td.transitions.empty() || td.reference.type != Spectral::SpectrumReference::Type::UHF)
+					throw std::runtime_error("Expected empty H/STO-3G UTDHF spectrum");
+			}
 		}
 
 		auto closed = neutralAtom(basis, 10);
@@ -159,6 +188,21 @@ namespace {
 		if (!u.startFromDensity || !(std::abs(u.Calculate() + 0.938948134) < 1e-7) || !u.converged)
 			throw std::runtime_error("UHF H2 did not continue from the previous density");
 
+		{
+			HartreeFock::UnrestrictedConfigurationInteractionSingles ucis(u);
+
+			const double s2 = ucis.getGroundStateSpinSquared();
+			const auto& S = u.GetOverlapMatrix().matrix;
+
+			const double expected = 1. - (u.DensityMatrixPlus * S * u.DensityMatrixMinus * S).trace();
+
+			if (!(std::abs(s2 - expected) < 1e-8))
+				throw std::runtime_error("UHF spin disagrees with density matrix result");
+
+			if (!(std::abs(s2 - 0.9233427449) < 1e-7))
+				throw std::runtime_error("Incorrect stretched H2 spin contamination");
+		}
+
 		// Same basis size, but one electron less.
 		place(hydrogen, 0.7);
 		hydrogen.betaElectrons = 0;
@@ -234,6 +278,50 @@ namespace {
 	}
 
 
+	void checkBondLengthScan()
+	{
+		auto check = [](const BondLengthScan& scan, int workers, int count, double first)
+		{
+			if (!scan.IsValid() || scan.Count() != count ||
+				std::abs(scan.Distance(scan.FirstIndex()) - first) > 1e-14)
+				throw std::runtime_error("Incorrect first bond length or point count");
+
+			double previous = 0.;
+			int seen = 0;
+			for (int worker = 0; worker < workers; ++worker)
+			{
+				const int begin = scan.Boundary(worker, workers);
+				const int end = scan.Boundary(worker + 1, workers);
+				if (begin >= end) throw std::runtime_error("Empty scan partition");
+				for (int i = begin; i < end; ++i)
+				{
+					const double r = scan.Distance(i);
+					if (!(r > previous && r <= scan.maximum) ||
+						std::abs(r - (first + seen * scan.Step())) > 1e-14)
+						throw std::runtime_error("Missing or repeated scan point");
+					previous = r;
+					++seen;
+				}
+			}
+			if (seen != count || previous != scan.maximum)
+				throw std::runtime_error("Incorrect final bond length");
+		};
+
+		for (int workers : { 1, 3, 20 })
+		{
+			check({ 0., 2., 80 }, workers, 80, 0.025);
+			check({ 0.3, 2., 80 }, workers, 81, 0.3);
+		}
+
+		const double inf = std::numeric_limits<double>::infinity();
+		const double nan = std::numeric_limits<double>::quiet_NaN();
+		for (BondLengthScan bad : { BondLengthScan{ -1., 2., 80 }, { 0., 0., 80 },
+			{ 1., 1., 80 }, { 2., 1., 80 }, { 0., inf, 80 }, { nan, 2., 80 },
+			{ 0., nan, 80 }, { 0., 2., 0 }, { 0., 2., -1 }, { 0., 2., 1001 },
+			{ 1., std::nextafter(1., 2.), 80 } })
+			if (bad.IsValid()) throw std::runtime_error("Invalid bond scan was accepted");
+	}
+
 	void checkSpectrum()
 	{
 		using namespace Spectral;
@@ -285,6 +373,105 @@ namespace {
 
 			near(s.getAbsorptionDensity(0.155),
 				peak / 2., "Right half height");
+		}
+	}
+
+	// The graph uses photon energy in eV, so its area is the populated strength.
+	void checkAbsorptionCurves()
+	{
+		using namespace Spectral;
+		using Shape = ElectronicSpectrum::LineShape;
+		ElectronicSpectrum s;
+		ElectronicTransition t;
+		t.energy = 0.15;
+		t.transitionDipole = Vector3D<double>(1., 0., 2.);
+		s.populations = { 0.8, 0.2 };
+		s.transitions.push_back(t);
+
+		const double center = t.getEnergyEV();
+		const double width = center / 10.;
+		const double maxEV = 2. * center;
+		s.fwhmHartree = width / Hartree;
+		for (auto shape : { Shape::Gaussian, Shape::Lorentzian })
+		{
+			s.lineShape = shape;
+			const auto curve = s.sampleAbsorptionEV(maxEV);
+			if (curve.empty() || curve.front().first != 0. || curve.back().first != maxEV)
+				throw std::runtime_error("Absorption window mismatch");
+
+			double area = 0.;
+			for (std::size_t i = 1; i < curve.size(); ++i)
+			{
+				const auto [x, y] = curve[i];
+				const auto [prevX, prevY] = curve[i - 1];
+				if (!(x > prevX && y >= 0. && std::isfinite(y)))
+					throw std::runtime_error("Invalid absorption samples");
+				area += (x - prevX) * (y + prevY) / 2.;
+			}
+
+			// Lorentzian wings outside +/- 10 widths are excluded from this integral.
+			const double expected = shape == Shape::Gaussian ? 0.4 : 0.4 * 2. * std::atan(20.) / M_PI;
+			if (!(std::abs(area - expected) < 1e-6))
+				throw std::runtime_error("Incorrect absorption area in eV");
+
+			// Resolve a narrow peak between ordinary grid points and sum degenerate roots.
+			auto narrow = s;
+			narrow.transitions.push_back(t);
+			const double tiny = 1e-4;
+			narrow.fwhmHartree = tiny / Hartree;
+			const auto points = narrow.sampleAbsorptionEV(100.);
+			const double peak = 0.8 / tiny * (shape == Shape::Gaussian
+				? 2. * std::sqrt(std::log(2.) / M_PI) : 2. / M_PI);
+			for (int k : { -1, 0, 1 })
+			{
+				const double x = center + k * tiny / 2.;
+				const auto it = std::lower_bound(points.begin(), points.end(), x,
+					[](const auto& p, double value) { return p.first < value; });
+				if (it == points.end() || std::abs(it->first - x) > 1e-10 ||
+					!(std::abs(it->second / peak - (k ? 0.5 : 1.)) < 1e-8))
+					throw std::runtime_error("Narrow absorption line is under-resolved");
+			}
+
+			const auto clipped = s.sampleAbsorptionEV(center - width / 2.);
+			if (clipped.empty() || !(std::abs(clipped.back().second -
+				s.getAbsorptionDensity(t.energy) / (2. * Hartree)) < 1e-10))
+				throw std::runtime_error("Lost tail from a line outside the plot");
+			const auto full = s.sampleAbsorptionEV();
+			if (full.empty() || full.back().first < center + 4. * width)
+				throw std::runtime_error("Missing absorption tail in automatic range");
+		}
+
+		const std::atomic_bool cancel{ true };
+		bool cancelled = false;
+		try { s.sampleAbsorptionEV(maxEV, &cancel); }
+		catch (const std::runtime_error&) { cancelled = true; }
+		if (!cancelled) throw std::runtime_error("Absorption sampling did not cancel");
+
+		s.populations = { 1e-13 };
+		if (s.sampleAbsorptionEV().empty())
+			throw std::runtime_error("Weak absorption was lost");
+		s.populations.clear();
+		if (!s.sampleAbsorptionEV().empty())
+			throw std::runtime_error("Unpopulated states produced absorption");
+		s.transitions.clear();
+		if (!s.sampleAbsorptionEV().empty())
+			throw std::runtime_error("Empty spectrum produced absorption");
+
+		for (double bad : { -1., std::numeric_limits<double>::infinity(),
+			std::numeric_limits<double>::quiet_NaN() })
+		{
+			try { s.sampleAbsorptionEV(bad); }
+			catch (const std::invalid_argument&) { continue; }
+			throw std::runtime_error("Invalid photon energy limit was accepted");
+		}
+
+		for (double bad : { 0., -1., std::numeric_limits<double>::infinity(),
+			std::numeric_limits<double>::quiet_NaN() })
+		{
+			s.fwhmHartree = bad;
+			try { s.sampleAbsorptionEV(); }
+			catch (const std::invalid_argument&) { continue; }
+			throw std::runtime_error("Invalid FWHM was accepted");
 		}
 	}
 
@@ -516,7 +703,7 @@ namespace {
 		}
 
 		// Work on an entire degenerate space before summing its oscillator strength.
-		for (int first = 0; first < M; ) 
+		for (int first = 0; first < M; )
 		{
 			const double w = frequency(first);
 			int end = first + 1;
@@ -568,6 +755,177 @@ namespace {
 		}
 	}
 
+	TDHFReferenceLine firstBrightP(const Spectral::ElectronicSpectrum& s)
+	{
+		const auto& lines = s.transitions;
+
+		for (std::size_t i = 0; i < lines.size(); )
+		{
+			const double w = lines[i].energy;
+
+			double f = 0.;
+			std::size_t j = i;
+
+			do
+			{
+				f += lines[j++].getOscillatorStrength();
+			} while (j < lines.size() && std::abs(lines[j].energy - w) < 1e-8);
+
+			if (f > 1e-8)
+			{
+				if (j - i != 3)
+					throw std::runtime_error("Expected three bright P components");
+
+				return { w, f };
+			}
+
+			i = j;
+		}
+
+		throw std::runtime_error("Missing atomic resonance");
+	}
+
+
+	void checkHydrogenLines(const HartreeFock::UnrestrictedHartreeFock& u, const Spectral::ElectronicSpectrum& ci, const Spectral::ElectronicSpectrum& td)
+	{
+		Eigen::GeneralizedSelfAdjointEigenSolver<Eigen::MatrixXd> core(u.h, u.GetOverlapMatrix().matrix);
+
+		const int n = u.numberOfOrbitals;
+
+		if (core.info() != Eigen::Success || ci.transitions.size() != static_cast<std::size_t>(n - 1) || td.transitions.size() != ci.transitions.size())
+			throw std::runtime_error("Invalid hydrogen spectrum");
+
+		const auto& e = core.eigenvalues();
+		const auto& C = core.eigenvectors();
+		const auto& r = u.GetMomentMatrix();
+
+		for (int i = 1; i < n; )
+		{
+			const double w = e(i) - e(0);
+
+			double exactF = 0.;
+			double ciF = 0.;
+			double tdF = 0.;
+
+			do
+			{
+				const auto& a = ci.transitions[i - 1];
+				const auto& b = td.transitions[i - 1];
+
+				if (!(std::abs(a.energy - w) < 1e-8 && std::abs(b.energy - w) < 1e-8))
+					throw std::runtime_error("Hydrogen excitation energy");
+
+				for (const auto* R : { &r.matrix, &r.matrixY, &r.matrixZ })
+				{
+					const double d = C.col(0).dot((*R) * C.col(i));
+
+					exactF += (2. / 3.) * (e(i) - e(0)) * d * d;
+				}
+
+				ciF += a.getOscillatorStrength();
+				tdF += b.getOscillatorStrength();
+
+				++i;
+			} while (i < n && std::abs(e(i) - e(0) - w) < 1e-8);
+
+			if (!(std::abs(ciF - exactF) < 1e-8 && std::abs(tdF - exactF) < 1e-8))
+				throw std::runtime_error("Hydrogen oscillator strength");
+		}
+	}
+
+
+	void checkAtomicSpectra(const std::filesystem::path& file)
+	{
+		Chemistry::Basis basis;
+
+		basis.Load(file.string());
+
+		auto run = [&](unsigned z, bool diffuseH, double nistCm, TDHFReferenceLine ciRef, TDHFReferenceLine tdRef)
+			{
+				auto mol = neutralAtom(basis, z);
+
+				if (diffuseH)
+				{
+					auto& h = mol.atoms.front();
+
+					for (double a : { 0.25, 0.25 / 3., 0.25 / 9. })
+					{
+						h.AddShell("P");
+
+						auto& shell = h.shells.back();
+
+						shell.AddGaussians(a);
+						shell.Normalize();
+					}
+
+					mol.Init();
+				}
+
+				HartreeFock::UnrestrictedHartreeFock u;
+
+				u.addAsymmetry = false;
+				u.normalIterAfterDIIS = 0;
+
+				u.Init(&mol);
+				u.Calculate();
+
+				if (!u.converged)
+					throw std::runtime_error("Atomic UHF failed");
+
+				HartreeFock::UnrestrictedConfigurationInteractionSingles cis(u);
+
+				const auto ci = cis.getUCISSpectrum();
+				const auto td = cis.getUTDHFSpectrum();
+
+				if (z == 1)
+				{
+					if (!cis.getUTDHFBlocks().B.isZero(1e-12))
+						throw std::runtime_error("Hydrogen B must vanish");
+
+					checkHydrogenLines(u, ci, td);
+				}
+
+				auto compare = [&](const char* method, const auto& spectrum, TDHFReferenceLine expected)
+					{
+						const auto [w, f] = firstBrightP(spectrum);
+
+						const std::string label = "Z=" + std::to_string(z) + (diffuseH ? " +3P " : " ") + method;
+
+						if (!(std::abs(w - expected.energy) < 1e-7 && std::abs(f - expected.strength) < 1e-6))
+							throw std::runtime_error(label + " atomic resonance mismatch");
+
+						std::cout << label << " E=" << w * Hartree << " eV, sum f=" << f;
+
+						if (nistCm > 0.)
+							std::cout << ", error vs NIST=" << (w - nistCm / 219474.63136314) * Hartree << " eV";
+
+						std::cout << '\n';
+					};
+
+				compare("UCIS", ci, ciRef);
+				compare("UTDHF", td, tdRef);
+			};
+
+		// Hydrogen with the original basis
+		run(1, false, 0.,
+			{ 1.45350018, 1.24404588 },
+			{ 1.45350018, 1.24404588 });
+
+		// Hydrogen with three additional diffuse P shells
+		run(1, true, 82259.16303,
+			{ 0.37503402, 0.41765649 },
+			{ 0.37503402, 0.41765649 });
+
+		// Lithium
+		run(3, false, 14903.84533,
+			{ 0.06761950, 0.76429582 },
+			{ 0.06749622, 0.76431053 });
+
+		// Sodium
+		run(11, false, 16967.636,
+			{ 0.07242181, 0.98477506 },
+			{ 0.07219941, 0.98249515 });
+	}
 
 	void checkTDHFPaths(HartreeFock::RestrictedConfigurationIInteractionSingles& cis,
 		int nOcc, int nVirt)
@@ -722,27 +1080,36 @@ namespace {
 int main(int argc, char** argv)
 {
 	try {
-		std::cout << std::unitbuf << "Eigen alignment=" << EIGEN_DEFAULT_ALIGN_BYTES
-			<< ", system allocator=" << EIGEN_MALLOC_ALREADY_ALIGNED << '\n';
+		std::cout << std::unitbuf << "Eigen alignment=" << EIGEN_DEFAULT_ALIGN_BYTES << ", system allocator=" << EIGEN_MALLOC_ALREADY_ALIGNED << '\n';
 		// Client allocates; library destructor frees. The old AVX2/SSE mix
 		// crashed here with STATUS_HEAP_CORRUPTION in x64 Release.
 		for (int n = 1; n <= 32; ++n) {
 			auto hf = std::make_unique<HartreeFock::RestrictedHartreeFock>();
 			hf->h = Eigen::MatrixXd::Ones(n, n);
 		}
-		Chemistry::Basis basis; basis.Load(argc > 1 ? argv[1] : "sto3g.txt");
+
+		const std::filesystem::path sto = argc > 1 ? argv[1] : "sto3g.txt";
+
+		Chemistry::Basis basis; 
+		basis.Load(sto.string());
+
 		Systems::Molecule molecule;
-		for (const auto& atom : basis.atoms) if (atom.Z == 1) {
-			molecule.atoms = { atom,atom }; break;
-		}
+		for (const auto& atom : basis.atoms) 
+			if (atom.Z == 1) {
+				molecule.atoms = { atom,atom }; 
+				break;
+			}
 		if (molecule.atoms.size() != 2) throw std::runtime_error("Hydrogen basis not found");
 		molecule.atoms[1].SetPosition(Vector3D<double>(0., 0., 1.4));
 		molecule.alphaElectrons = molecule.betaElectrons = 1;
 		molecule.Init();
+		checkBondLengthScan();
 		checkSpectrum();
+		checkAbsorptionCurves();
 		checkTDHFStability();
 		checkWaterCIS(basis);
 		checkAtomicScf(basis);
+		checkAtomicSpectra(sto.parent_path() / "6-311++g_st__st_.0.nw");
 		checkDensityReuse(basis);
 		checkPostHF(molecule);
 		auto run = [&](auto& hf) {
@@ -878,9 +1245,93 @@ int main(int argc, char** argv)
 		HartreeFock::UnrestrictedHartreeFock uhf;
 		run(uhf);
 
+		{
+			HartreeFock::UnrestrictedConfigurationInteractionSingles ucis(uhf);
+
+			const double s2 = ucis.getGroundStateSpinSquared();
+
+			if (!(std::abs(s2) < 1e-9))
+				throw std::runtime_error("Incorrect closed-shell H2 spin");
+
+			const auto [A, B] = ucis.getUTDHFBlocks();
+
+			if (A.rows() != 2 || A.cols() != 2 || !A.isApprox(A.transpose()))
+				throw std::runtime_error("Invalid H2 UCIS matrix");
+
+			Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd>
+				roots(A, Eigen::EigenvaluesOnly);
+
+			if (roots.info() != Eigen::Success ||
+				!(std::abs(roots.eigenvalues()(0) - spin.eigenvalues()(0)) < 1e-8 &&
+					std::abs(roots.eigenvalues()(1) - line.energy) < 1e-8))
+				throw std::runtime_error("H2 UCIS disagrees with restricted CIS");
+
+			if (!A.isApprox(ucis.getUCISMatrix()) ||
+				B.rows() != 2 || B.cols() != 2 ||
+				!B.isApprox(B.transpose()) ||
+				!B.diagonal().isZero(1e-12) ||
+				!(std::abs(B(0, 1) - A(0, 1)) < 1e-10))
+				throw std::runtime_error("Incorrect H2 UTDHF blocks");
+
+			using CIS = HartreeFock::RestrictedConfigurationIInteractionSingles;
+
+			const auto modes = CIS::solveSymmetricTDHF(A, B);
+
+			if (modes.energies.size() != 2 ||
+				!(std::abs(modes.energies(0) - 0.55611283) < 1e-7 &&
+					std::abs(modes.energies(1) - 0.92992210) < 1e-7))
+				throw std::runtime_error("Incorrect H2 UTDHF energies");
+
+			const auto uov = ucis.getOccupiedVirtualPositionMatrix();
+
+			if (uov.rows() != 2 || uov.cols() != 3 ||
+				!(std::abs(uov.squaredNorm() -
+					2. * ov.squaredNorm()) < 1e-9))
+				throw std::runtime_error("Incorrect H2 UHF position matrix");
+
+			const Eigen::MatrixXd muU = -uov.transpose() * modes.xPlusY;
+
+			const double fBright = (2. / 3.) * modes.energies(1) * muU.col(1).squaredNorm();
+
+			if (!(muU.col(0).norm() < 1e-9 && std::abs(fBright - 0.88547914) < 1e-7))
+				throw std::runtime_error("Incorrect H2 UTDHF transition strengths");
+
+			Eigen::VectorXd spinSquared;
+			const auto uSpec = ucis.getUCISSpectrum(&spinSquared);
+
+			if (uSpec.reference.type != Spectral::SpectrumReference::Type::UHF || uSpec.transitions.size() != 2)
+				throw std::runtime_error("Incorrect H2 UCIS spectrum");
+
+			const auto& dark = uSpec.transitions[0];
+			const auto& brightLine = uSpec.transitions[1];
+
+			if (dark.lowerState != 0 || dark.upperState != 1 || brightLine.lowerState != 0 || brightLine.upperState != 2 ||
+				!(std::abs(dark.energy - roots.eigenvalues()(0)) < 1e-8 &&
+					dark.getOscillatorStrength() < 1e-12 &&
+					std::abs(brightLine.energy - line.energy) < 1e-8 &&
+					std::abs(brightLine.getOscillatorStrength() - line.getOscillatorStrength()) < 1e-8))
+				throw std::runtime_error("Incorrect H2 UCIS transitions");
+
+			if (spinSquared.size() != 2 ||
+				!(std::abs(spinSquared(dark.upperState - 1) - 2.) < 1e-9 &&
+					std::abs(spinSquared(brightLine.upperState - 1)) < 1e-9))
+				throw std::runtime_error("Incorrect H2 UCIS spin");
+
+			const auto td = ucis.getUTDHFSpectrum();
+
+			if (td.reference.type != Spectral::SpectrumReference::Type::UHF || td.transitions.size() != 2 ||
+				!(std::abs(td.transitions[0].energy - modes.energies(0)) < 1e-9 &&
+					std::abs(td.transitions[1].energy - modes.energies(1)) < 1e-9 &&
+					td.transitions[0].getOscillatorStrength() < 1e-12 &&
+					std::abs(td.transitions[1].getOscillatorStrength() - fBright) < 1e-9))
+				throw std::runtime_error("Incorrect H2 UTDHF spectrum");
+		}
+
 		if (std::abs(uhf.GetMP2Energy() - originalMP2) > 1e-9)
 			throw std::runtime_error("UMP2 does not recover the RHF MP2 limit");
-		uhf.Cplus.resize(0, 0); uhf.Cminus.resize(0, 0);
+
+		uhf.Cplus.resize(0, 0);
+		uhf.Cminus.resize(0, 0);
 		// Independent ordered spin-orbital MP2 sum, using direct AO contraction
 		// rather than the cached transform and unique-pair production loops.
 		auto checkOpenShell = [&](int z, int na, int nb) {
@@ -909,6 +1360,197 @@ int main(int argc, char** argv)
 						* u.integralsRepository.getElectronElectron(mu, nu, la, si);
 				return g;
 				};
+
+			{
+				using UCIS = HartreeFock::UnrestrictedConfigurationInteractionSingles;
+				using Spin = UCIS::Spin;
+
+				UCIS::MOIntegrals eri(u);
+
+				auto so = [](int p, Spin spin)
+					{
+						return 2 * p + (spin == Spin::Alpha ? 1 : 0);
+					};
+
+				for (Spin left : { Spin::Alpha, Spin::Beta })
+				{
+					for (Spin right : { Spin::Alpha, Spin::Beta })
+					{
+						auto checkIntegral = [&](int p, int q, int r, int s)
+							{
+								const double expected = coulomb(so(p, left), so(q, left), so(r, right), so(s, right));
+
+								const double actual = eri.get(left, p, q, right, r, s);
+
+								if (!(std::abs(actual - expected) < 1e-10))
+									throw std::runtime_error("Incorrect unrestricted MO integral");
+							};
+
+						checkIntegral(0, 0, 1, 1);
+						checkIntegral(0, 1, 2, 3);
+
+						// Repeat to exercise the cached result.
+						checkIntegral(0, 0, 1, 1);
+					}
+				}
+
+				const UCIS ucis(u);
+
+				const auto ex = ucis.getExcitations();
+				const auto [A, B] = ucis.getUTDHFBlocks();
+
+				const int m = na * (n - na) + nb * (n - nb);
+
+				if (ex.size() != static_cast<std::size_t>(m) || A.rows() != m || A.cols() != m)
+					throw std::runtime_error("Incorrect UCIS dimension");
+
+				if (B.rows() != m || B.cols() != m ||
+					!B.isApprox(B.transpose()) ||
+					!B.diagonal().isZero(1e-12))
+					throw std::runtime_error("Invalid UTDHF B matrix");
+
+				const auto uov = ucis.getOccupiedVirtualPositionMatrix();
+				const auto& pos = u.GetMomentMatrix();
+
+				if (uov.rows() != m || uov.cols() != 3)
+					throw std::runtime_error("Invalid UHF position dimensions");
+
+				for (int row = 0; row < m; ++row)
+				{
+					const auto [spin, i, a] = ex[row];
+
+					const auto& C = spin == Spin::Alpha ? u.Cplus : u.Cminus;
+
+					Eigen::RowVector3d expected;
+
+					expected <<
+						C.col(i).dot(pos.matrix * C.col(a)),
+						C.col(i).dot(pos.matrixY * C.col(a)),
+						C.col(i).dot(pos.matrixZ * C.col(a));
+
+					if (!((uov.row(row) - expected).norm() < 1e-10))
+						throw std::runtime_error("Incorrect UHF position row");
+				}
+
+				Eigen::VectorXd spinSquared;
+				const auto uSpec = ucis.getUCISSpectrum(&spinSquared);
+
+				if (spinSquared.size() != m || !spinSquared.allFinite() ||
+					spinSquared.minCoeff() < 0.75 - 1e-9)
+					throw std::runtime_error("Incorrect open-shell UCIS spin");
+
+				const int skipped = z == 5 ? 2 : 0;
+
+				if (uSpec.transitions.size() != static_cast<std::size_t>(m - skipped))
+					throw std::runtime_error("Incorrect open-shell UCIS line count");
+
+				double sumD = 0.;
+				unsigned int state = skipped + 1;
+
+				for (const auto& tr : uSpec.transitions)
+				{
+					if (tr.lowerState != 0 || tr.upperState != state || !(tr.energy > 0.))
+						throw std::runtime_error("Incorrect UCIS root numbering");
+
+					++state;
+
+					sumD += tr.getDipoleStrength();
+				}
+
+				if (!skipped && !(std::abs(sumD - uov.squaredNorm()) < 1e-9))
+					throw std::runtime_error("Incorrect UCIS dipole strength sum");
+
+				if (z == 3)
+				{
+					double f = 0.;
+
+					for (int k = 0; k < 3; ++k)
+					{
+						const auto& tr = uSpec.transitions[k];
+
+						if (!(std::abs(tr.energy - 0.0852789919) < 1e-7))
+							throw std::runtime_error("Incorrect Li UCIS energy");
+
+						f += tr.getOscillatorStrength();
+					}
+
+					if (!(std::abs(f - 0.56075261) < 1e-7))
+						throw std::runtime_error("Incorrect Li UCIS strength");
+
+					for (int k = 0; k < 3; ++k)
+					{
+						if (!(std::abs(spinSquared(k) - 0.750003097872) < 1e-7))
+							throw std::runtime_error("Incorrect Li UCIS excited-state spin");
+					}
+				}
+
+				const auto td = ucis.getUTDHFSpectrum();
+
+				if (td.transitions.size() != static_cast<std::size_t>(m - skipped))
+					throw std::runtime_error("Incorrect UTDHF line count");
+
+				double sumF = 0.;
+				unsigned int root = skipped + 1;
+
+				std::vector<TDHFReferenceLine> lines;
+
+				for (const auto& t : td.transitions)
+				{
+					if (t.lowerState != 0 || t.upperState != root || !(t.energy > 0.))
+						throw std::runtime_error("Incorrect UTDHF root numbering");
+
+					++root;
+
+					sumF += t.getOscillatorStrength();
+
+					lines.push_back({ t.energy, t.getOscillatorStrength() });
+				}
+
+				const double expectedF = (2. / 3.) * (uov.transpose() * (A - B) * uov).trace();
+
+				if (!(std::abs(sumF - expectedF) < 1e-9))
+					throw std::runtime_error("UTDHF oscillator strength sum failed");
+
+				if (skipped == 0)
+				{
+					Eigen::MatrixXd full(2 * m, 2 * m);
+
+					full << A, B, -B, -A;
+
+					checkSpinOrbitalTDHF(TDHFPath::Full, full, A + B, A - B, uov, lines);
+				}
+				else if (!(std::abs(lines.front().energy - 0.08473607269) < 1e-7))
+					throw std::runtime_error("Incorrect first positive boron UTDHF energy");
+
+				for (int row = 0; row < m; ++row)
+				{
+					for (int col = 0; col < m; ++col)
+					{
+						const auto& x = ex[row];
+						const auto& y = ex[col];
+
+						const int i = so(x.i, x.spin);
+						const int a = so(x.a, x.spin);
+
+						const int j = so(y.i, y.spin);
+						const int b = so(y.a, y.spin);
+
+						double expected = coulomb(a, i, j, b) - coulomb(a, b, j, i);
+
+						if (i == j && a == b)
+							expected += eps(a) - eps(i);
+
+						if (!(std::abs(A(row, col) - expected) < 1e-10))
+							throw std::runtime_error("UCIS differs from direct AO contraction");
+
+						const double expectedB = coulomb(a, i, b, j) - coulomb(a, j, b, i);
+
+						if (!(std::abs(B(row, col) - expectedB) < 1e-10))
+							throw std::runtime_error("UTDHF B differs from direct AO contraction");
+					}
+				}
+			}
+
 			double reference = 0.;
 			for (int i : occ) for (int j : occ) for (int a : vir) for (int b : vir) {
 				const double g = coulomb(i, a, j, b) - coulomb(i, b, j, a);
@@ -951,12 +1593,85 @@ int main(int argc, char** argv)
 		if (ion.type != Spectral::SpectrumReference::Type::UHF ||
 			ion.occupiedAlpha != std::vector<bool>{true, false} ||
 			ion.occupiedBeta != std::vector<bool>{false, false})
-		{
 			throw std::runtime_error("Incorrect H2+ spectrum reference");
+
+		{
+			using UCIS = HartreeFock::UnrestrictedConfigurationInteractionSingles;
+
+			UCIS ucis(one);
+
+			const double s2 = ucis.getGroundStateSpinSquared();
+
+			if (!(std::abs(s2 - 0.75) < 1e-10))
+				throw std::runtime_error("Incorrect H2+ spin");
+
+			const auto [A, B] = ucis.getUTDHFBlocks();
+
+			Eigen::GeneralizedSelfAdjointEigenSolver<Eigen::MatrixXd> core(one.h, one.GetOverlapMatrix().matrix, Eigen::EigenvaluesOnly);
+
+			if (core.info() != Eigen::Success || A.rows() != 1 || A.cols() != 1 ||
+				!(std::abs(A(0, 0) - (core.eigenvalues()(1) - core.eigenvalues()(0))) < 1e-8))
+				throw std::runtime_error("H2+ UCIS one-electron limit failed");
+
+			if (B.rows() != 1 || B.cols() != 1 || !B.isZero(1e-12))
+				throw std::runtime_error("H2+ UTDHF B must vanish");
+
+			using CIS = HartreeFock::RestrictedConfigurationIInteractionSingles;
+
+			const auto modes = CIS::solveSymmetricTDHF(A, B);
+
+			if (modes.energies.size() != 1 ||
+				!(std::abs(modes.energies(0) - A(0, 0)) < 1e-10 && (modes.xPlusY - modes.xMinusY).norm() < 1e-10))
+				throw std::runtime_error("Incorrect H2+ UTDHF limit");
+
+			const auto uov = ucis.getOccupiedVirtualPositionMatrix();
+
+			if (uov.rows() != 1 || uov.cols() != 3 ||
+				!(std::abs(uov(0, 2) - one.Cplus.col(0).dot(one.GetMomentMatrix().matrixZ * one.Cplus.col(1))) < 1e-10))
+				throw std::runtime_error("Incorrect H2+ positions");
+
+			Eigen::VectorXd spinSquared;
+			const auto uSpec = ucis.getUCISSpectrum(&spinSquared);
+
+			if (uSpec.transitions.size() != 1)
+				throw std::runtime_error("Expected one H2+ UCIS transition");
+
+			const auto& tr = uSpec.transitions.front();
+
+			if (!(std::abs(tr.energy - A(0, 0)) < 1e-10 &&
+				std::abs(tr.getDipoleStrength() - uov.squaredNorm()) < 1e-10))
+				throw std::runtime_error("Incorrect H2+ UCIS line");
+
+			if (spinSquared.size() != 1 ||
+				!(std::abs(spinSquared(0) - 0.75) < 1e-10))
+				throw std::runtime_error("Incorrect H2+ UCIS spin");
+
+			const auto td = ucis.getUTDHFSpectrum();
+
+			if (td.transitions.size() != 1 ||
+				!(std::abs(td.transitions[0].energy - tr.energy) < 1e-10 &&
+					std::abs(td.transitions[0].getOscillatorStrength() - tr.getOscillatorStrength()) < 1e-10))
+				throw std::runtime_error("H2+ UTDHF must recover UCIS");
+
+			const auto excitations = ucis.getExcitations();
+
+			if (excitations.size() != 1)
+				throw std::runtime_error("Incorrect H2+ excitation count");
+
+			const auto& ex = excitations.front();
+
+			if (ex.spin != UCIS::Spin::Alpha ||
+				ex.i != 0 || ex.a != 1)
+				throw std::runtime_error("Incorrect H2+ excitation");
 		}
 
-		molecule.alphaElectrons = molecule.betaElectrons = 1; molecule.Init();
-		HartreeFock::RestrictedCCSD cc; run(cc); cc.InitCC();
+		molecule.alphaElectrons = molecule.betaElectrons = 1;
+		molecule.Init();
+
+		HartreeFock::RestrictedCCSD cc;
+		run(cc);
+		cc.InitCC();
+
 		const double ccMP2 = cc.MP2EnergyFromt4();
 		if (!std::isfinite(ccMP2) || std::abs(ccMP2 - cc.CalculateMp2Energy()) > 1E-8)
 			throw std::runtime_error("CCSD initial-amplitude boundary test failed");
@@ -1041,7 +1756,7 @@ int main(int argc, char** argv)
 			}
 		}
 
-		std::cout << "Allocation, RHF/UHF, MP2, CIS, CCSD, ChemUtils, Spectral, and GaussianOrbital derivative tests passed\n";
+		std::cout << "Allocation, RHF/UHF, MP2, CIS/UCIS, CCSD, TDHF/UTDHF, ChemUtils, Spectral, and GaussianOrbital derivative tests passed\n";
 		return 0;
 	}
 	catch (const std::exception& e) {

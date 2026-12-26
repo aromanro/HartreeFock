@@ -3,6 +3,8 @@
 
 #include "HartreeFock.h"
 
+#include <cmath>
+
 Options::Options()
 	:
 	// Molecule
@@ -101,6 +103,24 @@ void Options::Load()
 	normalIterAfterDIIS = theApp.GetProfileInt(L"options", L"NormalIterAfterDIIS", 0);
 	computePostHF = 1 == theApp.GetProfileInt(L"options", L"ComputePostHF", 0);
 	postHFmethod = theApp.GetProfileInt(L"options", L"PostHFmethod", 0);
+
+	// Absorption spectrum
+	const UINT target = theApp.GetProfileInt(L"options", L"SpectrumTarget", 0);
+	spectrumTarget = target <= 2 ? static_cast<int>(target) : 0;
+	spectrumTDHF = theApp.GetProfileInt(L"options", L"SpectrumTDHF", 0) == 1;
+	spectrumDiffuseH = theApp.GetProfileInt(L"options", L"SpectrumDiffuseH", 0) == 1;
+	spectrumBondAngstrom = GetDouble(L"SpectrumBondAngstrom", 0.);
+	spectrumMaxEV = GetDouble(L"SpectrumMaxEV", 0.);
+	const UINT shape = theApp.GetProfileInt(L"options", L"SpectrumLineShape", 0);
+	spectrumLineShape = shape <= 2 ? static_cast<int>(shape) : 0;
+	spectrumFwhmEV = GetDouble(L"SpectrumFwhmEV", defaultFwhmEV);
+	if (!ValidSpectrumWidth(spectrumFwhmEV))
+		spectrumFwhmEV = defaultFwhmEV;
+
+	if (!std::isfinite(spectrumBondAngstrom) || spectrumBondAngstrom < 0.)
+		spectrumBondAngstrom = 0.;
+	if (!ValidSpectrumLimit(spectrumMaxEV))
+		spectrumMaxEV = 0.;
 }
 
 
@@ -149,6 +169,18 @@ void Options::Save()
 	theApp.WriteProfileInt(L"options", L"NormalIterAfterDIIS", normalIterAfterDIIS);
 	theApp.WriteProfileInt(L"options", L"ComputePostHF", computePostHF ? 1 : 0);
 	theApp.WriteProfileInt(L"options", L"PostHFmethod", postHFmethod);
+
+	// Absorption spectrum
+	theApp.WriteProfileInt(L"options", L"SpectrumTarget", spectrumTarget);
+	theApp.WriteProfileInt(L"options", L"SpectrumTDHF", spectrumTDHF);
+	theApp.WriteProfileInt(L"options", L"SpectrumDiffuseH", spectrumDiffuseH);
+	theApp.WriteProfileBinary(L"options", L"SpectrumBondAngstrom",
+		reinterpret_cast<LPBYTE>(&spectrumBondAngstrom), sizeof(spectrumBondAngstrom));
+	theApp.WriteProfileBinary(L"options", L"SpectrumMaxEV",
+		reinterpret_cast<LPBYTE>(&spectrumMaxEV), sizeof(spectrumMaxEV));
+	theApp.WriteProfileInt(L"options", L"SpectrumLineShape", spectrumLineShape);
+	theApp.WriteProfileBinary(L"options", L"SpectrumFwhmEV",
+		reinterpret_cast<LPBYTE>(&spectrumFwhmEV), sizeof(spectrumFwhmEV));
 }
 
 double Options::GetDouble(LPCTSTR param, double defval)

@@ -3,19 +3,38 @@
 
 #include "Options.h"
 
-
 #include "Molecule.h"
+#include "ElectronicSpectrum.h"
 
 #include <atomic>
 #include <memory>
 #include <mutex>
 #include <vector>
 
+#include <optional>
+
 namespace HartreeFock {
 	class HartreeFockAlgorithm;
 };
 
 class CHartreeFockDoc;
+
+struct SpectrumRun
+{
+	enum class Target { Molecule, Atom1, Atom2 };
+	Target target = Target::Molecule;
+	bool tdhf = false;
+	bool diffuseH = false;
+	double bondAngstrom = 0.;
+	double maxEV = 0.;
+	Spectral::ElectronicSpectrum spectrum;
+	std::vector<std::pair<double, double>> curveEV;
+
+	bool HasReference() const
+	{
+		return spectrum.reference.type != Spectral::SpectrumReference::Type::None;
+	}
+};
 
 class HartreeFockThread :
 	public ComputationThread
@@ -28,9 +47,8 @@ protected:
 	std::mutex algorithmMutex;
 	std::unique_ptr<HartreeFock::HartreeFockAlgorithm> algorithm;
 
-	double m_start;
-	double m_end;
-	double m_step;
+	int m_firstIndex;
+	int m_endIndex;
 
 	double angle;
 
@@ -40,10 +58,11 @@ protected:
 	Options opt;
 
 public:
-	HartreeFockThread(const Options& options, CHartreeFockDoc* doc, const double start, const double end, const double step);
+	HartreeFockThread(const Options& options, CHartreeFockDoc* doc, int firstIndex = 0, int endIndex = 0);
 	~HartreeFockThread() override;
 
 	std::vector<std::tuple<double, double, double>> results;
+	std::optional<SpectrumRun> spectrumRun;
 
 	void Calculate() noexcept override;
 	void Terminate();
@@ -65,8 +84,9 @@ private:
 
 	bool SetAlgorithm(bool restricted);
 	void SetBondLength(double length);
-	void ApproachStart();
+	void ApproachStart(const BondLengthScan& scan);
 	void Scan();
 	double ComputeAtom(const Systems::AtomWithShells& atom);
+	void CalculateSpectrum();
 };
 

@@ -211,6 +211,7 @@
   <ItemGroup>
     <ClInclude Include="Atom.h" />
     <ClInclude Include="Basis.h" />
+    <ClInclude Include="BondLengthScan.h" />
     <ClInclude Include="BoysFunction.h" />
     <ClInclude Include="BoysFunctions.h" />
     <ClInclude Include="Chart.h" />
@@ -263,6 +264,7 @@
     <ClInclude Include="TensorOrder3.h" />
     <ClInclude Include="TensorOrder4.h" />
     <ClInclude Include="Test.h" />
+    <ClInclude Include="UnrestrictedConfigurationInteractionSingles.h" />
     <ClInclude Include="UnrestrictedHartreeFock.h" />
     <ClInclude Include="Vector3D.h" />
   </ItemGroup>

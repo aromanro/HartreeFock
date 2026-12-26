@@ -83,6 +83,7 @@
     <ClCompile Include="RestrictedConfigurationIInteractionSingles.cpp" />
     <ClCompile Include="RestrictedHartreeFock.cpp" />
     <ClCompile Include="SpinOrbitalsElectronElectronIntegralsRepository.cpp" />
+    <ClCompile Include="UnrestrictedConfigurationInteractionSingles.cpp" />
     <ClCompile Include="UnrestrictedHartreeFock.cpp" />
   </ItemGroup>
   <ItemGroup>

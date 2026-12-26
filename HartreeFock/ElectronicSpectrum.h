@@ -3,6 +3,8 @@
 
 #include "ElectronicTransition.h"
 
+#include <atomic>
+#include <utility>
 #include <vector>
 #define _USE_MATH_DEFINES
 #include <math.h>
@@ -89,6 +91,10 @@ namespace Spectral {
 
             return sum;
         }
+
+        // (photon energy in eV, oscillator strength per eV). Zero selects automatic bounds.
+        std::vector<std::pair<double, double>> sampleAbsorptionEV(
+            double maxEV = 0., const std::atomic_bool* cancel = nullptr) const;
 
         double getPhotonRateDensity(double energyHartree) const
         {

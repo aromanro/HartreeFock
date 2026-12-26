@@ -76,7 +76,7 @@ END_MESSAGE_MAP()
 
 BOOL MoleculePropertyPage::OnApply()
 {
-	UpdateData();
+	if (!UpdateData(TRUE)) return FALSE;
 
 	ApplyValues();
 
@@ -138,6 +138,13 @@ void MoleculePropertyPage::DoDataExchange(CDataExchange* pDX)
 	DDX_Text(pDX, IDC_EDIT6, betaElectrons);
 	DDX_Text(pDX, IDC_EDIT7, XMinBondLength);
 	DDX_Text(pDX, IDC_EDIT8, XMaxBondLength);
+	if (pDX->m_bSaveAndValidate && !BondLengthScan::ValidRange(XMinBondLength, XMaxBondLength))
+	{
+		AfxMessageBox(L"Enter finite bond lengths. The minimum must be zero or greater and the maximum must exceed it.");
+		const bool badMinimum = !std::isfinite(XMinBondLength) || XMinBondLength < 0.;
+		pDX->PrepareEditCtrl(badMinimum ? IDC_EDIT7 : IDC_EDIT8);
+		pDX->Fail();
+	}
 
 	DDX_Check(pDX, IDC_CHECK1, twoAtom1);
 	DDX_Radio(pDX, IDC_RADIO1, basis);
@@ -185,7 +192,7 @@ void MoleculePropertyPage::OnEnChangeEdit1()
 
 void MoleculePropertyPage::OnBnClickedRadio1()
 {
-	UpdateData();
+	if (!UpdateData(TRUE)) return;
 	ApplyValues();
 
 	FillCombos();
@@ -257,7 +264,7 @@ void MoleculePropertyPage::FillCombos()
 
 void MoleculePropertyPage::AdjustElectrons()
 {
-	UpdateData();
+	if (!UpdateData(TRUE)) return;
 
 	CT2CA psz1(m_atom1);
 	std::string str1(psz1);

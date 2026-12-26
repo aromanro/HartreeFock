@@ -37,7 +37,9 @@ float Chart::GetLabelWidth(bool XAxis) const
 		return static_cast<float>(ticklen);
 	}
 
-	return  static_cast<float>(chartRect.Width() / 10.);
+	// Reserve the rotated axis title and the gap between ticks and numbers.
+	const int available = chartRect.left - 12 - (YAxisLabel.IsEmpty() ? 0 : maxAxisLabelHeight + 8);
+	return static_cast<float>(min(chartRect.Width() / 10., available));
 }
 
 
@@ -165,9 +167,11 @@ void Chart::Draw(const CDC* pDC, CRect& rect)
 void Chart::DrawAxis(Gdiplus::Graphics& g, CRect& rect, int titleHeight)
 {
 	// make room for title and labels
-	int leftSide = min(max(rect.Width() / 20, 70), 100);
+	const int leftSide = min(max(rect.Width() / 20, YAxisLabel.IsEmpty() ? 70 : 92), 100);
 	int top = max(titleHeight * 2, rect.Height() / 10);
-	rect.DeflateRect(leftSide, top, rect.Width() / 20, rect.Height() / 10);
+	const int bottom = XAxisLabel.IsEmpty() ? rect.Height() / 10
+		: max(rect.Height() / 10, min(rect.Height() / 5, maxLabelHeight + maxAxisLabelHeight + 16));
+	rect.DeflateRect(leftSide, top, rect.Width() / 20, bottom);
 
 	chartRect = rect;
 
@@ -229,7 +233,8 @@ void Chart::DrawYLabel(Gdiplus::Graphics& g, const CRect& rect, int leftSide)
 	{
 		g.TranslateTransform(static_cast<float>(rect.left), static_cast<float>(rect.bottom));
 		g.RotateTransform(-90.);
-		Gdiplus::RectF localLabelBound(static_cast<float>(rect.Height() / 10.), -static_cast<float>(leftSide), static_cast<float>(rect.Height()), min(static_cast<float>(min(rect.Width(), rect.Height()) / 12.), maxAxisLabelHeight));
+		Gdiplus::RectF localLabelBound(0.f, 4.f - leftSide, static_cast<float>(rect.Height()),
+			min(static_cast<float>(min(rect.Width(), rect.Height()) / 12.), maxAxisLabelHeight));
 		DrawText(YAxisLabel, g, localLabelBound);
 	}
 }

@@ -98,7 +98,15 @@ protected:
 public:
 	afx_msg void OnComputationStart();
 	bool isFinished();
-	void StartThreads();
+	
+	std::optional<SpectrumRun> spectrumRun;
+
+	afx_msg void OnSpectrum();
+	afx_msg void OnUpdateSpectrum(CCmdUI* ui);
+	void BeginCalculation(const SpectrumRun* request);
+	void StartThreads(const SpectrumRun* request);
+	void SetSpectrumChart();
+
 	void StopThreads(bool cancel = false);
 	CHartreeFockView* GetView();
 	afx_msg void OnUpdateComputationStart(CCmdUI *pCmdUI);

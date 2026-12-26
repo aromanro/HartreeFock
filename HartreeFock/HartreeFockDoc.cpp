@@ -49,6 +49,8 @@ IMPLEMENT_DYNCREATE(CHartreeFockDoc, CDocument)
 BEGIN_MESSAGE_MAP(CHartreeFockDoc, CDocument)
 	ON_COMMAND(ID_COMPUTATION_START, &CHartreeFockDoc::OnComputationStart)
 	ON_UPDATE_COMMAND_UI(ID_COMPUTATION_START, &CHartreeFockDoc::OnUpdateComputationStart)
+	ON_COMMAND(ID_COMPUTATION_SPECTRUM, &CHartreeFockDoc::OnSpectrum)
+	ON_UPDATE_COMMAND_UI(ID_COMPUTATION_SPECTRUM, &CHartreeFockDoc::OnUpdateSpectrum)
 END_MESSAGE_MAP()
 
 
@@ -351,27 +353,166 @@ void CHartreeFockDoc::Dump(CDumpContext& dc) const
 
 // CHartreeFockDoc commands
 
+namespace {
+	class SpectrumDialog final : public CDialog
+	{
+	public:
+		SpectrumRun run;
+
+		explicit SpectrumDialog(const Options& o, bool canReplot = false)
+			: CDialog(IDD_SPECTRUM), allowReplot(canReplot),
+			  shape(o.spectrumLineShape), fwhmEV(o.spectrumFwhmEV),
+			  target(o.spectrumTarget),
+			  method(o.spectrumTDHF ? 1 : 0),
+			  extend(o.spectrumDiffuseH ? BST_CHECKED : BST_UNCHECKED)
+		{
+			run.bondAngstrom = o.spectrumBondAngstrom > 0.
+				? o.spectrumBondAngstrom : o.XMinBondLength;
+			run.maxEV = o.spectrumMaxEV;
+		}
+
+		void SaveSettings(Options& o) const
+		{
+			if (!replot)
+			{
+				o.spectrumTarget = target;
+				o.spectrumTDHF = run.tdhf;
+				o.spectrumDiffuseH = extend == BST_CHECKED;
+				if (target == 0)
+					o.spectrumBondAngstrom = run.bondAngstrom;
+			}
+			o.spectrumMaxEV = run.maxEV;
+			o.spectrumLineShape = shape;
+			if (shape != 0) o.spectrumFwhmEV = fwhmEV;
+			o.Save();
+		}
+
+	private:
+		const bool allowReplot;
+		bool replot = false;
+		int shape;
+		double fwhmEV;
+		int target, method, extend;
+
+		void UpdateFields()
+		{
+			const auto& o = theApp.options;
+			const bool hydrogen =
+				(IsDlgButtonChecked(IDC_RADIO2) && o.m_atom1 == L"H") ||
+				(IsDlgButtonChecked(IDC_RADIO3) && o.m_atom2 == L"H");
+
+			GetDlgItem(IDC_EDIT1)->EnableWindow(IsDlgButtonChecked(IDC_RADIO1));
+			GetDlgItem(IDC_DIFFUSE_H)->EnableWindow(o.basis == 20 && hydrogen);
+			GetDlgItem(IDC_SPECTRUM_FWHM)->EnableWindow(!IsDlgButtonChecked(IDC_SHAPE_STICK));
+			GetDlgItem(IDC_SPECTRUM_REPLOT)->EnableWindow(allowReplot);
+		}
+
+		BOOL OnInitDialog() override
+		{
+			const BOOL result = CDialog::OnInitDialog();
+			UpdateFields();
+			return result;
+		}
+
+		BOOL OnCommand(WPARAM w, LPARAM l) override
+		{
+			const auto id = LOWORD(w);
+			if (HIWORD(w) == BN_CLICKED)
+			{
+				if (id == IDC_RADIO1 || id == IDC_RADIO2 || id == IDC_RADIO3 ||
+					id == IDC_SHAPE_STICK || id == IDC_SHAPE_GAUSSIAN || id == IDC_SHAPE_LORENTZIAN)
+					UpdateFields();
+
+				if (id == IDC_SPECTRUM_REPLOT && allowReplot)
+				{
+					replot = true;
+					if (UpdateData(TRUE)) EndDialog(IDC_SPECTRUM_REPLOT);
+					else replot = false;
+					return TRUE;
+				}
+			}
+
+			return CDialog::OnCommand(w, l);
+		}
+
+		void DoDataExchange(CDataExchange* dx) override
+		{
+			CDialog::DoDataExchange(dx);
+			DDX_Radio(dx, IDC_RADIO1, target);
+			DDX_Radio(dx, IDC_RADIO4, method);
+			DDX_Check(dx, IDC_DIFFUSE_H, extend);
+			DDX_Radio(dx, IDC_SHAPE_STICK, shape);
+			if (!dx->m_bSaveAndValidate || shape != 0)
+				DDX_Text(dx, IDC_SPECTRUM_FWHM, fwhmEV);
+
+			if (!dx->m_bSaveAndValidate || (!replot && target == 0))
+				DDX_Text(dx, IDC_EDIT1, run.bondAngstrom);
+			DDX_Text(dx, IDC_EDIT2, run.maxEV);
+
+			if (!dx->m_bSaveAndValidate) return;
+			if (shape != 0 && !Options::ValidSpectrumWidth(fwhmEV))
+			{
+				AfxMessageBox(L"Enter a positive, finite full width at half maximum in eV.");
+				dx->PrepareEditCtrl(IDC_SPECTRUM_FWHM);
+				dx->Fail();
+			}
+			if ((!replot && target == 0 && (!(run.bondAngstrom > 0.) ||
+				!std::isfinite(run.bondAngstrom))) ||
+				!Options::ValidSpectrumLimit(run.maxEV))
+			{
+				AfxMessageBox(L"Use a positive molecular bond length and a nonnegative energy limit.");
+				dx->Fail();
+			}
+			run.target = static_cast<SpectrumRun::Target>(target);
+			run.tdhf = method == 1;
+			run.diffuseH = extend == BST_CHECKED &&
+				GetDlgItem(IDC_DIFFUSE_H)->IsWindowEnabled();
+		}
+	};
+}
+
+void CHartreeFockDoc::OnSpectrum()
+{
+	if (!threadsList.empty()) return;
+
+	SpectrumDialog dlg(theApp.options, spectrumRun.has_value());
+	const auto action = dlg.DoModal();
+	if (action != IDOK && action != IDC_SPECTRUM_REPLOT) return;
+
+	dlg.SaveSettings(theApp.options);
+	if (action == IDC_SPECTRUM_REPLOT && spectrumRun)
+		BeginCalculation(&*spectrumRun);
+	else
+		BeginCalculation(&dlg.run);
+}
+
+void CHartreeFockDoc::OnUpdateSpectrum(CCmdUI* ui)
+{
+	ui->Enable(threadsList.empty());
+}
 
 void CHartreeFockDoc::OnComputationStart()
 {
-	// A finished scan can still be waiting for its final timer tick.
 	if (!threadsList.empty()) {
 		StopThreads(!isFinished());
 		return;
 	}
+	BeginCalculation(nullptr);
+}
 
+void CHartreeFockDoc::BeginCalculation(const SpectrumRun* request)
+{
 	try {
-		StartThreads();
+		StartThreads(request);
 	}
 	catch (const std::exception& e) {
-		// Thread creation can fail after some workers have already started.
 		StopThreads(true);
 		SetTitle(L"Failed");
 		AfxMessageBox(CString(e.what()), MB_ICONERROR);
 	}
 	catch (...) {
 		StopThreads(true);
-		throw; // Let MFC report its own exceptions.
+		throw;
 	}
 }
 
@@ -380,39 +521,62 @@ bool CHartreeFockDoc::isFinished()
 	return runningThreads == 0 || computationFailed;
 }
 
-void CHartreeFockDoc::StartThreads()
+void CHartreeFockDoc::StartThreads(const SpectrumRun* request)
 {
-	options = theApp.options;
-
-	SetTitle(L"Computing");
-
-
-	unsigned int nrThreads = theApp.options.nrThreads;
-	if (0 == nrThreads) options.nrThreads = nrThreads = 1;
-
-	computationFailed = false;
-	runningThreads = nrThreads;
-
-	const double step = (options.XMaxBondLength - options.XMinBondLength) / options.numberOfPoints;
-	const double interval = (options.XMaxBondLength - options.XMinBondLength) / nrThreads;
-
-	double start = options.XMinBondLength;
-	for (unsigned int i = 0; i < nrThreads; ++i)
+	// Validate saved settings too, before replacing the current chart or starting a worker.
+	if (!request)
 	{
-		threadsList.emplace_back(std::make_unique<HartreeFockThread>(options, this, start, start + interval + (i == nrThreads - 1 ? step : 0), step));
-
-		if (0 == i)
-			threadsList.back()->computeFirstAtom = true;
-
-		if (nrThreads - 1 == i)
-			threadsList.back()->computeSecondAtom = true;
-
-		start += interval;
-
-		threadsList.back()->Start();
+		const auto& saved = theApp.options;
+		if (!saved.GetBondScan().IsValid() || saved.nrThreads < 1 || saved.nrThreads > Options::maxThreads)
+		{
+			AfxMessageBox(L"Check the scan settings in Options. Use a nonnegative minimum, a larger maximum "
+				L"and a valid number of intervals and threads.", MB_ICONWARNING);
+			return;
+		}
 	}
 
-	CHartreeFockView* view = GetView();
+	// Replot only changes the display. Keep the original geometry and method.
+	if (request && request->HasReference())
+	{
+		options.spectrumLineShape = theApp.options.spectrumLineShape;
+		options.spectrumFwhmEV = theApp.options.spectrumFwhmEV;
+		options.spectrumMaxEV = theApp.options.spectrumMaxEV;
+	}
+	else
+	{
+		spectrumRun.reset();
+		options = theApp.options;
+	}
+	SetTitle(L"Computing");
+	computationFailed = false;
+
+	if (request)
+	{
+		runningThreads = 1;
+		auto worker = std::make_unique<HartreeFockThread>(options, this);
+		worker->spectrumRun = *request;
+		if (request->HasReference()) worker->spectrumRun->maxEV = options.spectrumMaxEV;
+		threadsList.push_back(std::move(worker));
+		threadsList.back()->Start();
+	}
+	else
+	{
+		const auto scan = options.GetBondScan();
+		const int nrThreads = (std::min)(options.nrThreads, scan.Count());
+		runningThreads = nrThreads;
+
+		for (int i = 0; i < nrThreads; ++i)
+		{
+			auto worker = std::make_unique<HartreeFockThread>(options, this,
+				scan.Boundary(i, nrThreads), scan.Boundary(i + 1, nrThreads));
+			worker->computeFirstAtom = i == 0;
+			worker->computeSecondAtom = i == nrThreads - 1;
+			threadsList.push_back(std::move(worker));
+			threadsList.back()->Start();
+		}
+	}
+
+	auto* view = GetView();
 	if (!view || !view->StartTimer())
 		throw std::runtime_error("Could not start the calculation timer.");
 }
@@ -431,6 +595,10 @@ void CHartreeFockDoc::StopThreads(bool cancel)
 	for (auto& thrd : threadsList) thrd->join();
 	runningThreads = 0;
 
+	// During a replot, keep the previous chart available until its replacement succeeds.
+	const bool keepPlot = spectrumRun && (cancel || computationFailed);
+	if (!keepPlot) spectrumRun.reset();
+
 	results.clear();
 	convergenceProblem = false;
 	atomsEnergy = 0;
@@ -442,6 +610,10 @@ void CHartreeFockDoc::StopThreads(bool cancel)
 				break;
 			}
 		}
+	}
+	else if (!cancel && !threadsList.empty() && threadsList.front()->spectrumRun)
+	{
+		spectrumRun = std::move(threadsList.front()->spectrumRun);
 	}
 	else if (!cancel) {
 		for (const auto& thrd : threadsList) {
@@ -464,12 +636,19 @@ void CHartreeFockDoc::StopThreads(bool cancel)
 	}
 
 	threadsList.clear();
-	if (!failure.IsEmpty()) {
+	if (keepPlot) {
+		SetTitle(cancel ? L"Replot canceled" : L"Replot failed");
+	}
+	else if (!failure.IsEmpty()) {
 		m_Chart.clear();
 		m_Chart.title = L"Calculation failed";
 		SetTitle(L"Failed");
 	}
-	else if (cancel) SetTitle(L"Canceled");
+	else if (cancel) {
+		m_Chart.clear();
+		m_Chart.title = L"Calculation canceled";
+		SetTitle(L"Canceled");
+	}
 	else {
 		SetChartData();
 		SetTitle(L"Finished");
@@ -501,6 +680,7 @@ void CHartreeFockDoc::OnUpdateComputationStart(CCmdUI* pCmdUI)
 void CHartreeFockDoc::SetChartBoundsAndTicks()
 {
 	m_Chart.useSpline = options.useSplines;
+	m_Chart.antialias = false;
 
 	m_Chart.XAxisMin = 0;
 	m_Chart.XAxisMax = options.displayBohrs ? options.XMaxBondLength / Bohr : options.XMaxBondLength;
@@ -531,15 +711,121 @@ void CHartreeFockDoc::ApplyChartOptions()
 	options.displayHartrees = theApp.options.displayHartrees;
 	options.displayBohrs = theApp.options.displayBohrs;
 
+	if (!threadsList.empty()) return;
+
 	SetChartData();
 
 	CHartreeFockView* view = GetView();
 	if (view) view->Invalidate();
 }
 
+void CHartreeFockDoc::SetSpectrumChart()
+{
+	const auto& run = *spectrumRun;
+	const auto& s = run.spectrum;
+	const auto& lines = s.transitions;
+
+	m_Chart.clear();
+	m_Chart.useSpline = false;
+	m_Chart.XAxisLabel = L"Photon energy (eV)";
+	using Shape = Spectral::ElectronicSpectrum::LineShape;
+	const bool sticks = s.lineShape == Shape::Stick;
+	m_Chart.antialias = !sticks;
+	m_Chart.YAxisLabel = sticks ? L"Absorption oscillator strength" : L"Oscillator strength density (1/eV)";
+	m_Chart.XAxisMin = m_Chart.YAxisMin = 0.;
+	m_Chart.SetNumBigTicksX(5);
+	m_Chart.SetNumTicksX(25);
+	m_Chart.SetNumBigTicksY(5);
+	m_Chart.SetNumTicksY(25);
+
+	const bool uhf = s.reference.type == Spectral::SpectrumReference::Type::UHF;
+	CString method = run.tdhf ? (uhf ? L"UTDHF" : L"TDHF")
+		: (uhf ? L"UCIS" : L"CIS");
+	CString subject;
+	if (run.target == SpectrumRun::Target::Molecule)
+	{
+		subject = options.m_atom1 + L"-" + options.m_atom2;
+		if (options.twoAtom1) subject += L"-" + options.m_atom1;
+		subject.AppendFormat(L"  R = %.6g \u00c5", run.bondAngstrom);
+		if (options.twoAtom1) subject.AppendFormat(L"  %.5g\u00b0", options.bondAngle);
+	}
+	else
+	{
+		subject = run.target == SpectrumRun::Target::Atom1
+			? options.m_atom1 : options.m_atom2;
+		if (run.diffuseH) subject += L" (+3 diffuse p shells)";
+	}
+	m_Chart.title = subject + L"   " + method + L" absorption";
+
+	double lastEV = 0., peak = 0.;
+	const COLORREF color = run.tdhf ? RGB(175, 74, 24) : RGB(26, 88, 161);
+
+	if (sticks)
+	{
+		for (std::size_t i = 0; i < lines.size(); )
+		{
+			const double w = lines[i].energy;
+			const double ev = lines[i].getEnergyEV();
+			double f = 0.;
+			do {
+				f += s.getAbsorptionWeight(lines[i++]);
+			} while (i < lines.size() && std::abs(lines[i].energy - w) < 1e-8);
+
+			if (f <= 1e-12 || (run.maxEV > 0. && ev > run.maxEV)) continue;
+
+			const double x[] = { ev, ev };
+			const double y[] = { 0., f };
+			m_Chart.AddDataSet(x, y, 2, 2.5f, color);
+			peak = (std::max)(peak, f);
+			lastEV = (std::max)(lastEV, ev);
+		}
+
+		m_Chart.XAxisMax = run.maxEV > 0. ? run.maxEV
+			: (lastEV > 0. ? 1.06 * lastEV : 1.);
+	}
+	else
+	{
+		const auto* profile = s.lineShape == Shape::Gaussian ? L"Gaussian" : L"Lorentzian";
+		m_Chart.title.AppendFormat(L"  |  %s, FWHM %.6g eV", profile, s.fwhmHartree * Hartree);
+		m_Chart.XAxisMax = run.curveEV.empty() ? (run.maxEV > 0. ? run.maxEV : 1.)
+			: run.curveEV.back().first;
+		for (const auto& point : run.curveEV)
+			peak = (std::max)(peak, point.second);
+		if (peak >= FLT_MIN)
+			m_Chart.AddDataSet(&run.curveEV, 2.f, color);
+		else
+			peak = 0.;
+	}
+	// Round upward, keeping space above the tallest line.
+	m_Chart.YAxisMax = 1.;
+	if (peak > 0.)
+	{
+		const double unit = std::pow(10., std::floor(std::log10(peak)) - 1.);
+		m_Chart.YAxisMax = unit * 5. * std::ceil(1.08 * peak / (5. * unit));
+		if (m_Chart.YAxisMax < 0.1)
+		{
+			std::list<CString> labels;
+			for (int i = 0; i <= 5; ++i)
+			{
+				CString label;
+				label.Format(L"%.2g", m_Chart.YAxisMax * i / 5.);
+				labels.push_back(label);
+			}
+			m_Chart.SetYLabels(labels);
+		}
+	}
+	if (lines.empty()) m_Chart.title += L" (no excitations)";
+	else if (peak == 0.) m_Chart.title += L" (no bright lines in range)";
+}
 
 void CHartreeFockDoc::SetChartData()
 {
+	if (spectrumRun)
+	{
+		SetSpectrumChart();
+		return;
+	}
+
 	if (results.size())
 	{
 		m_Chart.clear();

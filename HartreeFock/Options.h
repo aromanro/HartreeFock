@@ -1,5 +1,9 @@
 #pragma once
 
+#include "BondLengthScan.h"
+
+#include <cfloat>
+
 class Options
 {
 public:
@@ -39,7 +43,13 @@ public:
 
 	int nrThreads;
 	bool useLotsOfMemory;
-	int numberOfPoints;
+	int numberOfPoints; // Number of intervals in the saved scan range
+	static constexpr int maxThreads = 256;
+
+	BondLengthScan GetBondScan() const
+	{
+		return { XMinBondLength, XMaxBondLength, numberOfPoints };
+	}
 
 	// Charts
 
@@ -64,6 +74,21 @@ public:
 
 	bool computePostHF;
 	int postHFmethod;
+
+	// Absorption spectrum
+	int spectrumTarget = 0;          // 0 molecule, 1 atom 1, 2 atom 2
+	bool spectrumTDHF = false;
+	bool spectrumDiffuseH = false;
+	double spectrumBondAngstrom = 0.; // 0 uses the scan minimum
+	double spectrumMaxEV = 0.;        // 0 fits the full spectrum
+	int spectrumLineShape = 0;        // 0 sticks, 1 Gaussian, 2 Lorentzian
+	static constexpr double defaultFwhmEV = 0.2;
+	double spectrumFwhmEV = defaultFwhmEV;
+
+	// GDI+ stores chart coordinates as floats. Automatic bounds allow five widths.
+	static bool ValidSpectrumWidth(double ev) { return ev >= FLT_MIN && 5. * ev <= FLT_MAX; }
+	static bool ValidSpectrumLimit(double ev) { return ev == 0. || (ev >= FLT_MIN && ev <= FLT_MAX); }
+
 protected:
 	static double GetDouble(LPCTSTR param, double defval);
 };

@@ -124,6 +124,7 @@ BEGIN
     BEGIN
         MENUITEM "&Options",                    ID_COMPUTATION_OPTIONS
         MENUITEM "&Start/Stop",                 ID_COMPUTATION_START
+		MENUITEM "&Absorption spectrum...",     ID_COMPUTATION_SPECTRUM
     END
     POPUP "&View"
     BEGIN
@@ -246,7 +247,7 @@ BEGIN
     EDITTEXT        IDC_EDIT7,108,189,40,14,ES_AUTOHSCROLL
     RTEXT           "Max bond length (Angstroms):",IDC_STATIC,173,192,98,8
     EDITTEXT        IDC_EDIT8,274,189,40,14,ES_AUTOHSCROLL
-    LTEXT           "The 'min' value limits only calculations, the chart starts from 0 for the X axis, the 'max' value is both the limit for calculations and the chart",IDC_STATIC,7,210,389,17
+    LTEXT           "The chart starts at zero. If the minimum is zero, calculations start one step above zero. The maximum is included.",IDC_STATIC,7,210,389,17
 END
 
 IDD_CHARTPROPERTYPAGE DIALOGEX 0, 0, 309, 196
@@ -315,9 +316,37 @@ FONT 8, "MS Shell Dlg", 400, 0, 0x1
 BEGIN
     RTEXT           "Number of computing threads:",IDC_STATIC,22,18,98,8
     EDITTEXT        IDC_EDIT1,125,15,40,14,ES_AUTOHSCROLL | ES_NUMBER
-    RTEXT           "Number of points:",IDC_STATIC,62,36,58,8
+    RTEXT           "Number of intervals:",IDC_STATIC,48,36,72,8
     EDITTEXT        IDC_EDIT3,126,33,40,14,ES_AUTOHSCROLL | ES_NUMBER
     CONTROL         "Use a lot of memory (faster)!",IDC_CHECK1,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,7,55,109,10
+END
+
+IDD_SPECTRUM DIALOGEX 0, 0, 268, 213
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Absorption spectrum"
+FONT 9, "Segoe UI"
+BEGIN
+    GROUPBOX        "System from Options",IDC_STATIC,7,5,254,51
+    CONTROL         "&Molecule",IDC_RADIO1,"Button",BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP,16,17,68,12
+    CONTROL         "Atom &1",IDC_RADIO2,"Button",BS_AUTORADIOBUTTON,100,17,66,12
+    CONTROL         "Atom &2",IDC_RADIO3,"Button",BS_AUTORADIOBUTTON,182,17,66,12
+    LTEXT           "&Bond length (angstroms, molecule only)",IDC_STATIC,16,37,171,10,WS_GROUP
+    EDITTEXT        IDC_EDIT1,192,34,58,14,ES_AUTOHSCROLL
+    GROUPBOX        "Method",IDC_STATIC,7,59,254,29
+    CONTROL         "&CIS / UCIS",IDC_RADIO4,"Button",BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP,16,70,83,12
+    CONTROL         "&TDHF / UTDHF",IDC_RADIO5,"Button",BS_AUTORADIOBUTTON,115,70,117,12
+    CONTROL         "Add 3 diffuse p shells (isolated &H, 6-311++G** only)",IDC_DIFFUSE_H,"Button",BS_AUTOCHECKBOX | WS_TABSTOP | WS_GROUP,16,94,239,12
+    GROUPBOX        "Spectrum display",IDC_STATIC,7,111,254,68
+    CONTROL         "&Sticks",IDC_SHAPE_STICK,"Button",BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP,16,123,59,12
+    CONTROL         "&Gaussian",IDC_SHAPE_GAUSSIAN,"Button",BS_AUTORADIOBUTTON,96,123,71,12
+    CONTROL         "&Lorentzian",IDC_SHAPE_LORENTZIAN,"Button",BS_AUTORADIOBUTTON,176,123,74,12
+    LTEXT           "Full &width at half maximum (eV)",IDC_STATIC,16,143,173,10,WS_GROUP
+    EDITTEXT        IDC_SPECTRUM_FWHM,192,140,58,14,ES_AUTOHSCROLL
+    LTEXT           "Max photon &energy (eV, 0 for full range)",IDC_STATIC,16,162,173,10
+    EDITTEXT        IDC_EDIT2,192,159,58,14,ES_AUTOHSCROLL
+    PUSHBUTTON      "&Replot last",IDC_SPECTRUM_REPLOT,7,189,63,16,WS_GROUP
+    DEFPUSHBUTTON   "C&alculate",IDOK,143,189,56,16
+    PUSHBUTTON      "Cancel",IDCANCEL,205,189,56,16
 END
 
 IDD_POSTHFPROPERTYPAGE DIALOGEX 0, 0, 325, 177
@@ -326,7 +355,7 @@ CAPTION "Post Hartree-Fock"
 FONT 8, "MS Shell Dlg", 400, 0, 0x1
 BEGIN
     CONTROL         "Compute post Hartree-Fock",IDC_CHECK1,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,15,18,105,10
-    LTEXT           "For now only Møller–Plesset perturbation theory (MP2).\nOthers are available, but only programmatically.",IDC_STATIC,30,38,185,53
+    LTEXT           "MP2 applies to energy scans. For excitation spectra, choose Computation > Absorption spectrum.",IDC_STATIC,30,38,185,53
 END
 
 
@@ -589,6 +618,7 @@ STRINGTABLE
 BEGIN
     ID_COMPUTATION_OPTIONS  "Display Options Property Sheet\nOptions"
     ID_COMPUTATION_START    "Start or Stop the calculation\nStart/Stop"
+	ID_COMPUTATION_SPECTRUM "Compute a single absorption spectrum\nAbsorption spectrum"
 END
 
 #endif    // English (United States) resources

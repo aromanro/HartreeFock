@@ -141,6 +141,7 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpCreateStruct)
 	lstBasicCommands.AddTail(ID_VIEW_APPLOOK_WINDOWS_7);
 	lstBasicCommands.AddTail(ID_COMPUTATION_OPTIONS);
 	lstBasicCommands.AddTail(ID_COMPUTATION_START);
+	lstBasicCommands.AddTail(ID_COMPUTATION_SPECTRUM);
 
 	CMFCToolBar::SetBasicCommands(lstBasicCommands);
 
