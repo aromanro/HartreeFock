@@ -80,7 +80,9 @@ public:
 	bool spectrumTDHF = false;
 	bool spectrumDiffuseH = false;
 	double spectrumBondAngstrom = 0.; // 0 uses the scan minimum
-	double spectrumMaxEV = 0.;        // 0 fits the full spectrum
+	int spectrumUnit = 0;            // Spectral::SpectrumUnit, defaults to eV
+	double spectrumMinEV = 0.;       // 0 selects an automatic bound
+	double spectrumMaxEV = 0.;
 	int spectrumLineShape = 0;        // 0 sticks, 1 Gaussian, 2 Lorentzian
 	static constexpr double defaultFwhmEV = 0.2;
 	double spectrumFwhmEV = defaultFwhmEV;

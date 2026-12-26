@@ -27,9 +27,11 @@ Eigen 5 is also used. It worked with an older version as well, but I recommend u
 
 Open **Computation > Absorption spectrum** to calculate CIS or TDHF for the chosen molecule or either atom. The reference determines whether the restricted or unrestricted solver runs.
 
-Select **Sticks** for the discrete oscillator strengths, or **Gaussian** or **Lorentzian** for oscillator-strength density per eV. The full width at half maximum (FWHM) is in eV and defaults to 0.20 eV. A maximum energy of zero fits the full spectrum. A narrower window clips the curve without renormalizing it.
+Under **Horizontal axis unit**, choose photon energy (eV or Hartree), vacuum wavelength (nm), wavenumber (cm^-1) or frequency (THz). Enter increasing limits in that unit, using 0 for either automatic limit. Switching units converts the limits and reverses them for wavelength. The automatic wavelength window stays finite around the calculated lines.
 
-Use **Replot last** to change the line shape, width or energy range of the last spectrum. **Calculate** runs a new calculation with the current geometry and method.
+**Sticks** display the discrete oscillator strengths. **Gaussian** and **Lorentzian** display oscillator-strength density per selected axis unit. Broadening uses a fixed energy width (FWHM in eV, default 0.20 eV). The density conversion preserves the area over matching intervals. In wavelength coordinates a broadened line can be asymmetric and its maximum can shift slightly from the stick. A narrower window clips the curve without renormalizing it.
+
+Use **Replot last** to change the axis unit, range, line shape or width of the last spectrum. **Calculate** runs a new calculation with the current geometry and method.
 
 ### Bond length scans
 

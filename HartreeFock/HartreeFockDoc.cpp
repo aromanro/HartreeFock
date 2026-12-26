@@ -354,6 +354,21 @@ void CHartreeFockDoc::Dump(CDumpContext& dc) const
 // CHartreeFockDoc commands
 
 namespace {
+	struct SpectrumLabels
+	{
+		const wchar_t* axis;
+		const wchar_t* density;
+	};
+
+	constexpr SpectrumLabels spectrumLabels[] = {
+		{ L"Photon energy (eV)", L"Oscillator strength density (1/eV)" },
+		{ L"Vacuum wavelength (nm)", L"Oscillator strength density (1/nm)" },
+		{ L"Wavenumber (cm\u207b\u00b9)", L"Oscillator strength density (per cm\u207b\u00b9)" },
+		{ L"Frequency (THz)", L"Oscillator strength density (1/THz)" },
+		{ L"Photon energy (Hartree)", L"Oscillator strength density (1/Hartree)" }
+	};
+	static_assert(_countof(spectrumLabels) == static_cast<int>(Spectral::SpectrumUnit::Count));
+
 	class SpectrumDialog final : public CDialog
 	{
 	public:
@@ -361,13 +376,14 @@ namespace {
 
 		explicit SpectrumDialog(const Options& o, bool canReplot = false)
 			: CDialog(IDD_SPECTRUM), allowReplot(canReplot),
-			  shape(o.spectrumLineShape), fwhmEV(o.spectrumFwhmEV),
+			  unit(o.spectrumUnit), shape(o.spectrumLineShape), fwhmEV(o.spectrumFwhmEV),
 			  target(o.spectrumTarget),
 			  method(o.spectrumTDHF ? 1 : 0),
 			  extend(o.spectrumDiffuseH ? BST_CHECKED : BST_UNCHECKED)
 		{
 			run.bondAngstrom = o.spectrumBondAngstrom > 0.
 				? o.spectrumBondAngstrom : o.XMinBondLength;
+			run.minEV = o.spectrumMinEV;
 			run.maxEV = o.spectrumMaxEV;
 		}
 
@@ -381,6 +397,8 @@ namespace {
 				if (target == 0)
 					o.spectrumBondAngstrom = run.bondAngstrom;
 			}
+			o.spectrumUnit = unit;
+			o.spectrumMinEV = run.minEV;
 			o.spectrumMaxEV = run.maxEV;
 			o.spectrumLineShape = shape;
 			if (shape != 0) o.spectrumFwhmEV = fwhmEV;
@@ -390,6 +408,8 @@ namespace {
 	private:
 		const bool allowReplot;
 		bool replot = false;
+		bool rangeOnly = false;
+		int unit;
 		int shape;
 		double fwhmEV;
 		int target, method, extend;
@@ -410,6 +430,9 @@ namespace {
 		BOOL OnInitDialog() override
 		{
 			const BOOL result = CDialog::OnInitDialog();
+			for (const auto& labels : spectrumLabels)
+				SendDlgItemMessage(IDC_SPECTRUM_UNIT, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(labels.axis));
+			SendDlgItemMessage(IDC_SPECTRUM_UNIT, CB_SETCURSEL, unit);
 			UpdateFields();
 			return result;
 		}
@@ -417,6 +440,19 @@ namespace {
 		BOOL OnCommand(WPARAM w, LPARAM l) override
 		{
 			const auto id = LOWORD(w);
+			if (id == IDC_SPECTRUM_UNIT && HIWORD(w) == CBN_SELCHANGE)
+			{
+				// Parse the current bounds in the old unit. Only refresh the two range fields.
+				rangeOnly = true;
+				if (UpdateData(TRUE))
+				{
+					unit = static_cast<int>(SendDlgItemMessage(id, CB_GETCURSEL));
+					UpdateData(FALSE);
+				}
+				else SendDlgItemMessage(id, CB_SETCURSEL, unit);
+				rangeOnly = false;
+				return TRUE;
+			}
 			if (HIWORD(w) == BN_CLICKED)
 			{
 				if (id == IDC_RADIO1 || id == IDC_RADIO2 || id == IDC_RADIO3 ||
@@ -438,6 +474,27 @@ namespace {
 		void DoDataExchange(CDataExchange* dx) override
 		{
 			CDialog::DoDataExchange(dx);
+			const auto axis = static_cast<Spectral::SpectrumUnit>(unit);
+			const Spectral::SpectrumRange window{ run.minEV, run.maxEV };
+			auto bounds = window.fromEV(axis);
+			DDX_Text(dx, IDC_SPECTRUM_MIN, bounds.lower);
+			DDX_Text(dx, IDC_EDIT2, bounds.upper);
+			if (dx->m_bSaveAndValidate)
+			{
+				const auto ev = bounds.toEV(axis);
+				if (!Options::ValidSpectrumLimit(bounds.lower) || !Options::ValidSpectrumLimit(bounds.upper) ||
+					!Options::ValidSpectrumLimit(ev.lower) || !Options::ValidSpectrumLimit(ev.upper) ||
+					(bounds.upper > 0. && bounds.lower >= bounds.upper))
+				{
+					AfxMessageBox(L"Enter positive, increasing axis limits or use 0 for an automatic limit.");
+					dx->PrepareEditCtrl(!Options::ValidSpectrumLimit(bounds.lower) ? IDC_SPECTRUM_MIN : IDC_EDIT2);
+					dx->Fail();
+				}
+				run.minEV = ev.lower;
+				run.maxEV = ev.upper;
+			}
+			if (rangeOnly) return;
+
 			DDX_Radio(dx, IDC_RADIO1, target);
 			DDX_Radio(dx, IDC_RADIO4, method);
 			DDX_Check(dx, IDC_DIFFUSE_H, extend);
@@ -447,7 +504,6 @@ namespace {
 
 			if (!dx->m_bSaveAndValidate || (!replot && target == 0))
 				DDX_Text(dx, IDC_EDIT1, run.bondAngstrom);
-			DDX_Text(dx, IDC_EDIT2, run.maxEV);
 
 			if (!dx->m_bSaveAndValidate) return;
 			if (shape != 0 && !Options::ValidSpectrumWidth(fwhmEV))
@@ -456,11 +512,10 @@ namespace {
 				dx->PrepareEditCtrl(IDC_SPECTRUM_FWHM);
 				dx->Fail();
 			}
-			if ((!replot && target == 0 && (!(run.bondAngstrom > 0.) ||
-				!std::isfinite(run.bondAngstrom))) ||
-				!Options::ValidSpectrumLimit(run.maxEV))
+			if (!replot && target == 0 && (!(run.bondAngstrom > 0.) || !std::isfinite(run.bondAngstrom)))
 			{
-				AfxMessageBox(L"Use a positive molecular bond length and a nonnegative energy limit.");
+				AfxMessageBox(L"Enter a positive, finite molecular bond length.");
+				dx->PrepareEditCtrl(IDC_EDIT1);
 				dx->Fail();
 			}
 			run.target = static_cast<SpectrumRun::Target>(target);
@@ -540,6 +595,8 @@ void CHartreeFockDoc::StartThreads(const SpectrumRun* request)
 	{
 		options.spectrumLineShape = theApp.options.spectrumLineShape;
 		options.spectrumFwhmEV = theApp.options.spectrumFwhmEV;
+		options.spectrumUnit = theApp.options.spectrumUnit;
+		options.spectrumMinEV = theApp.options.spectrumMinEV;
 		options.spectrumMaxEV = theApp.options.spectrumMaxEV;
 	}
 	else
@@ -555,7 +612,11 @@ void CHartreeFockDoc::StartThreads(const SpectrumRun* request)
 		runningThreads = 1;
 		auto worker = std::make_unique<HartreeFockThread>(options, this);
 		worker->spectrumRun = *request;
-		if (request->HasReference()) worker->spectrumRun->maxEV = options.spectrumMaxEV;
+		if (request->HasReference())
+		{
+			worker->spectrumRun->minEV = options.spectrumMinEV;
+			worker->spectrumRun->maxEV = options.spectrumMaxEV;
+		}
 		threadsList.push_back(std::move(worker));
 		threadsList.back()->Start();
 	}
@@ -727,12 +788,30 @@ void CHartreeFockDoc::SetSpectrumChart()
 
 	m_Chart.clear();
 	m_Chart.useSpline = false;
-	m_Chart.XAxisLabel = L"Photon energy (eV)";
+	const auto& plot = run.plot;
+	const auto& axisLabels = spectrumLabels[static_cast<int>(plot.unit)];
+	m_Chart.XAxisLabel = axisLabels.axis;
 	using Shape = Spectral::ElectronicSpectrum::LineShape;
 	const bool sticks = s.lineShape == Shape::Stick;
 	m_Chart.antialias = !sticks;
-	m_Chart.YAxisLabel = sticks ? L"Absorption oscillator strength" : L"Oscillator strength density (1/eV)";
-	m_Chart.XAxisMin = m_Chart.YAxisMin = 0.;
+	m_Chart.YAxisLabel = sticks ? L"Absorption oscillator strength" : axisLabels.density;
+	m_Chart.XAxisMin = plot.range.lower;
+	m_Chart.XAxisMax = plot.range.upper;
+	m_Chart.YAxisMin = 0.;
+	const double span = plot.range.upper - plot.range.lower;
+	// Use one format across the axis, including ticks that straddle 100000 cm^-1.
+	const bool scientific = plot.range.upper >= 1e7 || plot.range.upper < 1e-3;
+	const int precision = scientific
+		? (std::max)(3, 1 + static_cast<int>(std::ceil(std::log10(plot.range.upper / span))))
+		: (std::max)(0, 3 - static_cast<int>(std::floor(std::log10(span / 5.))));
+	std::list<CString> xLabels;
+	for (int i = 0; i <= 5; ++i)
+	{
+		CString label;
+		label.Format(scientific ? L"%.*e" : L"%.*f", precision, plot.range.lower + span * (i / 5.));
+		xLabels.push_back(label);
+	}
+	m_Chart.SetXLabels(xLabels);
 	m_Chart.SetNumBigTicksX(5);
 	m_Chart.SetNumTicksX(25);
 	m_Chart.SetNumBigTicksY(5);
@@ -757,42 +836,24 @@ void CHartreeFockDoc::SetSpectrumChart()
 	}
 	m_Chart.title = subject + L"   " + method + L" absorption";
 
-	double lastEV = 0., peak = 0.;
+	double peak = 0.;
 	const COLORREF color = run.tdhf ? RGB(175, 74, 24) : RGB(26, 88, 161);
-
-	if (sticks)
+	for (const auto& [position, value] : plot.points)
 	{
-		for (std::size_t i = 0; i < lines.size(); )
+		peak = (std::max)(peak, value);
+		if (sticks)
 		{
-			const double w = lines[i].energy;
-			const double ev = lines[i].getEnergyEV();
-			double f = 0.;
-			do {
-				f += s.getAbsorptionWeight(lines[i++]);
-			} while (i < lines.size() && std::abs(lines[i].energy - w) < 1e-8);
-
-			if (f <= 1e-12 || (run.maxEV > 0. && ev > run.maxEV)) continue;
-
-			const double x[] = { ev, ev };
-			const double y[] = { 0., f };
+			const double x[] = { position, position };
+			const double y[] = { 0., value };
 			m_Chart.AddDataSet(x, y, 2, 2.5f, color);
-			peak = (std::max)(peak, f);
-			lastEV = (std::max)(lastEV, ev);
 		}
-
-		m_Chart.XAxisMax = run.maxEV > 0. ? run.maxEV
-			: (lastEV > 0. ? 1.06 * lastEV : 1.);
 	}
-	else
+	if (!sticks)
 	{
 		const auto* profile = s.lineShape == Shape::Gaussian ? L"Gaussian" : L"Lorentzian";
 		m_Chart.title.AppendFormat(L"  |  %s, FWHM %.6g eV", profile, s.fwhmHartree * Hartree);
-		m_Chart.XAxisMax = run.curveEV.empty() ? (run.maxEV > 0. ? run.maxEV : 1.)
-			: run.curveEV.back().first;
-		for (const auto& point : run.curveEV)
-			peak = (std::max)(peak, point.second);
 		if (peak >= FLT_MIN)
-			m_Chart.AddDataSet(&run.curveEV, 2.f, color);
+			m_Chart.AddDataSet(&plot.points, 2.f, color);
 		else
 			peak = 0.;
 	}
@@ -808,7 +869,7 @@ void CHartreeFockDoc::SetSpectrumChart()
 			for (int i = 0; i <= 5; ++i)
 			{
 				CString label;
-				label.Format(L"%.2g", m_Chart.YAxisMax * i / 5.);
+				label.Format(m_Chart.YAxisMax < 0.001 ? L"%.1e" : L"%.2g", m_Chart.YAxisMax * i / 5.);
 				labels.push_back(label);
 			}
 			m_Chart.SetYLabels(labels);

@@ -26,9 +26,10 @@ struct SpectrumRun
 	bool tdhf = false;
 	bool diffuseH = false;
 	double bondAngstrom = 0.;
+	double minEV = 0.;
 	double maxEV = 0.;
 	Spectral::ElectronicSpectrum spectrum;
-	std::vector<std::pair<double, double>> curveEV;
+	Spectral::AbsorptionPlot plot;
 
 	bool HasReference() const
 	{

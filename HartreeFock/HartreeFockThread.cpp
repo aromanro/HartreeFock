@@ -101,9 +101,17 @@ void HartreeFockThread::Calculate() noexcept
 				run.spectrum.lineShape = static_cast<Shape>(opt.spectrumLineShape);
 				run.spectrum.fwhmHartree = run.spectrum.lineShape == Shape::Stick
 					? 0. : opt.spectrumFwhmEV / Hartree;
-				run.curveEV.clear();
-				if (run.spectrum.lineShape != Shape::Stick)
-					run.curveEV = run.spectrum.sampleAbsorptionEV(run.maxEV, &terminate);
+				run.plot = run.spectrum.absorptionPlot(static_cast<Spectral::SpectrumUnit>(opt.spectrumUnit),
+					{ run.minEV, run.maxEV }, &terminate);
+
+				// The GDI+ chart stores coordinates as floats.
+				const auto& range = run.plot.range;
+				if (!Options::ValidSpectrumLimit(range.lower) || !Options::ValidSpectrumLimit(range.upper) ||
+					static_cast<float>(range.lower) >= static_cast<float>(range.upper))
+					throw std::invalid_argument("The selected spectrum range cannot be displayed.");
+				for (const auto& point : run.plot.points)
+					if (!(point.second >= 0. && point.second <= FLT_MAX / 2.))
+						throw std::invalid_argument("The spectral intensity is outside the chart's numeric range.");
 			}
 		}
 		else {

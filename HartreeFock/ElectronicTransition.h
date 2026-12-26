@@ -5,11 +5,14 @@
 
 namespace Spectral {
 
+	constexpr double wavelengthNmHartree = 45.56335252913;
+	constexpr double wavenumberPerHartree = 219474.63136314;
+
 	class ElectronicTransition {
 	public:
 		double getEnergyEV() const { return energy * Hartree; } // in eV
 	
-		double getWavelengthNm() const { return (energy > 0.) ? (45.56335252913 / energy) : 0.; } // in nm
+		double getWavelengthNm() const { return (energy > 0.) ? (wavelengthNmHartree / energy) : 0.; } // in nm
 	
 		double getEinsteinA() const { 
 			constexpr double einsteinPrefactor = 3.213001165e10; // 2 / (c^3 * tau_0) in s^-1
@@ -30,7 +33,7 @@ namespace Spectral {
 
 		double getWavenumberCmInv() const
 		{
-			return energy * 219474.63136314;
+			return energy * wavenumberPerHartree;
 		}
 
 		double energy = 0.; // in Hartree

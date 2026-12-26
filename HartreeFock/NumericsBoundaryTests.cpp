@@ -376,6 +376,86 @@ namespace {
 		}
 	}
 
+	void checkSpectrumUnits()
+	{
+		using namespace Spectral;
+		using Unit = SpectrumUnit;
+		using Shape = ElectronicSpectrum::LineShape;
+		ElectronicTransition t;
+		t.energy = 0.15;
+		t.transitionDipole = Vector3D<double>(1., 0., 2.);
+		ElectronicSpectrum s;
+		s.transitions = { t };
+		s.populations = { 0.8, 0.2 };
+		s.fwhmHartree = 0.01;
+		const SpectrumRange window{ 0.05 * Hartree, 0.25 * Hartree };
+		const auto close = [](double a, double b) { return std::abs(a - b) < 1e-10 * (1. + std::abs(b)); };
+
+		for (auto [unit, center] : std::vector<std::pair<Unit, double>>{
+			{ Unit::ElectronVolt, 4.08170793689715 }, { Unit::Nanometer, 303.75568352753 },
+			{ Unit::InverseCentimeter, 32921.194704471 }, { Unit::Terahertz, 986.952588074995 },
+			{ Unit::HartreeEnergy, 0.15 } })
+		{
+			const auto axis = window.fromEV(unit);
+			const auto roundTrip = axis.toEV(unit);
+			if (!(axis.lower > 0. && axis.lower < center && center < axis.upper &&
+				close(roundTrip.lower, window.lower) && close(roundTrip.upper, window.upper)))
+				throw std::runtime_error("Spectrum range conversion failed");
+
+			s.lineShape = Shape::Stick;
+			const auto sticks = s.absorptionPlot(unit, window);
+			if (sticks.points.size() != 1 || !close(sticks.points[0].first, center) ||
+				!close(sticks.points[0].second, 0.4))
+				throw std::runtime_error("Incorrect stick conversion");
+
+			for (auto shape : { Shape::Gaussian, Shape::Lorentzian })
+			{
+				s.lineShape = shape;
+				const auto plot = s.absorptionPlot(unit, window);
+				if (plot.points.empty() || !close(plot.points.front().first, axis.lower) ||
+					!close(plot.points.back().first, axis.upper))
+					throw std::runtime_error("Incorrect profile endpoints");
+
+				double area = 0.;
+				for (std::size_t i = 1; i < plot.points.size(); ++i)
+				{
+					const auto [x, y] = plot.points[i];
+					const auto [x0, y0] = plot.points[i - 1];
+					if (!(x > x0 && std::isfinite(x) && y >= 0. && std::isfinite(y)))
+						throw std::runtime_error("Invalid spectral coordinate");
+					area += (x - x0) * (y0 + y) / 2.;
+				}
+				const double expected = shape == Shape::Gaussian ? 0.4 : 0.4 * 2. * std::atan(20.) / M_PI;
+				if (!(std::abs(area - expected) < 1e-6))
+					throw std::runtime_error("Spectrum unit change altered the integrated strength");
+			}
+		}
+
+		const auto nm = SpectrumRange{ 0., 10. }.fromEV(Unit::Nanometer);
+		if (!close(nm.lower, 123.9841984332) || nm.upper != 0.)
+			throw std::runtime_error("Automatic wavelength limit did not switch ends");
+		const auto fit = s.absorptionPlot(Unit::Nanometer);
+		if (!(fit.range.lower > 0. && fit.range.lower < t.getWavelengthNm() &&
+			fit.range.upper > t.getWavelengthNm() && fit.range.upper <= 2. * t.getWavelengthNm()))
+			throw std::runtime_error("Invalid automatic wavelength bounds");
+
+		s.lineShape = Shape::Stick;
+		s.transitions.push_back(t);
+		t.energy *= 2.;
+		s.transitions.push_back(t);
+		const auto sticks = s.absorptionPlot(Unit::Nanometer);
+		if (sticks.points.size() != 2 || !close(sticks.points.front().first, t.getWavelengthNm()) ||
+			!close(sticks.points.back().second, 0.8))
+			throw std::runtime_error("Wavelength stick order or degeneracy error");
+		if (!s.absorptionPlot(Unit::Nanometer, { 200., 400. }).points.empty())
+			throw std::runtime_error("Energy range did not filter sticks");
+
+		s.transitions.clear();
+		const auto empty = s.absorptionPlot(Unit::Nanometer);
+		if (!empty.points.empty() || !(empty.range.upper > empty.range.lower && std::isfinite(empty.range.upper)))
+			throw std::runtime_error("Invalid empty wavelength spectrum");
+	}
+
 	// The graph uses photon energy in eV, so its area is the populated strength.
 	void checkAbsorptionCurves()
 	{
@@ -1106,6 +1186,7 @@ int main(int argc, char** argv)
 		checkBondLengthScan();
 		checkSpectrum();
 		checkAbsorptionCurves();
+		checkSpectrumUnits();
 		checkTDHFStability();
 		checkWaterCIS(basis);
 		checkAtomicScf(basis);

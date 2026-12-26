@@ -2,6 +2,7 @@
 #include "Options.h"
 
 #include "HartreeFock.h"
+#include "ElectronicSpectrum.h"
 
 #include <cmath>
 
@@ -110,6 +111,9 @@ void Options::Load()
 	spectrumTDHF = theApp.GetProfileInt(L"options", L"SpectrumTDHF", 0) == 1;
 	spectrumDiffuseH = theApp.GetProfileInt(L"options", L"SpectrumDiffuseH", 0) == 1;
 	spectrumBondAngstrom = GetDouble(L"SpectrumBondAngstrom", 0.);
+	const UINT unit = theApp.GetProfileInt(L"options", L"SpectrumUnit", 0);
+	spectrumUnit = unit < static_cast<UINT>(Spectral::SpectrumUnit::Count) ? static_cast<int>(unit) : 0;
+	spectrumMinEV = GetDouble(L"SpectrumMinEV", 0.);
 	spectrumMaxEV = GetDouble(L"SpectrumMaxEV", 0.);
 	const UINT shape = theApp.GetProfileInt(L"options", L"SpectrumLineShape", 0);
 	spectrumLineShape = shape <= 2 ? static_cast<int>(shape) : 0;
@@ -121,6 +125,8 @@ void Options::Load()
 		spectrumBondAngstrom = 0.;
 	if (!ValidSpectrumLimit(spectrumMaxEV))
 		spectrumMaxEV = 0.;
+	if (!ValidSpectrumLimit(spectrumMinEV) || (spectrumMaxEV > 0. && spectrumMinEV >= spectrumMaxEV))
+		spectrumMinEV = 0.;
 }
 
 
@@ -176,6 +182,9 @@ void Options::Save()
 	theApp.WriteProfileInt(L"options", L"SpectrumDiffuseH", spectrumDiffuseH);
 	theApp.WriteProfileBinary(L"options", L"SpectrumBondAngstrom",
 		reinterpret_cast<LPBYTE>(&spectrumBondAngstrom), sizeof(spectrumBondAngstrom));
+	theApp.WriteProfileInt(L"options", L"SpectrumUnit", spectrumUnit);
+	theApp.WriteProfileBinary(L"options", L"SpectrumMinEV",
+		reinterpret_cast<LPBYTE>(&spectrumMinEV), sizeof(spectrumMinEV));
 	theApp.WriteProfileBinary(L"options", L"SpectrumMaxEV",
 		reinterpret_cast<LPBYTE>(&spectrumMaxEV), sizeof(spectrumMaxEV));
 	theApp.WriteProfileInt(L"options", L"SpectrumLineShape", spectrumLineShape);

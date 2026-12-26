@@ -16,6 +16,25 @@ namespace HartreeFock {
 
 namespace Spectral {
 
+    // Values are stored in the user's spectrum preferences.
+    enum class SpectrumUnit { ElectronVolt, Nanometer, InverseCentimeter, Terahertz, HartreeEnergy, Count };
+
+    struct SpectrumRange {
+        double lower = 0.;
+        double upper = 0.;
+
+        // Zero means automatic at either end. Wavelength reverses the endpoints.
+        SpectrumRange fromEV(SpectrumUnit unit) const;
+        SpectrumRange toEV(SpectrumUnit unit) const;
+    };
+
+    struct AbsorptionPlot {
+        SpectrumUnit unit = SpectrumUnit::ElectronVolt;
+        SpectrumRange range;
+        // Increasing abscissa, with discrete weights or densities per axis unit.
+        std::vector<std::pair<double, double>> points;
+    };
+
     struct SpectrumReference {
         enum class Type {
             None,
@@ -91,6 +110,10 @@ namespace Spectral {
 
             return sum;
         }
+
+        // Broaden in energy before changing the spectral coordinate.
+        AbsorptionPlot absorptionPlot(SpectrumUnit unit, SpectrumRange windowEV = {},
+            const std::atomic_bool* cancel = nullptr) const;
 
         // (photon energy in eV, oscillator strength per eV). Zero selects automatic bounds.
         std::vector<std::pair<double, double>> sampleAbsorptionEV(
