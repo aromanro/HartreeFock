@@ -3,6 +3,8 @@
 #include "UnrestrictedHartreeFock.h"
 #include "ElectronicSpectrum.h"
 #include "IntegralsRepository.h"
+#include "SpinOrbital.h"
+#include "MOIntegrals.h"
 
 #include <vector>
 
@@ -11,34 +13,14 @@ namespace HartreeFock {
     class UnrestrictedConfigurationInteractionSingles
     {
     public:
-        enum class Spin
-        {
-            Alpha,
-            Beta
-        };
+        using Spin = HartreeFock::Spin;
+        using MOIntegrals = HartreeFock::MOIntegrals;
 
         struct Excitation
         {
             Spin spin;
             int i;
             int a;
-        };
-
-        class MOIntegrals
-        {
-        public:
-            explicit MOIntegrals(const UnrestrictedHartreeFock& hf);
-
-            double get(Spin left, int p, int q, Spin right, int r, int s);
-
-        private:
-            using Repository = GaussianIntegrals::MolecularOrbitalsIntegralsRepository;
-
-            const UnrestrictedHartreeFock& m_HartreeFock;
-
-            Repository aa;
-            Repository bb;
-            Repository ab;
         };
 
         explicit UnrestrictedConfigurationInteractionSingles(const UnrestrictedHartreeFock& hf);

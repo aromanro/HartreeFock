@@ -198,6 +198,21 @@
     <ClInclude Include="UnrestrictedConfigurationInteractionSingles.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="SpinOrbital.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="SpinOrbitalSpace.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="MOIntegrals.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="SpinOrbitalMP2.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="CISAmplitudeMap.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="HartreeFock.cpp">

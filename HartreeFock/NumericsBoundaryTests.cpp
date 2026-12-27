@@ -3,12 +3,19 @@
 #include "BondLengthScan.h"
 #include "ChemUtils.h"
 #include "Constants.h"
+#include "SpinOrbital.h"
+#include "SpinOrbitalSpace.h"
 #include "RestrictedHartreeFock.h"
 #include "UnrestrictedHartreeFock.h"
 #include "RestrictedCCSD.h"
 #include "RestrictedConfigurationIInteractionSingles.h"
 #include "UnrestrictedConfigurationInteractionSingles.h"
 #include "ElectronicSpectrum.h"
+#include "MOIntegrals.h"
+#include "SpinOrbitalsElectronElectronIntegralsRepository.h"
+#include "SpinOrbitalMP2.h"
+#include "CISAmplitudeMap.h"
+
 #include <cmath>
 #include <iostream>
 #include <memory>
@@ -27,6 +34,199 @@ namespace {
 	// The molecular energy tolerances are too loose to detect a stale conversion.
 	static_assert(Hartree == 27.211386245981 && Bohr == 0.529177210544, "CODATA 2022 energy and length");
 	static_assert(DebyePerAtomicUnit > 2.54174647146 && DebyePerAtomicUnit < 2.54174647148, "Dipole conversion");
+
+	static_assert(
+		HartreeFock::SpinOrbital{
+			HartreeFock::Spin::Alpha, 2
+		}.interleavedIndex() == 5);
+
+	static_assert(
+		HartreeFock::SpinOrbital{
+			HartreeFock::Spin::Beta, 2
+		}.interleavedIndex() == 4);
+
+	static_assert(
+		HartreeFock::SpinOrbital{ HartreeFock::Spin::Alpha, 2 } !=
+		HartreeFock::SpinOrbital{ HartreeFock::Spin::Beta, 2 });
+
+
+	template<class HF> void checkSpinOrbitalMP2(HF& hf)
+	{
+		const double reference = hf.CalculateMp2Energy();
+
+		HartreeFock::SpinOrbitalMP2 mp2(hf);
+
+		const auto& space = mp2.space();
+		const auto& t = mp2.amplitudes();
+
+		auto& eri = mp2.integrals();
+
+		const int no = space.numberOfOccupied();
+		const int nv = space.numberOfVirtual();
+
+		double energy = 0.;
+
+		for (int i = 0; i < no; ++i)
+			for (int j = 0; j < no; ++j)
+				for (int a = 0; a < nv; ++a)
+					for (int b = 0; b < nv; ++b)
+					{
+						const double g = eri.antisymmetrized(space.occupied(i), space.occupied(j), space.virtualOrbital(a), space.virtualOrbital(b));
+
+						const double D = space.occupiedEnergy(i) + space.occupiedEnergy(j) - space.virtualEnergy(a) - space.virtualEnergy(b);
+
+						const double x = t(i, j, a, b);
+
+						if (!(std::abs(D * x - g) < 1e-10 &&
+							std::abs(x + t(j, i, a, b)) < 1e-10 &&
+							std::abs(x + t(i, j, b, a)) < 1e-10 &&
+							(g != 0. || std::abs(x) < 1e-10)))
+							throw std::runtime_error("Incorrect spin MP2 amplitude");
+
+						energy += 0.25 * g * x;
+					}
+
+		if (!(std::abs(energy - reference) < 1e-10))
+			throw std::runtime_error("Incorrect spin MP2 energy");
+	}
+
+	void checkSpinOrbitalSpace()
+	{
+		using namespace HartreeFock;
+
+		// Lithium-like occupation.
+		SpinOrbitalSpace space(
+			{ true, true, false, false },
+			{ true, false, false, false });
+
+		if (space.numberOfOccupied() != 3 || space.numberOfVirtual() != 5)
+			throw std::runtime_error("Incorrect spin orbital space dimensions");
+
+		if (space.occupied(2) != SpinOrbital{ Spin::Alpha, 1 })
+			throw std::runtime_error("Incorrect occupied orbital");
+
+		if (space.virtualOrbital(0) != SpinOrbital{ Spin::Beta, 1 })
+			throw std::runtime_error("Incorrect virtual orbital");
+
+		// Check both directions of the mapping.
+
+		for (int i = 0; i < space.numberOfOccupied(); ++i)
+		{
+			const auto location = space.locate(space.occupied(i));
+
+			if (!location.occupied || location.index != i)
+				throw std::runtime_error("Incorrect occupied mapping");
+		}
+
+		for (int a = 0; a < space.numberOfVirtual(); ++a)
+		{
+			const auto location = space.locate(space.virtualOrbital(a));
+
+			if (location.occupied || location.index != a)
+				throw std::runtime_error("Incorrect virtual mapping");
+		}
+	}
+
+	HartreeFock::SpinOrbital spinOrbitalFromIndex(int index)
+	{
+		using namespace HartreeFock;
+
+		return {
+			index % 2 ? Spin::Alpha : Spin::Beta,
+			index / 2
+		};
+	}
+
+	void checkRestrictedSpinOrbitalSpace(const HartreeFock::RestrictedHartreeFock& hf)
+	{
+		using namespace HartreeFock;
+
+		const SpinOrbitalSpace space(hf);
+
+		if (!space.hasEnergies())
+			throw std::runtime_error("Missing restricted orbital energies");
+
+		const int nocc = static_cast<int>(hf.nrOccupiedLevels);
+		const int nvirt = hf.numberOfOrbitals - nocc;
+
+		if (space.numberOfOccupied() != 2 * nocc || space.numberOfVirtual() != 2 * nvirt)
+			throw std::runtime_error("Incorrect restricted spin orbital dimensions");
+
+		for (int i = 0; i < space.numberOfOccupied(); ++i)
+		{
+			const auto& orbital = space.occupied(i);
+
+			if (space.occupiedEnergy(i) != hf.eigenvals(orbital.mo))
+				throw std::runtime_error("Incorrect occupied RHF energy");
+		}
+
+		for (int a = 0; a < space.numberOfVirtual(); ++a)
+		{
+			const auto& orbital = space.virtualOrbital(a);
+
+			if (space.virtualEnergy(a) != hf.eigenvals(orbital.mo))
+				throw std::runtime_error("Incorrect virtual RHF energy");
+		}
+	}
+
+	void checkRestrictedMOIntegrals(const HartreeFock::RestrictedHartreeFock& hf)
+	{
+		using namespace HartreeFock;
+
+		MOIntegrals eri(hf);
+
+		GaussianIntegrals::MolecularOrbitalsIntegralsRepository reference(hf.integralsRepository);
+
+		auto checkIntegral = [&](int p, int q, int r, int s)
+			{
+				const double expected = reference.getElectronElectron(p, q, r, s, hf.C);
+
+				for (Spin left : { Spin::Alpha, Spin::Beta })
+				{
+					for (Spin right : { Spin::Alpha, Spin::Beta })
+					{
+						const double actual =
+							eri.get(left, p, q, right, r, s);
+
+						if (!(std::abs(actual - expected) < 1e-12))
+							throw std::runtime_error("Incorrect restricted MO integral");
+					}
+				}
+			};
+
+		checkIntegral(0, 0, 0, 0);
+		checkIntegral(0, 0, 1, 1);
+		checkIntegral(0, 1, 0, 1);
+		checkIntegral(1, 1, 1, 1);
+
+		// Repeat to exercise the cached result.
+		checkIntegral(0, 0, 1, 1);
+
+		GaussianIntegrals::SpinOrbitalsElectronElectronIntegralsRepository spinReference(hf.numberOfOrbitals);
+
+		spinReference.Compute(reference, hf.C);
+
+		const int n = 2 * hf.numberOfOrbitals;
+
+		for (int p = 0; p < n; ++p)
+		{
+			for (int q = 0; q < n; ++q)
+			{
+				for (int r = 0; r < n; ++r)
+				{
+					for (int s = 0; s < n; ++s)
+					{
+						const double expected = spinReference(p, q, r, s);
+
+						const double actual = eri.antisymmetrized(spinOrbitalFromIndex(p), spinOrbitalFromIndex(q), spinOrbitalFromIndex(r), spinOrbitalFromIndex(s));
+
+						if (!(std::abs(actual - expected) < 1e-10))
+							throw std::runtime_error("Incorrect antisymmetrized RHF integral");
+					}
+				}
+			}
+		}
+	}
 
 	Systems::Molecule neutralAtom(const Chemistry::Basis& basis, unsigned int z)
 	{
@@ -1181,7 +1381,132 @@ namespace {
 		checkSpinOrbitalTDHF(TDHFPath::Reduced, cis.getReducedTDHFMatrix(), plus, minus, spinOV, expected);
 	}
 
+	void checkClosedShellEquivalence(const Chemistry::Basis& basis)
+	{
+		using namespace HartreeFock;
 
+		auto water = waterSTO3G(basis);
+
+		RestrictedHartreeFock r;
+		UnrestrictedHartreeFock u;
+
+		r.normalIterAfterDIIS = u.normalIterAfterDIIS = 0;
+		u.addAsymmetry = false;
+
+		r.Init(&water);
+		const double er = r.Calculate();
+
+		u.Init(&water);
+		const double eu = u.Calculate();
+
+		if (!r.converged || !u.converged ||
+			r.terminate || u.terminate ||
+			!(std::abs(er - eu) < 1e-9))
+			throw std::runtime_error("Water HF references disagree");
+
+		const auto& S = r.GetOverlapMatrix().matrix;
+
+		auto align = [&](Eigen::MatrixXd& C)
+			{
+				if (C.rows() != r.C.rows() || C.cols() != r.C.cols())
+					throw std::runtime_error("Water MO dimensions disagree");
+
+				for (Eigen::Index p = 0; p < C.cols(); ++p)
+					if (r.C.col(p).dot(S * C.col(p)) < 0.)
+						C.col(p) *= -1.;
+
+				if (!((r.C - C).norm() < 1e-7))
+					throw std::runtime_error("Water orbitals disagree");
+			};
+
+		align(u.Cplus);
+		align(u.Cminus);
+
+		SpinOrbitalMP2 rm(r), um(u);
+
+		const auto& rs = rm.space();
+		const auto& us = um.space();
+
+		const int no = rs.numberOfOccupied();
+		const int nv = rs.numberOfVirtual();
+
+		if (no != 10 || nv != 4 ||
+			us.numberOfOccupied() != no ||
+			us.numberOfVirtual() != nv)
+			throw std::runtime_error("Water orbital dimensions disagree");
+
+		for (int i = 0; i < no; ++i)
+			if (rs.occupied(i) != us.occupied(i) ||
+				!(std::abs(rs.occupiedEnergy(i) -
+					us.occupiedEnergy(i)) < 1e-7))
+				throw std::runtime_error("Occupied orbitals disagree");
+
+		for (int a = 0; a < nv; ++a)
+			if (rs.virtualOrbital(a) != us.virtualOrbital(a) ||
+				!(std::abs(rs.virtualEnergy(a) -
+					us.virtualEnergy(a)) < 1e-7))
+				throw std::runtime_error("Virtual orbitals disagree");
+
+		const auto& tr = rm.amplitudes();
+		const auto& tu = um.amplitudes();
+
+		for (int i = 0; i < no; ++i)
+			for (int j = 0; j < no; ++j)
+				for (int a = 0; a < nv; ++a)
+					for (int b = 0; b < nv; ++b)
+						if (!(std::abs(tr(i, j, a, b) -
+							tu(i, j, a, b)) < 1e-8))
+							throw std::runtime_error("MP2 amplitudes disagree");
+
+		if (!(std::abs(r.GetMP2Energy() - u.GetMP2Energy()) < 1e-9))
+			throw std::runtime_error("MP2 energies disagree");
+
+		RestrictedConfigurationIInteractionSingles cis(&r);
+
+		if (!cis.Init())
+			throw std::runtime_error("Restricted CIS initialization failed");
+
+		UnrestrictedConfigurationInteractionSingles ucis(u);
+
+		const auto Ar = cis.getSpinAdaptedCISSinglet();
+		const auto Au = ucis.getUCISMatrix();
+
+		const Eigen::Index m = Ar.rows();
+
+		if (m != 10 || Ar.cols() != m ||
+			Au.rows() != 2 * m || Au.cols() != 2 * m)
+			throw std::runtime_error("Unexpected water CIS dimensions");
+
+		Eigen::MatrixXd P(2 * m, m);
+
+		P.topRows(m).setIdentity();
+		P.bottomRows(m).setIdentity();
+
+		P /= std::sqrt(2.);
+
+		if (!((Au * P - P * Ar).norm() < 1e-7))
+			throw std::runtime_error("CIS singlet blocks disagree");
+
+		CISAmplitudeMap mapR(rs, cis), mapU(us, ucis);
+
+		for (Eigen::Index k = 0; k < m; ++k)
+		{
+			const Eigen::VectorXd x =
+				Eigen::VectorXd::Unit(m, k);
+
+			if (!mapR.expand(x).isApprox(
+				mapU.expand(P.col(k)), 1e-12))
+				throw std::runtime_error("CIS amplitude maps disagree");
+		}
+
+		const auto dr = cis.getOccupiedVirtualPositionMatrix();
+		const auto du = ucis.getOccupiedVirtualPositionMatrix();
+
+		if (dr.rows() != m || du.rows() != 2 * m ||
+			dr.cols() != 3 || du.cols() != 3 ||
+			!((du - std::sqrt(2.) * P * dr).norm() < 1e-7))
+			throw std::runtime_error("CIS transition dipoles disagree");
+	}
 
 	void checkWaterCIS(const Chemistry::Basis& basis)
 	{
@@ -1194,6 +1519,8 @@ namespace {
 				const double energy = hf.Calculate();
 				if (!hf.converged || hf.terminate || !std::isfinite(energy))
 					throw std::runtime_error("Water RHF failed");
+
+				checkRestrictedSpinOrbitalSpace(hf);
 
 				HartreeFock::RestrictedConfigurationIInteractionSingles cis(&hf);
 				if (!cis.Init())
@@ -1225,6 +1552,28 @@ namespace {
 					!((X.transpose() * X - Eigen::MatrixXd::Identity(10, 10)).norm() < 1e-10))
 					throw std::runtime_error("Water CIS eigenvector normalization");
 
+				{
+					const HartreeFock::SpinOrbitalSpace space(hf);
+					const HartreeFock::CISAmplitudeMap map(space, cis);
+
+					const auto full = cis.getSpinOrbitalCISMatrix();
+
+					for (Eigen::Index k = 0; k < X.cols(); ++k)
+					{
+						const auto b = map.expand(X.col(k));
+
+						Eigen::VectorXd v(b.size());
+
+						for (int i = 0; i < b.rows(); ++i)
+							for (int a = 0; a < b.cols(); ++a)
+								v(i * b.cols() + a) = b(i, a);
+
+						if (!(std::abs(v.squaredNorm() - 1.) < 1e-10 &&
+							(full * v - es.eigenvalues()(k) * v).norm() < 1e-9))
+							throw std::runtime_error("Incorrect RHF CIS expansion");
+					}
+				}
+
 				const auto s = cis.getSingletCISSpectrum();
 				if (s.transitions.size() != 10)
 					throw std::runtime_error("Expected ten water singlets");
@@ -1239,6 +1588,9 @@ namespace {
 
 				if (!(std::abs(sumD - 2. * ov.squaredNorm()) < 1e-9))
 					throw std::runtime_error("Water CIS dipole strength sum");
+
+				checkRestrictedMOIntegrals(hf);
+				checkSpinOrbitalMP2(hf);
 
 				return s;
 			};
@@ -1311,12 +1663,15 @@ int main(int argc, char** argv)
 		molecule.atoms[1].SetPosition(Vector3D<double>(0., 0., 1.4));
 		molecule.alphaElectrons = molecule.betaElectrons = 1;
 		molecule.Init();
+
+		checkSpinOrbitalSpace();
 		checkBondLengthScan();
 		checkSpectrum();
 		checkAbsorptionCurves();
 		checkSpectrumUnits();
 		checkTDHFStability();
 		checkWaterCIS(basis);
+		checkClosedShellEquivalence(basis);
 		checkAtomicScf(basis);
 		checkGeneralContractions();
 		checkTwoCenterDIntegral();
@@ -1329,6 +1684,7 @@ int main(int argc, char** argv)
 		checkAtomicSpectra(sto.parent_path() / "6-311++g_st__st_.0.nw");
 		checkDensityReuse(basis);
 		checkPostHF(molecule);
+		
 		auto run = [&](auto& hf) {
 			hf.Init(&molecule);
 			const double energy = hf.Calculate();
@@ -1337,14 +1693,18 @@ int main(int argc, char** argv)
 				throw std::runtime_error("H2 HF/MP2 calculation failed");
 			std::cout << "HF=" << energy << ", MP2=" << mp2 << '\n';
 			};
+
 		HartreeFock::RestrictedHartreeFock rhf;
 		rhf.normalIterAfterDIIS = 0;
 		run(rhf);
 
+		checkRestrictedSpinOrbitalSpace(rhf);
+		checkRestrictedMOIntegrals(rhf);
+		checkSpinOrbitalMP2(rhf);
+
 		Spectral::ElectronicSpectrum spectrum;
 
-		spectrum.reference =
-			Spectral::ElectronicSpectrum::captureReference(rhf);
+		spectrum.reference = Spectral::ElectronicSpectrum::captureReference(rhf);
 
 		const auto& ref = spectrum.reference;
 
@@ -1382,10 +1742,7 @@ int main(int argc, char** argv)
 			std::abs(r.z(0, 0) - 0.7) < 1e-8 &&
 			std::abs(r.z(1, 1) - 0.7) < 1e-8 &&
 			std::abs(std::abs(r.z(0, 1)) - 0.93101942) < 1e-7))
-		{
-			throw std::runtime_error(
-				"Incorrect H2 MO position matrices");
-		}
+			throw std::runtime_error("Incorrect H2 MO position matrices");
 
 		const auto ov = cis.getOccupiedVirtualPositionMatrix();
 
@@ -1393,16 +1750,12 @@ int main(int argc, char** argv)
 			!(std::abs(ov(0, 0) - r.x(0, 1)) < 1e-12 &&
 				std::abs(ov(0, 1) - r.y(0, 1)) < 1e-12 &&
 				std::abs(ov(0, 2) - r.z(0, 1)) < 1e-12))
-		{
-			throw std::runtime_error(
-				"Incorrect H2 occupied-virtual positions");
-		}
+			throw std::runtime_error("Incorrect H2 occupied-virtual positions");
 
 		const auto cisSpectrum = cis.getSingletCISSpectrum();
 
 		if (cisSpectrum.transitions.size() != 1)
-			throw std::runtime_error(
-				"Expected one H2 CIS singlet");
+			throw std::runtime_error("Expected one H2 CIS singlet");
 
 		const auto& line = cisSpectrum.transitions.front();
 
@@ -1410,10 +1763,7 @@ int main(int argc, char** argv)
 			!(std::abs(line.energy - 0.94742258) < 1e-7 &&
 				std::abs(line.getOscillatorStrength() -
 					1.09496427) < 1e-7))
-		{
-			throw std::runtime_error(
-				"Incorrect H2 CIS transition");
-		}
+			throw std::runtime_error("Incorrect H2 CIS transition");
 
 		const auto& mu = line.transitionDipole;
 
@@ -1421,10 +1771,7 @@ int main(int argc, char** argv)
 			std::abs(mu.Y) < 1e-10 &&
 			std::abs(std::abs(mu.Z) - 1.3166602852) < 1e-7 &&
 			std::abs(line.getEinsteinA() / 3.1578994307e10 - 1.) < 1e-7))
-		{
-			throw std::runtime_error(
-				"Incorrect H2 CIS dipole or Einstein A");
-		}
+			throw std::runtime_error("Incorrect H2 CIS dipole or Einstein A");
 
 		// H2/STO-3G has one spatial excitation. In the spin-orbital basis
 		// (alpha->alpha, alpha->beta, beta->alpha, beta->beta), only the
@@ -1461,6 +1808,8 @@ int main(int argc, char** argv)
 
 		HartreeFock::UnrestrictedHartreeFock uhf;
 		run(uhf);
+
+		checkSpinOrbitalMP2(uhf);
 
 		{
 			HartreeFock::UnrestrictedConfigurationInteractionSingles ucis(uhf);
@@ -1566,6 +1915,36 @@ int main(int argc, char** argv)
 			std::vector<int> occ, vir;
 			auto eps = [&](int p) {return p % 2 ? u.eigenvalsplus(p / 2) : u.eigenvalsminus(p / 2); };
 			for (int p = 0; p < 2 * n; ++p) ((p / 2 < (p % 2 ? na : nb)) ? occ : vir).push_back(p);
+
+			{
+				const HartreeFock::SpinOrbitalSpace space(u);
+
+				if (!space.hasEnergies())
+					throw std::runtime_error("Missing UHF orbital energies");
+
+				if (space.numberOfOccupied() != static_cast<int>(occ.size()) ||
+					space.numberOfVirtual() != static_cast<int>(vir.size()))
+					throw std::runtime_error("Incorrect UHF orbital dimensions");
+
+				for (int i = 0; i < space.numberOfOccupied(); ++i)
+				{
+					if (space.occupied(i).interleavedIndex() != occ[i])
+						throw std::runtime_error("Incorrect UHF occupied orbital");
+
+					if (space.occupiedEnergy(i) != eps(occ[i]))
+						throw std::runtime_error("Incorrect UHF occupied energy");
+				}
+
+				for (int a = 0; a < space.numberOfVirtual(); ++a)
+				{
+					if (space.virtualOrbital(a).interleavedIndex() != vir[a])
+						throw std::runtime_error("Incorrect UHF virtual orbital");
+
+					if (space.virtualEnergy(a) != eps(vir[a]))
+						throw std::runtime_error("Incorrect UHF virtual energy");
+				}
+			}
+
 			auto coulomb = [&](int p, int a, int q, int b) {
 				if (p % 2 != a % 2 || q % 2 != b % 2) return 0.;
 				const auto& c = p % 2 ? u.Cplus : u.Cminus;
@@ -1620,6 +1999,39 @@ int main(int argc, char** argv)
 
 				if (ex.size() != static_cast<std::size_t>(m) || A.rows() != m || A.cols() != m)
 					throw std::runtime_error("Incorrect UCIS dimension");
+
+				{
+					const HartreeFock::SpinOrbitalSpace space(u);
+					const HartreeFock::CISAmplitudeMap map(space, ucis);
+
+					Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(A);
+
+					if (es.info() != Eigen::Success)
+						throw std::runtime_error("UCIS eigensolver failed");
+
+					const auto& X = es.eigenvectors();
+
+					for (int k = 0; k < m; ++k)
+					{
+						const auto b = map.expand(X.col(k));
+
+						Eigen::MatrixXd expected =
+							Eigen::MatrixXd::Zero(occ.size(), vir.size());
+
+						int row = 0;
+
+						// Alpha excitations first, then beta.
+						for (int parity : { 1, 0 })
+							for (int i = 0; i < expected.rows(); ++i)
+								for (int a = 0; a < expected.cols(); ++a)
+									if (occ[i] % 2 == parity &&
+										vir[a] % 2 == parity)
+										expected(i, a) = X(row++, k);
+
+						if (row != m || !b.isApprox(expected, 1e-10))
+							throw std::runtime_error("Incorrect UCIS expansion");
+					}
+				}
 
 				if (B.rows() != m || B.cols() != m ||
 					!B.isApprox(B.transpose()) ||
@@ -1768,11 +2180,28 @@ int main(int argc, char** argv)
 				}
 			}
 
+			checkSpinOrbitalMP2(u);
+
+			HartreeFock::MOIntegrals spinERI(u);
+
 			double reference = 0.;
-			for (int i : occ) for (int j : occ) for (int a : vir) for (int b : vir) {
-				const double g = coulomb(i, a, j, b) - coulomb(i, b, j, a);
-				reference += .25 * g * g / (eps(i) + eps(j) - eps(a) - eps(b));
-			}
+
+			for (int i : occ)
+				for (int j : occ)
+					for (int a : vir)
+						for (int b : vir)
+						{
+							const double g = coulomb(i, a, j, b) - coulomb(i, b, j, a);
+
+							const double calculated =
+								spinERI.antisymmetrized(spinOrbitalFromIndex(i), spinOrbitalFromIndex(j), spinOrbitalFromIndex(a), spinOrbitalFromIndex(b));
+
+							if (!(std::abs(calculated - g) < 1e-10))
+								throw std::runtime_error("Incorrect antisymmetrized UHF integral");
+
+							reference += .25 * g * g / (eps(i) + eps(j) - eps(a) - eps(b));
+						}
+
 			const double actual = u.CalculateMp2Energy();
 			if (std::abs(actual - reference) > 1e-10) throw std::runtime_error("UMP2 differs from direct AO spin-orbital reference");
 			double emitted[3] = {};
@@ -1800,10 +2229,14 @@ int main(int argc, char** argv)
 			};
 		checkOpenShell(3, 2, 1); checkOpenShell(5, 3, 2); checkOpenShell(1, 3, 2);
 		molecule.alphaElectrons = 1; molecule.betaElectrons = 0; molecule.Init();
-		HartreeFock::UnrestrictedHartreeFock one; one.Init(&molecule); one.Calculate();
+		HartreeFock::UnrestrictedHartreeFock one; 
+		one.Init(&molecule); 
+		one.Calculate();
 		int emitted = 0;
 		if (!one.converged || one.VisitMp2Amplitudes([&](bool, bool, int, int, int, int, double) {++emitted; }) != 0. || emitted)
 			throw std::runtime_error("One-electron UMP2 must vanish");
+
+		checkSpinOrbitalMP2(one);
 
 		const auto ion = Spectral::ElectronicSpectrum::captureReference(one);
 
@@ -1813,9 +2246,40 @@ int main(int argc, char** argv)
 			throw std::runtime_error("Incorrect H2+ spectrum reference");
 
 		{
+			using namespace HartreeFock;
+
+			const SpinOrbitalSpace space(one);
+
+			if (space.numberOfOccupied() != 1 || space.numberOfVirtual() != 3)
+				throw std::runtime_error("Incorrect H2+ orbital dimensions");
+
+			if (space.occupied(0) != SpinOrbital{ Spin::Alpha, 0 })
+				throw std::runtime_error("Incorrect H2+ occupied orbital");
+
+			if (space.virtualOrbital(0) != SpinOrbital{ Spin::Beta, 0 })
+				throw std::runtime_error("Incorrect H2+ virtual orbital");
+
+			if (space.occupiedEnergy(0) != one.eigenvalsplus(0) || space.virtualEnergy(0) != one.eigenvalsminus(0))
+				throw std::runtime_error("Incorrect H2+ orbital energies");
+		}
+
+		{
 			using UCIS = HartreeFock::UnrestrictedConfigurationInteractionSingles;
 
 			UCIS ucis(one);
+
+			{
+				const HartreeFock::SpinOrbitalSpace space(one);
+				const HartreeFock::CISAmplitudeMap map(space, ucis);
+
+				const auto b = map.expand(Eigen::VectorXd::Ones(1));
+
+				if (b.rows() != 1 || b.cols() != 3 ||
+					b(0, 0) != 0. ||
+					b(0, 1) != 0. ||
+					b(0, 2) != 1.)
+					throw std::runtime_error("Incorrect H2+ CIS expansion");
+			}
 
 			const double s2 = ucis.getGroundStateSpinSquared();
 

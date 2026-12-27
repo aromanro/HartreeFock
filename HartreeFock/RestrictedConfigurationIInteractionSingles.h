@@ -26,6 +26,7 @@ namespace HartreeFock {
 
 		bool Init();
 
+		std::vector<std::pair<int, int>> getSpatialExcitations() const;
 		MOPositionMatrices getMOPositionMatrices() const;
 
 		Eigen::MatrixXd getOccupiedVirtualPositionMatrix() const;
@@ -262,7 +263,6 @@ namespace HartreeFock {
 		// there is some common functionality with coupled cluster - move it in a common base class or member?
 		enum class SpinChannel { Singlet, Triplet };
 
-		std::vector<std::pair<int, int>> getSpatialExcitations() const;
 		Eigen::MatrixXd getSpinAdaptedB(SpinChannel channel);
 
 		static inline int delta(int i, int j)

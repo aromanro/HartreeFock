@@ -15,50 +15,6 @@ namespace HartreeFock {
         : m_HartreeFock(hf)
     {}
 
-    UnrestrictedConfigurationInteractionSingles::MOIntegrals::MOIntegrals(const UnrestrictedHartreeFock& hf)
-        : m_HartreeFock(hf),
-        aa(hf.integralsRepository),
-        bb(hf.integralsRepository),
-        ab(hf.integralsRepository, hf.Cminus)
-    {
-        Spectral::ElectronicSpectrum::captureReference(hf);
-
-        const int n = hf.numberOfOrbitals;
-
-        if (hf.Cplus.rows() != n || hf.Cplus.cols() != n ||
-            hf.Cminus.rows() != n || hf.Cminus.cols() != n ||
-            !hf.Cplus.allFinite() || !hf.Cminus.allFinite())
-        {
-            throw std::logic_error(
-                "Invalid UHF molecular orbital coefficients");
-        }
-    }
-
-
-    double UnrestrictedConfigurationInteractionSingles::MOIntegrals::get(Spin left, int p, int q, Spin right, int r, int s)
-    {
-        const auto& hf = m_HartreeFock;
-
-        const int n = hf.numberOfOrbitals;
-
-        if (p < 0 || p >= n || q < 0 || q >= n || r < 0 || r >= n || s < 0 || s >= n)
-            throw std::out_of_range("Invalid MO integral index");
-
-        if (left == Spin::Alpha && right == Spin::Alpha)
-            return aa.getElectronElectron(p, q, r, s, hf.Cplus);
-
-        if (left == Spin::Beta && right == Spin::Beta)
-            return bb.getElectronElectron(p, q, r, s, hf.Cminus);
-
-        if (left == Spin::Alpha && right == Spin::Beta)
-            return ab.getElectronElectron(p, q, r, s, hf.Cplus);
-
-        // (p_beta q_beta | r_alpha s_alpha)
-        // = (r_alpha s_alpha | p_beta q_beta)
-
-        return ab.getElectronElectron(r, s, p, q, hf.Cplus);
-    }
-
     std::vector<UnrestrictedConfigurationInteractionSingles::Excitation> UnrestrictedConfigurationInteractionSingles::getExcitations() const
     {
         const auto& hf = m_HartreeFock;

@@ -219,6 +219,7 @@
     <ClInclude Include="ChartAxis.h" />
     <ClInclude Include="ChartPropertyPage.h" />
     <ClInclude Include="ChemUtils.h" />
+    <ClInclude Include="CISAmplitudeMap.h" />
     <ClInclude Include="Coefficients.h" />
     <ClInclude Include="ComputationPropertyPage.h" />
     <ClInclude Include="ComputationThread.h" />
@@ -226,7 +227,10 @@
     <ClInclude Include="DataSets.h" />
     <ClInclude Include="ElectronicSpectrum.h" />
     <ClInclude Include="ElectronicTransition.h" />
+    <ClInclude Include="MOIntegrals.h" />
     <ClInclude Include="RestrictedConfigurationIInteractionSingles.h" />
+    <ClInclude Include="SpinOrbital.h" />
+    <ClInclude Include="SpinOrbitalMP2.h" />
     <ClInclude Include="SpinOrbitalsElectronElectronIntegralsRepository.h" />
     <ClInclude Include="DIIS.h" />
     <ClInclude Include="GaussianIntegral.h" />
@@ -259,6 +263,7 @@
     <ClInclude Include="Resource.h" />
     <ClInclude Include="RestrictedCCSD.h" />
     <ClInclude Include="RestrictedHartreeFock.h" />
+    <ClInclude Include="SpinOrbitalSpace.h" />
     <ClInclude Include="stdafx.h" />
     <ClInclude Include="targetver.h" />
     <ClInclude Include="Tensor.h" />
