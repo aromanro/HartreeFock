@@ -30,6 +30,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <stdexcept>
 
 #include <propkey.h>
@@ -90,52 +92,33 @@ BOOL CHartreeFockDoc::OnNewDocument()
 
 	SetChartBoundsAndTicks();
 
-	basisSTO3G.Load("sto3g.txt");
-
-	// a check for the canonical order example in HSERIlib paper:
-	/*
-	Orbitals::QuantumNumbers::QuantumNumbers qn(3, 0, 0);
-	do
+	// Visual Studio starts in the project directory. Standalone launches can
+	// use the copies next to the executable from any working directory.
+	wchar_t module[MAX_PATH];
+	const DWORD length = GetModuleFileNameW(nullptr, module, _countof(module));
+	const auto appDir = length && length < _countof(module)
+		? std::filesystem::path(module).parent_path() : std::filesystem::path{};
+	for (size_t i = 0; i < bases.size(); ++i)
 	{
-		TRACE("Quantum numbers: %d %d %d\n", qn.l, qn.m, qn.n);
-		++qn;
-	} while (qn.AngularMomentum() == 3);
-	*/
-
-	// Save is not used, it's implemented just for tests and maybe for some future usage
-	//basisSTO3G.Save("sto3g_test.txt");
-
-	basisSTO6G.Load("sto6g.txt");
-
-	basis3_21G.Load("3-21g.1.nw");
-	basis6_21G.Load("6-21g.1.nw");
-	basis6_31G.Load("6-31g.1.nw");
-
-	basis6_31Gstar.Load("6-31g_st_.1.nw");
-	basis6_31plusGstarstar.Load("6-31+g_st__st_.1.nw");
-
-	basis6_31plusG.Load("6-31+g.1.nw");
-	basis6_31plusGstar.Load("6-31+g_st_.1.nw");
-	basis6_31plusplusG.Load("6-31++g.1.nw");
-	basis6_31plusplusGstar.Load("6-31++g_st_.1.nw");
-	basis6_31plusplusGstarstar.Load("6-31++g_st__st_.1.nw");
-
-	basis6_311G.Load("6-311g.0.nw");
-	basis6_311Gstar.Load("6-311g_st_.0.nw");
-	basis6_311Gstarstar.Load("6-311g_st__st_.0.nw");
-	basis6_311plusG.Load("6-311+g.0.nw");
-	basis6_311plusGstar.Load("6-311+g_st_.0.nw");
-	basis6_311plusGstarstar.Load("6-311+g_st__st_.0.nw");
-	basis6_311plusplusG.Load("6-311++g.0.nw");
-	basis6_311plusplusGstar.Load("6-311++g_st_.0.nw");
-	basis6_311plusplusGstarstar.Load("6-311++g_st__st_.0.nw");
-
-	dz.Load("dz (dunning-hay).0.nw");
-	dzp.Load("dzp (dunning-hay).0.nw");
+		const auto file = BasisSets::catalog[i].file;
+		std::ifstream input(file);
+		if (!input && !appDir.empty()) input.open(appDir / file);
+		bases[i].atoms.clear();
+		if (!input) continue;
+		try
+		{
+			bases[i].Load(input);
+		}
+		catch (const std::runtime_error& error)
+		{
+			AfxMessageBox(CString(file) + L"\n" + CString(error.what()), MB_ICONERROR);
+			return FALSE;
+		}
+	}
 
 #ifdef _DEBUG
 	//	Tests tests;
-	//	tests.Test(basisSTO3G);
+	//	tests.Test(bases[0]);
 #endif
 
 	//Test test("sto3g.txt");
@@ -422,7 +405,7 @@ namespace {
 				(IsDlgButtonChecked(IDC_RADIO3) && o.m_atom2 == L"H");
 
 			GetDlgItem(IDC_EDIT1)->EnableWindow(IsDlgButtonChecked(IDC_RADIO1));
-			GetDlgItem(IDC_DIFFUSE_H)->EnableWindow(o.basis == 20 && hydrogen);
+			GetDlgItem(IDC_DIFFUSE_H)->EnableWindow(o.basis == BasisSets::diffuseHIndex && hydrogen);
 			GetDlgItem(IDC_SPECTRUM_FWHM)->EnableWindow(!IsDlgButtonChecked(IDC_SHAPE_STICK));
 			GetDlgItem(IDC_SPECTRUM_REPLOT)->EnableWindow(allowReplot);
 		}
@@ -578,6 +561,12 @@ bool CHartreeFockDoc::isFinished()
 
 void CHartreeFockDoc::StartThreads(const SpectrumRun* request)
 {
+	if ((!request || !request->HasReference()) && !GetBasis(theApp.options))
+	{
+		AfxMessageBox(L"The selected basis file is unavailable. Check the files or select a different basis in Options.", MB_ICONWARNING);
+		return;
+	}
+
 	// Validate saved settings too, before replacing the current chart or starting a worker.
 	if (!request)
 	{
@@ -971,74 +960,7 @@ void CHartreeFockDoc::SetChartTitle()
 	m_Chart.title = title;
 }
 
-Chemistry::Basis* CHartreeFockDoc::GetBasis(const Options& opt)
+Chemistry::Basis* CHartreeFockDoc::GetBasis(int index)
 {
-	Chemistry::Basis* basisPtr = nullptr;
-
-	if (0 == opt.basis)
-		basisPtr = &basisSTO3G;
-	else if (1 == opt.basis)
-		basisPtr = &basisSTO6G;
-	else if (2 == opt.basis)
-		basisPtr = &basis3_21G;
-	else if (3 == opt.basis)
-		basisPtr = &basis6_21G;
-	else if (21 == opt.basis)
-		basisPtr = &dz;
-	else if (22 == opt.basis)
-		basisPtr = &dzp;
-	else basisPtr = GetBasis6_31(opt);
-
-	return basisPtr;
-}
-
-Chemistry::Basis* CHartreeFockDoc::GetBasis6_31(const Options& opt)
-{
-	Chemistry::Basis* basisPtr = nullptr;
-
-	if (4 == opt.basis)
-		basisPtr = &basis6_31G;
-	else if (5 == opt.basis)
-		basisPtr = &basis6_31Gstar;
-	else if (6 == opt.basis)
-		basisPtr = &basis6_31plusGstarstar;
-	else if (7 == opt.basis)
-		basisPtr = &basis6_31plusG;
-	else if (8 == opt.basis)
-		basisPtr = &basis6_31plusGstar;
-	else if (9 == opt.basis)
-		basisPtr = &basis6_31plusplusG;
-	else if (10 == opt.basis)
-		basisPtr = &basis6_31plusplusGstar;
-	else if (11 == opt.basis)
-		basisPtr = &basis6_31plusplusGstarstar;
-	else basisPtr = GetBasis6_311(opt);
-
-	return basisPtr;
-}
-
-Chemistry::Basis* CHartreeFockDoc::GetBasis6_311(const Options& opt)
-{
-	Chemistry::Basis* basisPtr = nullptr;
-
-	if (12 == opt.basis)
-		basisPtr = &basis6_311G;
-	else if (13 == opt.basis)
-		basisPtr = &basis6_311Gstar;
-	else if (14 == opt.basis)
-		basisPtr = &basis6_311Gstarstar;
-	else if (15 == opt.basis)
-		basisPtr = &basis6_311plusG;
-	else if (16 == opt.basis)
-		basisPtr = &basis6_311plusGstar;
-	else if (17 == opt.basis)
-		basisPtr = &basis6_311plusGstarstar;
-	else if (18 == opt.basis)
-		basisPtr = &basis6_311plusplusG;
-	else if (19 == opt.basis)
-		basisPtr = &basis6_311plusplusGstar;
-	else if (20 == opt.basis)
-		basisPtr = &basis6_311plusplusGstarstar;
-
-	return basisPtr;
+	return BasisSets::valid(index) && !bases[index].atoms.empty() ? &bases[index] : nullptr;
 }

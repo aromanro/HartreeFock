@@ -112,7 +112,13 @@ Basis sets added:
 - Besides 'split valence', polarization on heavy atoms: 6-31G*
 - 'Split valence', polarization on heavy atoms and hydrogen and diffusion functions on heavy atoms: 6-31+G**
 
-You may add more of them, the parsed format is nwchem.
+Under **Computation > Options > Molecule > Basis set**, select a basis and check the available elements and Cartesian function count. **Apply** or **OK** saves the selection for bond scans and new spectrum calculations. **Replot last** keeps the original calculation.
+
+The two augmented sets come from the [Basis Set Exchange](https://www.basissetexchange.org/). [aug-cc-pVDZ, version 1](https://www.basissetexchange.org/api/basis/aug-cc-pvdz/format/nwchem/?version=1) covers H through Ar and Sc through Kr. [d-aug-cc-pVDZ, version 0](https://www.basissetexchange.org/api/basis/d-aug-cc-pvdz/format/nwchem/?version=0) covers H, He and B through Ne. The latter adds a second set of diffuse functions. Larger calculations can use considerable memory, especially for multi-threaded scans.
+
+For additional orbital bases, choose **NWChem** at the Basis Set Exchange and select the elements you need. `Chemistry::Basis::Load` reads general contractions directly. Each coefficient column in an S through H shell defines a separate contraction over the shared exponents. In an SP shell the two columns describe the S and P functions. Leave **Uncontract General** off.
+
+The program uses Cartesian functions even when the file specifies `SPHERICAL`. For example, it creates six Cartesian d functions. Choose all-electron data without effective core potentials. To add a set, place its `.nw` file in `HartreeFock/` and append an entry to `HartreeFock/BasisSets.h`. Keep the existing order to preserve saved selections. The Visual Studio build copies the basis data next to the executable.
 
 ### Tutorials from Crawford Group
 

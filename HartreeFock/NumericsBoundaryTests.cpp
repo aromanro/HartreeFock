@@ -12,6 +12,7 @@
 #include <cmath>
 #include <iostream>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <type_traits>
 #include <Eigen/Eigenvalues>
@@ -914,6 +915,133 @@ namespace {
 	}
 
 
+	void checkGeneralContractions()
+	{
+		// In an S or P block each column is a contraction. In SP the two
+		// columns instead describe different angular momenta.
+		std::istringstream general(
+			"BASIS \"ao basis\" SPHERICAL PRINT\n"
+			"H S\n  4.0D+00  0.09 -0.16\n  0.7  0.45  0.0\n  0.18  0.55  0.96\n"
+			"H P\n  1.0E+00 -0.12  0.0\n  0.3  0.72  0.0\n  0.09  0.33  1.0\n"
+			"H SP\n  0.05  0.8  0.4\n  0.02  0.3  0.7\nEND\n");
+		std::istringstream split(
+			"H S\n  4.0  0.09\n  0.7  0.45\n  0.18  0.55\n"
+			"H S\n  4.0 -0.16\n  0.18  0.96\n"
+			"H P\n  1.0 -0.12\n  0.3  0.72\n  0.09  0.33\n"
+			"H P\n  0.09  1.0\n"
+			"H S\n  0.05  0.8\n  0.02  0.3\n"
+			"H P\n  0.05  0.4\n  0.02  0.7\nEND\n");
+
+		auto hydrogenLine = [](std::istream& input, Eigen::MatrixXd& overlap)
+			{
+				Chemistry::Basis basis;
+				basis.Load(input);
+				auto mol = neutralAtom(basis, 1);
+				if (mol.CountNumberOfContractedGaussians() != 12)
+					throw std::runtime_error("Expected three S and three P contractions");
+
+				HartreeFock::UnrestrictedHartreeFock u;
+				u.addAsymmetry = false;
+				u.normalIterAfterDIIS = 0;
+				u.Init(&mol);
+				overlap = u.GetOverlapMatrix().matrix;
+				// AO indices 5 through 7 are the second P contraction.
+				for (int i : { 5, 6, 7 })
+					if (!(std::abs(overlap(i, i) - 1.) < 1e-12))
+						throw std::runtime_error("Unnormalized single-primitive contraction");
+
+				u.Calculate();
+				if (!u.converged) throw std::runtime_error("General contraction hydrogen SCF failed");
+				HartreeFock::UnrestrictedConfigurationInteractionSingles cis(u);
+				return firstBrightP(cis.getUTDHFSpectrum());
+			};
+
+		Eigen::MatrixXd sGeneral, sSplit;
+		const auto a = hydrogenLine(general, sGeneral);
+		const auto b = hydrogenLine(split, sSplit);
+		if (!sGeneral.isApprox(sSplit, 1e-12) ||
+			!(std::abs(a.energy - b.energy) < 1e-10 && std::abs(a.strength - b.strength) < 1e-10))
+			throw std::runtime_error("General and split contractions disagree");
+
+		// A zero on one side of SP must retain the shared exponent on both sides.
+		Chemistry::Basis basis;
+		std::istringstream paired("basis\n  h sp\n  1.0  +0.5  0\n  2.0d-1  0  1\nend\n");
+		basis.Load(paired);
+		const auto& sp = basis.atoms.at(0).shells.at(0).basisFunctions;
+		if (sp.size() != 4 || sp[0].gaussianOrbitals.size() != 2 || sp[1].gaussianOrbitals.size() != 2 ||
+			sp[0].gaussianOrbitals[1].coefficient != 0. || sp[1].gaussianOrbitals[0].coefficient != 0.)
+			throw std::runtime_error("Misaligned SP primitives");
+
+		for (const char* bad : {
+			"H S\n  1.0  0.8  0.0\n  0.2  0.3\nEND\n", // inconsistent columns
+			"H S\n  1.0  0.8  0.0\n",                    // all-zero contraction
+			"H SP\n  1.0  0.8  0.3  0.2\n",             // extra SP coefficient
+			"H P\n  1.0  0.7x\n",                       // invalid number
+			"1.0 0.8\n"                                 // missing header
+		})
+		{
+			std::istringstream invalid(bad);
+			try { basis.Load(invalid); }
+			catch (const std::runtime_error&) { continue; }
+			throw std::runtime_error("Invalid basis data accepted");
+		}
+		if (basis.atoms.size() != 1 || basis.atoms[0].CountNumberOfContractedGaussians() != 4)
+			throw std::runtime_error("Failed load replaced the previous basis");
+	}
+
+	void checkTwoCenterDIntegral()
+	{
+		// Two generally contracted D columns, with a unit-exponent primitive first.
+		std::istringstream input("H D\n 1.0  1.0  0.0\n 0.4  0.0  1.0\nEND\n");
+		Chemistry::Basis basis;
+		basis.Load(input);
+		auto mol = diatomic(basis, 1, 1);
+		if (mol.CountNumberOfContractedGaussians() != 24)
+			throw std::runtime_error("Expected two Cartesian D shells per hydrogen");
+		mol.atoms[1].SetPosition(Vector3D<double>(0., 0., 1.));
+		mol.Init();
+		GaussianIntegrals::IntegralsRepository eri(&mol);
+		const auto& a = mol.atoms[0].shells.at(0).basisFunctions.at(5);
+		const auto& b = mol.atoms[1].shells.at(0).basisFunctions.at(5);
+		// About the midpoint the product of the normalized dzz functions is
+		// N^2 (z^2 - 1/4)^2 exp(-2 r^2 - 1/2). Its Coulomb self-integral
+		// follows by integrating Gaussian moments in sum and difference coordinates.
+		const double expected = 109. * std::exp(-1.) / (168. * std::sqrt(std::acos(-1.)));
+		if (!(std::abs(eri.getElectronElectron(&a, &b, &a, &b) - expected) < 1e-12))
+			throw std::runtime_error("Incorrect two-center (dzz dzz | dzz dzz) integral");
+	}
+
+	void checkAugmentedBasis(const std::filesystem::path& file, const std::vector<unsigned>& expectedAOs,
+		double expectedEV, double expectedStrength)
+	{
+		Chemistry::Basis basis;
+		basis.Load(file.string());
+		const auto name = file.filename().string();
+
+		// Indexed by Z - 1. Count six Cartesian components per D and ten per F.
+		std::vector<unsigned> counts(expectedAOs.size(), 0);
+		for (const auto& atom : basis.atoms)
+		{
+			if (atom.Z == 0 || atom.Z > counts.size() || counts[atom.Z - 1] != 0)
+				throw std::runtime_error(name + " unexpected or duplicate element");
+			counts[atom.Z - 1] = atom.CountNumberOfContractedGaussians();
+		}
+		if (counts != expectedAOs)
+			throw std::runtime_error(name + " element coverage or AO counts changed");
+
+		auto mol = neutralAtom(basis, 1);
+		HartreeFock::UnrestrictedHartreeFock u;
+		u.addAsymmetry = false;
+		u.normalIterAfterDIIS = 0;
+		u.Init(&mol);
+		u.Calculate();
+		if (!u.converged) throw std::runtime_error(name + " hydrogen SCF failed");
+		HartreeFock::UnrestrictedConfigurationInteractionSingles cis(u);
+		const auto [energy, strength] = firstBrightP(cis.getUTDHFSpectrum());
+		if (!(std::abs(energy * Hartree - expectedEV) < 1e-6 && std::abs(strength - expectedStrength) < 1e-7))
+			throw std::runtime_error(name + " hydrogen UTDHF resonance mismatch");
+	}
+
 	void checkAtomicSpectra(const std::filesystem::path& file)
 	{
 		Chemistry::Basis basis;
@@ -1190,6 +1318,14 @@ int main(int argc, char** argv)
 		checkTDHFStability();
 		checkWaterCIS(basis);
 		checkAtomicScf(basis);
+		checkGeneralContractions();
+		checkTwoCenterDIntegral();
+		checkAugmentedBasis(sto.parent_path() / "aug-cc-pvdz.1.nw",
+			{ 9, 9, 25, 25, 25, 25, 25, 25, 25, 25, 29, 29, 29, 29, 29, 29, 29, 29,
+			  0, 0, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 39, 39, 39, 39, 39, 39 },
+			12.28511602, 0.86469676);
+		checkAugmentedBasis(sto.parent_path() / "d-aug-cc-pvdz.0.nw",
+			{ 13, 13, 0, 0, 35, 35, 35, 35, 35, 35 }, 10.24009439, 0.39162350);
 		checkAtomicSpectra(sto.parent_path() / "6-311++g_st__st_.0.nw");
 		checkDensityReuse(basis);
 		checkPostHF(molecule);

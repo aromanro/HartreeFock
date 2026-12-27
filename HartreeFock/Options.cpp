@@ -2,6 +2,7 @@
 #include "Options.h"
 
 #include "HartreeFock.h"
+#include "BasisSets.h"
 #include "ElectronicSpectrum.h"
 
 #include <cmath>
@@ -12,7 +13,7 @@ Options::Options()
 	m_atom1("H"),
 	m_atom2("O"),
 	twoAtom1(true),
-	basis(1),
+	basis(BasisSets::defaultIndex),
 	bondAngle(104.48),
 	alphaElectrons(5),
 	betaElectrons(5),
@@ -65,7 +66,8 @@ void Options::Load()
 	m_atom1 = theApp.GetProfileString(L"options", L"Atom1", L"H");
 	m_atom2 = theApp.GetProfileString(L"options", L"Atom2", L"O");
 	twoAtom1 = 1 == theApp.GetProfileInt(L"options", L"TwoAtom1", 1);
-	basis = theApp.GetProfileInt(L"options", L"Basis", 1);
+	basis = theApp.GetProfileInt(L"options", L"Basis", BasisSets::defaultIndex);
+	if (!BasisSets::valid(basis)) basis = BasisSets::defaultIndex;
 	bondAngle = GetDouble(L"BondAngle", 104.474);
 	alphaElectrons = theApp.GetProfileInt(L"options", L"AlphaElectrons", 5);
 	betaElectrons = theApp.GetProfileInt(L"options", L"BetaElectrons", 5);

@@ -2,159 +2,148 @@
 #include "Basis.h"
 
 #include "ChemUtils.h"
-#include "QuantumNumbers.h"
 
+#include <algorithm>
+#include <cctype>
+#include <charconv>
+#include <cmath>
 #include <fstream>
-#include <regex>
-
-#include <iostream>
 #include <sstream>
+#include <stdexcept>
 
 namespace Chemistry {
+
+	namespace {
+		// A single-angular-momentum block has one contraction per column.
+		// The two columns of SP instead form one shell with shared exponents.
+		struct ShellBlock
+		{
+			std::string type;
+			std::vector<std::vector<double>> rows;
+
+			void appendTo(Systems::AtomWithShells& atom) const
+			{
+				if (rows.empty()) throw std::runtime_error("Missing primitive data for " + type);
+				const bool sp = type == "SP";
+				const size_t columns = rows.front().size() - 1;
+				if (sp && columns != 2)
+					throw std::runtime_error("An SP shell needs one S and one P coefficient");
+
+				for (size_t col = 1; col <= columns; ++col)
+				{
+					if (std::none_of(rows.begin(), rows.end(), [col](const auto& row) { return row[col] != 0.; }))
+						throw std::runtime_error("Empty contraction in " + type + " shell");
+				}
+
+				for (size_t col = 1; col <= (sp ? 1 : columns); ++col)
+				{
+					atom.AddShell(type);
+					auto& shell = atom.shells.back();
+					for (const auto& row : rows)
+					{
+						// Keep SP primitives aligned, even if one coefficient is zero.
+						if (row[col] == 0. && (!sp || row[2] == 0.)) continue;
+						shell.AddGaussians(row[0]);
+						for (auto& orbital : shell.basisFunctions)
+						{
+							const size_t coefficient = sp && orbital.AtomicOrbital() == 'p' ? 2 : col;
+							orbital.gaussianOrbitals.back().coefficient = row[coefficient];
+						}
+					}
+					shell.Normalize();
+				}
+			}
+		};
+
+		double basisNumber(std::string token)
+		{
+			for (char& ch : token)
+				if (ch == 'D' || ch == 'd') ch = 'E';
+
+			// from_chars is locale independent and does not accept a leading plus.
+			const char* begin = token.data();
+			const char* end = begin + token.size();
+			if (token.size() > 1 && *begin == '+' && token[1] != '-') ++begin;
+			double value;
+			const auto result = std::from_chars(begin, end, value);
+			if (result.ec != std::errc{} || result.ptr != end || !std::isfinite(value))
+				throw std::runtime_error("Invalid basis number '" + token + "'");
+			return value;
+		}
+	}
 
 	void Basis::Load(const std::string& fileName)
 	{
 		std::ifstream file(fileName);
-
 		if (!file) return;
-
-		atoms.clear();
-
-		std::string line;
-		std::regex ignore("^\\s*(#|BASIS|END).*$|^\\s*$");
-		std::regex number("[+-]?[0-9]*\\.?[0-9]+((E|D)[+-][0-9]+)?");
-
-		std::string shellName;
-
-		while (std::getline(file, line))
+		try
 		{
-			if (std::regex_match(line, ignore)) continue;
-			else if (!LoadShell(line, shellName))
+			Load(file);
+		}
+		catch (const std::runtime_error& error)
+		{
+			throw std::runtime_error(fileName + ": " + error.what());
+		}
+	}
+
+	void Basis::Load(std::istream& input)
+	{
+		std::vector<Systems::AtomWithShells> parsed;
+		ShellBlock block;
+		auto finishBlock = [&]()
+		{
+			if (!block.type.empty()) block.appendTo(parsed.back());
+			block = {};
+		};
+
+		size_t lineNumber = 0;
+		try
+		{
+			std::string line;
+			while (std::getline(input, line))
 			{
-				std::sregex_iterator it(line.begin(), line.end(), number);
-				std::sregex_iterator end;
-
-				bool first = true;
-				int orbital = 0;
-				int totalGaussians = 0;
-
-				Orbitals::ContractedGaussianShell &contractedShell = atoms.back().shells.back();
-
-				for (; it != end; ++it)
+				++lineNumber;
+				std::istringstream fields(line.substr(0, line.find('#')));
+				std::string token;
+				if (!(fields >> token)) continue;
+				if (std::isalpha(static_cast<unsigned char>(token.front())))
 				{
-					std::string strNr = it->str();
-					std::replace(strNr.begin(), strNr.end(), 'D', 'E');
+					finishBlock();
+					token.front() = static_cast<char>(std::toupper(static_cast<unsigned char>(token.front())));
+					for (size_t i = 1; i < token.size(); ++i)
+						token[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(token[i])));
+					if (token == "Basis" || token == "End") continue;
+					const unsigned int z = ChemUtils::GetZForAtom(token);
+					if (!z) throw std::runtime_error("Unknown element or unsupported directive '" + token + "'");
 
-					//TRACE("%s\n", strNr.c_str());
-
-					const double value = std::stod(strNr);
-
-					if (first)
-					{
-						first = false;
-
-						// the first value in the line is the exponent
-
-						// add a new gaussian to each contracted gaussian in the shell and set its exponent
-						// for example, for a STOnG basis set there will be n lines with values following the 'atom orbitals' line
-						// here the gaussians are added for a particular line
-						contractedShell.AddGaussians(value);
-						// in the end for each 'shell' such as 'SP' we'll end up with a shell object
-						// containing 4 ContractedGaussianOrbital, 1 for 'S', 3 for 'P'
-						// for a STOnG basis set, each ContractedGaussianOrbital will contain n gaussians
-					}
-					else
-					{
-						// the next values in the line are the coefficients
-						// one for each letter, for example for 'SP', one for S, one for P
-
-						int numberOfGaussiansInOrbital = GetNumberOfGaussiansInOrbital(shellName, orbital);
-
-						for (int i = 0; i < numberOfGaussiansInOrbital; ++i)
-						{
-							Orbitals::ContractedGaussianOrbital& contractedOrbital = contractedShell.basisFunctions[static_cast<long long int>(totalGaussians) + i];
-
-							contractedOrbital.gaussianOrbitals.back().coefficient = value;
-							contractedOrbital.gaussianOrbitals.back().Normalize();
-						}
-
-						totalGaussians += numberOfGaussiansInOrbital;
-
-						++orbital; // each value in the line (except the first, which is the exponent) corresponds to one orbital, for exemple for 'S' and 'P' for "SP"
-					}
+					std::string extra;
+					if (!(fields >> block.type) || (fields >> extra))
+						throw std::runtime_error("Expected an element and shell type");
+					for (char& ch : block.type) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+					if (block.type == "L") block.type = "SP";
+					if (block.type != "SP" && (block.type.size() != 1 ||
+						block.type.find_first_not_of("SPDFGH") != std::string::npos))
+						throw std::runtime_error("Unsupported shell type '" + block.type + "'");
+					if (parsed.empty() || parsed.back().Z != z) parsed.emplace_back(z);
+					continue;
 				}
+
+				if (block.type.empty()) throw std::runtime_error("Primitive without a shell header");
+				std::vector<double> row{ basisNumber(token) };
+				while (fields >> token) row.push_back(basisNumber(token));
+				if (row.front() <= 0.) throw std::runtime_error("A Gaussian exponent must be positive");
+				if (row.size() < 2 || (!block.rows.empty() && row.size() != block.rows.front().size()))
+					throw std::runtime_error("Missing or inconsistent contraction coefficients");
+				block.rows.push_back(std::move(row));
 			}
+			if (input.bad()) throw std::runtime_error("Failed to read basis data");
+			finishBlock();
 		}
-	}
-
-
-	int Basis::GetNumberOfGaussiansInOrbital(const std::string& shellName, int orbital)
-	{
-		int numberOfGaussiansInOrbital = 1;
-		switch (tolower(shellName.at(orbital)))
+		catch (const std::runtime_error& error)
 		{
-		case 's':
-			numberOfGaussiansInOrbital = 1;
-			break;
-		case 'p':
-			numberOfGaussiansInOrbital = Orbitals::QuantumNumbers::QuantumNumbers::NumOrbitals(1);
-			break;
-		case 'd':
-			numberOfGaussiansInOrbital = Orbitals::QuantumNumbers::QuantumNumbers::NumOrbitals(2);
-			break;
-		case 'f':
-			numberOfGaussiansInOrbital = Orbitals::QuantumNumbers::QuantumNumbers::NumOrbitals(3);
-			break;
-		case 'g':
-			numberOfGaussiansInOrbital = Orbitals::QuantumNumbers::QuantumNumbers::NumOrbitals(4);
-			break;
-		case 'h':
-			numberOfGaussiansInOrbital = Orbitals::QuantumNumbers::QuantumNumbers::NumOrbitals(5);
-			break;
+			throw std::runtime_error("Line " + std::to_string(lineNumber) + ": " + error.what());
 		}
-
-		return numberOfGaussiansInOrbital;
-	}
-
-
-	bool Basis::LoadShell(std::string& line, std::string& shellName)
-	{
-		std::regex shell("^(\\w+)\\s+(\\w+)\\s*$");
-		std::smatch match;
-
-		if (std::regex_match(line, match, shell))
-		{
-			const std::string atomName(match[1].str().c_str());
-			const unsigned int Z = ChemUtils::GetZForAtom(atomName);
-
-			assert(Z > 0);
-
-			if (Z <= 0)
-			{
-				std::wstring msg;
-				msg = std::wstring(L"Unknown atom: ") + std::wstring(atomName.begin(), atomName.end());
-				AfxMessageBox(msg.c_str());
-			}
-
-			// it's a new atom
-			if (!atoms.size() || atoms.back().Z != Z)
-			{
-				Systems::AtomWithShells atom(Z);
-				atoms.emplace_back(std::move(atom));
-			}
-
-			shellName = match[2].str();
-
-			//TRACE("Atom: %s\n", match[1].str().c_str());
-			//TRACE("Shell: %s\n", shellName.c_str());
-
-			// this doesn't simply add the shell object, it adds the orbitals in it as well
-			atoms.back().AddShell(shellName);
-
-			return true;
-		}
-
-		return false;
+		atoms = std::move(parsed);
 	}
 
 

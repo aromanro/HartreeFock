@@ -1,5 +1,6 @@
 #pragma once
 
+#include <iosfwd>
 #include <string>
 #include <vector>
 
@@ -13,6 +14,7 @@ namespace Chemistry {
 		std::vector<Systems::AtomWithShells> atoms;
 
 		void Load(const std::string& fileName);
+		void Load(std::istream& input);
 		void Save(const std::string& fileName);
 		void Normalize();
 
@@ -23,8 +25,6 @@ namespace Chemistry {
 		void CountContractedOrbitals(const Systems::AtomWithShells& atom, int& sNr, int& pNr, int& dNr, int& fNr, int& gNr, int& hNr);
 		void GenerateOrbitalsString(std::stringstream& orbitalsStr, int sNr, int pNr, int dNr, int fNr, int gNr, int hNr);
 
-		bool LoadShell(std::string& line, std::string& shellName);
-		static int GetNumberOfGaussiansInOrbital(const std::string& shellName, int orbital);
 	};
 
 }

@@ -6,11 +6,13 @@
 #pragma once
 
 #include "Basis.h"
+#include "BasisSets.h"
 
 #include "Chart.h"
 
 
 
+#include <array>
 #include <atomic>
 #include <list>
 #include <memory>
@@ -25,37 +27,11 @@ protected: // create from serialization only
 	CHartreeFockDoc();
 	DECLARE_DYNCREATE(CHartreeFockDoc)
 
+private:
+	std::array<Chemistry::Basis, std::size(BasisSets::catalog)> bases;
+
 // Attributes
 public:
-	Chemistry::Basis basisSTO3G;
-	Chemistry::Basis basisSTO6G;
-
-	Chemistry::Basis basis3_21G;
-	Chemistry::Basis basis6_21G;
-	Chemistry::Basis basis6_31G;
-
-	Chemistry::Basis basis6_31Gstar;
-	Chemistry::Basis basis6_31plusGstarstar;
-
-	Chemistry::Basis basis6_31plusG;
-	Chemistry::Basis basis6_31plusGstar;
-	Chemistry::Basis basis6_31plusplusG;
-	Chemistry::Basis basis6_31plusplusGstar;
-	Chemistry::Basis basis6_31plusplusGstarstar;
-
-	Chemistry::Basis basis6_311G;
-	Chemistry::Basis basis6_311Gstar;
-	Chemistry::Basis basis6_311Gstarstar;
-	Chemistry::Basis basis6_311plusG;
-	Chemistry::Basis basis6_311plusGstar;
-	Chemistry::Basis basis6_311plusGstarstar;
-	Chemistry::Basis basis6_311plusplusG;
-	Chemistry::Basis basis6_311plusplusGstar;
-	Chemistry::Basis basis6_311plusplusGstarstar;
-
-	Chemistry::Basis dz;
-	Chemistry::Basis dzp;
-
 	Chart m_Chart;
 
 	std::atomic_int runningThreads;
@@ -112,11 +88,10 @@ public:
 	afx_msg void OnUpdateComputationStart(CCmdUI *pCmdUI);
 	void SetChartBoundsAndTicks();
 	void ApplyChartOptions();
-	Chemistry::Basis* GetBasis(const Options& options);
+	Chemistry::Basis* GetBasis(int index);
+	Chemistry::Basis* GetBasis(const Options& options) { return GetBasis(options.basis); }
 
 protected:
 	void SetChartData();
 	void SetChartTitle();
-	Chemistry::Basis* GetBasis6_31(const Options& options);
-	Chemistry::Basis* GetBasis6_311(const Options& options);
 };

@@ -22,7 +22,7 @@ MoleculePropertyPage::MoleculePropertyPage()
 	m_atom2 = theApp.options.m_atom2;
 	twoAtom1 = (theApp.options.twoAtom1 ? BST_CHECKED : BST_UNCHECKED);
 
-	basis = theApp.options.basis; // 0 - STO3G, 1 - STO6G, 2 - 3-21G, 3 - 6-21G, 4 - 6-31G, 5 - 6-31G*, 6 - 6-31+G**
+	basis = theApp.options.basis;
 	bondAngle = theApp.options.bondAngle;
 
 	alphaElectrons = theApp.options.alphaElectrons;
@@ -34,44 +34,16 @@ MoleculePropertyPage::MoleculePropertyPage()
 }
 
 BEGIN_MESSAGE_MAP(MoleculePropertyPage, CMFCPropertyPage)
-	ON_CBN_SELCHANGE(IDC_COMBO1, &MoleculePropertyPage::OnCbnSelchangeCombo1)
-	ON_CBN_SELCHANGE(IDC_COMBO2, &MoleculePropertyPage::OnCbnSelchangeCombo2)
-	ON_BN_CLICKED(IDC_CHECK1, &MoleculePropertyPage::OnBnClickedCheck1)
-	ON_EN_CHANGE(IDC_EDIT1, &MoleculePropertyPage::OnEnChangeEdit1)
-	ON_BN_CLICKED(IDC_RADIO1, &MoleculePropertyPage::OnBnClickedRadio1)
-	ON_BN_CLICKED(IDC_RADIO2, &MoleculePropertyPage::OnBnClickedRadio2)
-	ON_EN_CHANGE(IDC_EDIT5, &MoleculePropertyPage::OnEnChangeEdit5)
-	ON_EN_CHANGE(IDC_EDIT6, &MoleculePropertyPage::OnEnChangeEdit6)
-	ON_EN_CHANGE(IDC_EDIT7, &MoleculePropertyPage::OnEnChangeEdit7)
-	ON_EN_CHANGE(IDC_EDIT8, &MoleculePropertyPage::OnEnChangeEdit8)
-	ON_BN_CLICKED(IDC_RADIO4, &MoleculePropertyPage::OnBnClickedRadio4)
-	ON_BN_CLICKED(IDC_RADIO5, &MoleculePropertyPage::OnBnClickedRadio5)
-	ON_BN_CLICKED(IDC_RADIO6, &MoleculePropertyPage::OnBnClickedRadio6)
-	ON_BN_CLICKED(IDC_RADIO7, &MoleculePropertyPage::OnBnClickedRadio7)
-	ON_BN_CLICKED(IDC_RADIO8, &MoleculePropertyPage::OnBnClickedRadio8)
-	ON_BN_CLICKED(IDC_RADIO9, &MoleculePropertyPage::OnBnClickedRadio9)
-	ON_BN_CLICKED(IDC_RADIO10, &MoleculePropertyPage::OnBnClickedRadio10)
-	ON_BN_CLICKED(IDC_RADIO11, &MoleculePropertyPage::OnBnClickedRadio11)
-	ON_BN_CLICKED(IDC_RADIO12, &MoleculePropertyPage::OnBnClickedRadio12)
-	ON_BN_CLICKED(IDC_RADIO13, &MoleculePropertyPage::OnBnClickedRadio13)
-	ON_BN_CLICKED(IDC_RADIO14, &MoleculePropertyPage::OnBnClickedRadio14)
-	ON_BN_CLICKED(IDC_RADIO15, &MoleculePropertyPage::OnBnClickedRadio15)
-	ON_BN_CLICKED(IDC_RADIO16, &MoleculePropertyPage::OnBnClickedRadio16)
-	ON_BN_CLICKED(IDC_RADIO17, &MoleculePropertyPage::OnBnClickedRadio17)
-	ON_BN_CLICKED(IDC_RADIO18, &MoleculePropertyPage::OnBnClickedRadio18)
-	ON_BN_CLICKED(IDC_RADIO19, &MoleculePropertyPage::OnBnClickedRadio19)
-	ON_BN_CLICKED(IDC_RADIO20, &MoleculePropertyPage::OnBnClickedRadio20)
-	ON_BN_CLICKED(IDC_RADIO21, &MoleculePropertyPage::OnBnClickedRadio21)
-	ON_BN_CLICKED(IDC_RADIO22, &MoleculePropertyPage::OnBnClickedRadio22)
-	ON_BN_CLICKED(IDC_RADIO23, &MoleculePropertyPage::OnBnClickedRadio23)
-	ON_BN_CLICKED(IDC_RADIO24, &MoleculePropertyPage::OnBnClickedRadio24)
+	ON_CBN_SELCHANGE(IDC_BASIS_SET, &MoleculePropertyPage::OnBasisChanged)
+	ON_CBN_SELCHANGE(IDC_COMBO1, &MoleculePropertyPage::OnMoleculeChanged)
+	ON_CBN_SELCHANGE(IDC_COMBO2, &MoleculePropertyPage::OnMoleculeChanged)
+	ON_BN_CLICKED(IDC_CHECK1, &MoleculePropertyPage::OnMoleculeChanged)
+	ON_EN_CHANGE(IDC_EDIT1, &MoleculePropertyPage::OnFieldChanged)
+	ON_EN_CHANGE(IDC_EDIT5, &MoleculePropertyPage::OnFieldChanged)
+	ON_EN_CHANGE(IDC_EDIT6, &MoleculePropertyPage::OnFieldChanged)
+	ON_EN_CHANGE(IDC_EDIT7, &MoleculePropertyPage::OnFieldChanged)
+	ON_EN_CHANGE(IDC_EDIT8, &MoleculePropertyPage::OnFieldChanged)
 END_MESSAGE_MAP()
-
-
-
-// MoleculePropertyPage message handlers
-
-
 
 
 BOOL MoleculePropertyPage::OnApply()
@@ -90,7 +62,7 @@ void MoleculePropertyPage::ApplyValues()
 	theApp.options.m_atom2 = m_atom2;
 	theApp.options.twoAtom1 = twoAtom1 == BST_CHECKED;
 
-	theApp.options.basis = basis; // 0 - STO3G, 1 - STO6G, 2 - 3-21G, 3 - 6-21G, 4 - 6-31G, 5 - 6-31G*, 6 - 6-31+G**
+	theApp.options.basis = basis;
 	theApp.options.bondAngle = bondAngle;
 
 	theApp.options.alphaElectrons = alphaElectrons;
@@ -114,7 +86,9 @@ BOOL MoleculePropertyPage::OnInitDialog()
 	minBondEdit.allowNegative = false;
 	maxBondEdit.allowNegative = false;
 
-	FillCombos();
+	for (const auto& entry : BasisSets::catalog) basisCombo.AddString(entry.name);
+	basisCombo.SetCurSel(basis);
+	FillAtomLists();
 
 	bondAngleEdit.EnableWindow(twoAtom1 == BST_CHECKED);
 
@@ -130,6 +104,7 @@ void MoleculePropertyPage::DoDataExchange(CDataExchange* pDX)
 	DDX_Control(pDX, IDC_EDIT1, bondAngleEdit);
 	DDX_Control(pDX, IDC_EDIT7, minBondEdit);
 	DDX_Control(pDX, IDC_EDIT8, maxBondEdit);
+	DDX_Control(pDX, IDC_BASIS_SET, basisCombo);
 	DDX_Control(pDX, IDC_COMBO1, comboBox1);
 	DDX_Control(pDX, IDC_COMBO2, comboBox2);
 
@@ -147,266 +122,102 @@ void MoleculePropertyPage::DoDataExchange(CDataExchange* pDX)
 	}
 
 	DDX_Check(pDX, IDC_CHECK1, twoAtom1);
-	DDX_Radio(pDX, IDC_RADIO1, basis);
+	DDX_CBIndex(pDX, IDC_BASIS_SET, basis);
+	if (pDX->m_bSaveAndValidate && (comboBox1.GetCurSel() == CB_ERR || comboBox2.GetCurSel() == CB_ERR))
+	{
+		CString message;
+		GetDlgItemText(IDC_BASIS_INFO, message);
+		AfxMessageBox(message, MB_ICONWARNING);
+		pDX->PrepareCtrl(comboBox1.GetCount() == 0 ? IDC_BASIS_SET :
+			(comboBox1.GetCurSel() == CB_ERR ? IDC_COMBO1 : IDC_COMBO2));
+		pDX->Fail();
+	}
 
 	DDX_CBStringExact(pDX, IDC_COMBO1, m_atom1);
 	DDX_CBStringExact(pDX, IDC_COMBO2, m_atom2);
 }
 
 
-void MoleculePropertyPage::OnCbnSelchangeCombo1()
-{	
-	AdjustElectrons();
-
-	SetModified();
-
-	// post a message to adjust electrons
-}
-
-
-void MoleculePropertyPage::OnCbnSelchangeCombo2()
+void MoleculePropertyPage::OnBasisChanged()
 {
-	AdjustElectrons();
-
-	SetModified();
-
-	// post a message to adjust electrons
-}
-
-
-void MoleculePropertyPage::OnBnClickedCheck1()
-{
-	AdjustElectrons();
-
-	SetModified();
-
-	bondAngleEdit.EnableWindow(twoAtom1 == BST_CHECKED);
-}
-
-
-void MoleculePropertyPage::OnEnChangeEdit1()
-{
+	basis = basisCombo.GetCurSel();
+	FillAtomLists();
 	SetModified();
 }
 
 
-void MoleculePropertyPage::OnBnClickedRadio1()
-{
-	if (!UpdateData(TRUE)) return;
-	ApplyValues();
-
-	FillCombos();
-
-	SetModified();
-}
-
-
-void MoleculePropertyPage::OnBnClickedRadio2()
-{
-	OnBnClickedRadio1();
-}
-
-
-void MoleculePropertyPage::OnEnChangeEdit5()
-{
-	SetModified();
-}
-
-
-void MoleculePropertyPage::OnEnChangeEdit6()
-{
-	SetModified();
-}
-
-
-void MoleculePropertyPage::OnEnChangeEdit7()
-{
-	SetModified();
-}
-
-
-void MoleculePropertyPage::OnEnChangeEdit8()
-{
-	SetModified();
-}
-
-
-void MoleculePropertyPage::FillCombos()
+void MoleculePropertyPage::FillAtomLists()
 {
 	comboBox1.ResetContent();
 	comboBox2.ResetContent();
 
-	CHartreeFockDoc* doc = dynamic_cast<CMainFrame*>(theApp.m_pMainWnd)->GetDocument();
-	Chemistry::Basis* basisPtr = doc->GetBasis(theApp.options);
-	if (basisPtr == nullptr)
-		basisPtr = &doc->basisSTO6G;
-
-	bool atom1Found = false;
-	bool atom2Found = false;
-
-	for (const auto &atom : basisPtr->atoms)
+	auto* doc = static_cast<CMainFrame*>(theApp.m_pMainWnd)->GetDocument();
+	selectedBasis = doc->GetBasis(basis);
+	CString elements;
+	if (selectedBasis)
 	{
-		CString atomName(Chemistry::ChemUtils::GetAtomNameForZ(atom.Z).c_str());
-
-		if (atomName == m_atom1) atom1Found = true;
-		if (atomName == m_atom2) atom2Found = true;
-
-		comboBox1.AddString(atomName);
-		comboBox2.AddString(atomName);
+		for (const auto& atom : selectedBasis->atoms)
+		{
+			const CString name(Chemistry::ChemUtils::GetAtomNameForZ(atom.Z).c_str());
+			if (!elements.IsEmpty()) elements += L", ";
+			elements += name;
+			comboBox1.AddString(name);
+			comboBox2.AddString(name);
+		}
 	}
+	SetDlgItemText(IDC_BASIS_ELEMENTS, elements);
 
-	if (!atom1Found) m_atom1 = L"H";
-	if (!atom2Found) m_atom2 = L"O";
-
-	UpdateData(false);
+	// Keep an unsupported atom pending until the user picks a replacement or
+	// switches back. Changing basis alone must preserve the charge and spin.
+	comboBox1.SetCurSel(comboBox1.FindStringExact(-1, m_atom1));
+	comboBox2.SetCurSel(comboBox2.FindStringExact(-1, m_atom2));
+	UpdateBasisInfo();
 }
 
 
-void MoleculePropertyPage::AdjustElectrons()
+void MoleculePropertyPage::UpdateBasisInfo()
 {
-	if (!UpdateData(TRUE)) return;
+	const int i = comboBox1.GetCurSel(), j = comboBox2.GetCurSel();
+	CString info;
+	if (!selectedBasis)
+		info = L"Basis file unavailable. Choose a different basis set.";
+	else if (i == CB_ERR || j == CB_ERR)
+		info.Format(L"%s is unavailable. Choose another element for atom %d.",
+			(i == CB_ERR ? m_atom1 : m_atom2).GetString(), i == CB_ERR ? 1 : 2);
+	else
+	{
+		const unsigned int count = (twoAtom1 == BST_CHECKED ? 2 : 1) *
+			selectedBasis->atoms[i].CountNumberOfContractedGaussians() +
+			selectedBasis->atoms[j].CountNumberOfContractedGaussians();
+		info.Format(L"%u Cartesian basis functions", count);
+	}
+	SetDlgItemText(IDC_BASIS_INFO, info);
+}
 
-	CT2CA psz1(m_atom1);
-	std::string str1(psz1);
-	const unsigned int Z1 = Chemistry::ChemUtils::GetZForAtom(str1);
 
-	CT2CA psz2(m_atom2);
-	std::string str2(psz2);
-	const unsigned int Z2 = Chemistry::ChemUtils::GetZForAtom(str2);
+void MoleculePropertyPage::OnMoleculeChanged()
+{
+	const int i = comboBox1.GetCurSel(), j = comboBox2.GetCurSel();
+	if (i != CB_ERR) comboBox1.GetLBText(i, m_atom1);
+	if (j != CB_ERR) comboBox2.GetLBText(j, m_atom2);
+	twoAtom1 = IsDlgButtonChecked(IDC_CHECK1);
+	bondAngleEdit.EnableWindow(twoAtom1 == BST_CHECKED);
+	UpdateBasisInfo();
 
-	const int totalElectrons = (twoAtom1 ? 2 : 1) * Z1 + Z2;
-
-	alphaElectrons = totalElectrons / 2;
-	betaElectrons = alphaElectrons;
-
-	if (alphaElectrons + betaElectrons < totalElectrons) ++betaElectrons;
-
-	UpdateData(FALSE);
-
+	// Either atom can still be pending while the user changes the other.
+	const auto z1 = Chemistry::ChemUtils::GetZForAtom(CStringA(m_atom1).GetString());
+	const auto z2 = Chemistry::ChemUtils::GetZForAtom(CStringA(m_atom2).GetString());
+	if (z1 && z2)
+	{
+		const unsigned int total = (twoAtom1 == BST_CHECKED ? 2 : 1) * z1 + z2;
+		SetDlgItemInt(IDC_EDIT5, total / 2);
+		SetDlgItemInt(IDC_EDIT6, total - total / 2);
+	}
 	SetModified();
 }
 
-void MoleculePropertyPage::OnBnClickedRadio4()
+
+void MoleculePropertyPage::OnFieldChanged()
 {
-	OnBnClickedRadio1();
-}
-
-
-void MoleculePropertyPage::OnBnClickedRadio5()
-{
-	OnBnClickedRadio1();
-}
-
-
-void MoleculePropertyPage::OnBnClickedRadio6()
-{
-	OnBnClickedRadio1();
-}
-
-void MoleculePropertyPage::OnBnClickedRadio7()
-{
-	OnBnClickedRadio1();
-}
-
-
-void MoleculePropertyPage::OnBnClickedRadio8()
-{
-	OnBnClickedRadio1();
-}
-
-
-
-void MoleculePropertyPage::OnBnClickedRadio9()
-{
-	OnBnClickedRadio1();
-}
-
-
-void MoleculePropertyPage::OnBnClickedRadio10()
-{
-	OnBnClickedRadio1();
-}
-
-
-void MoleculePropertyPage::OnBnClickedRadio11()
-{
-	OnBnClickedRadio1();
-}
-
-
-void MoleculePropertyPage::OnBnClickedRadio12()
-{
-	OnBnClickedRadio1();
-}
-
-
-void MoleculePropertyPage::OnBnClickedRadio13()
-{
-	OnBnClickedRadio1();
-}
-
-
-void MoleculePropertyPage::OnBnClickedRadio14()
-{
-	OnBnClickedRadio1();
-}
-
-
-void MoleculePropertyPage::OnBnClickedRadio15()
-{
-	OnBnClickedRadio1();
-}
-
-
-void MoleculePropertyPage::OnBnClickedRadio16()
-{
-	OnBnClickedRadio1();
-}
-
-
-void MoleculePropertyPage::OnBnClickedRadio17()
-{
-	OnBnClickedRadio1();
-}
-
-
-void MoleculePropertyPage::OnBnClickedRadio18()
-{
-	OnBnClickedRadio1();
-}
-
-
-void MoleculePropertyPage::OnBnClickedRadio19()
-{
-	OnBnClickedRadio1();
-}
-
-
-void MoleculePropertyPage::OnBnClickedRadio20()
-{
-	OnBnClickedRadio1();
-}
-
-
-void MoleculePropertyPage::OnBnClickedRadio21()
-{
-	OnBnClickedRadio1();
-}
-
-
-void MoleculePropertyPage::OnBnClickedRadio22()
-{
-	OnBnClickedRadio1();
-}
-
-
-void MoleculePropertyPage::OnBnClickedRadio23()
-{
-	OnBnClickedRadio1();
-}
-
-
-void MoleculePropertyPage::OnBnClickedRadio24()
-{
-	OnBnClickedRadio1();
+	SetModified();
 }

@@ -87,6 +87,9 @@
     <ClInclude Include="Basis.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="BasisSets.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="ChemUtils.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -282,6 +285,12 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="res\HartreeFock.rc2">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="aug-cc-pvdz.1.nw">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="d-aug-cc-pvdz.0.nw">
       <Filter>Resource Files</Filter>
     </None>
     <None Include="Vector3D.inl">

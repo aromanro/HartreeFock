@@ -211,6 +211,7 @@
   <ItemGroup>
     <ClInclude Include="Atom.h" />
     <ClInclude Include="Basis.h" />
+    <ClInclude Include="BasisSets.h" />
     <ClInclude Include="BondLengthScan.h" />
     <ClInclude Include="BoysFunction.h" />
     <ClInclude Include="BoysFunctions.h" />
@@ -307,6 +308,8 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="res\HartreeFock.rc2" />
+    <None Include="aug-cc-pvdz.1.nw" />
+    <None Include="d-aug-cc-pvdz.0.nw" />
     <None Include="Vector3D.inl" />
   </ItemGroup>
   <ItemGroup>
@@ -320,6 +323,12 @@
   </ItemGroup>
   <Import Project="HartreeFockBuild.props" />
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Target Name="CopyBasisSets" AfterTargets="Build">
+    <ItemGroup>
+      <BasisFile Include="$(ProjectDir)sto3g.txt;$(ProjectDir)sto6g.txt;$(ProjectDir)*.nw" />
+    </ItemGroup>
+    <Copy SourceFiles="@(BasisFile)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
   <ProjectExtensions>

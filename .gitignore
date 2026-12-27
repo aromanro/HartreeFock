@@ -25,3 +25,11 @@ HartreeFock/x64/Release/CodeAnalysisResultManifest.txt
 HartreeFock/x64/Debug/HartreeFock.vcxproj.FileListAbsolute.txt
 *.iobj
 *.ipdb
+
+# Basis data copied next to the Visual Studio executable
+/x64/*/*.nw
+/x64/*/sto?g.txt
+/Debug/*.nw
+/Debug/sto?g.txt
+/Release/*.nw
+/Release/sto?g.txt

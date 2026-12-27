@@ -290,7 +290,7 @@ void HartreeFockThread::CalculateSpectrum()
 
 		if (run.diffuseH)
 		{
-			if (atomicNumber != 1 || opt.basis != 20)
+			if (atomicNumber != 1 || opt.basis != BasisSets::diffuseHIndex)
 				throw std::invalid_argument("Select H and the 6-311++G** basis.");
 			auto& h = molecule.atoms.front();
 			for (double a : { 0.25, 0.25 / 3., 0.25 / 9. })

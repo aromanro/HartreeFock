@@ -145,7 +145,7 @@ namespace GaussianIntegrals {
 
 		for (auto currentQN2 = Orbitals::QuantumNumbers::QuantumNumbers(1, 0, 0); currentQN2 <= maxL34; ++currentQN2) // for each 'column' starting from 1
 		{
-			const unsigned int curL1 = currentQN2;
+			const unsigned int transferredL = currentQN2;
 			const unsigned int curIndexQN2 = currentQN2.GetTotalCanonicalIndex();
 
 			auto prevQN2 = currentQN2;
@@ -156,10 +156,12 @@ namespace GaussianIntegrals {
 			const unsigned int prevIndexQN2 = prevQN2.GetTotalCanonicalIndex();
 			const unsigned int prevPrevIndexQN2 = (addPrevPrev ? prevPrevQN2.GetTotalCanonicalIndex() : 0);
 
-			assert(curL1 <= maxL - curL1);
-			assert(maxL - curL1 > 0);
+			assert(transferredL <= maxL - transferredL);
+			assert(maxL - transferredL > 0);
 
-			for (auto currentQN1 = Orbitals::QuantumNumbers::QuantumNumbers(curL1 - 1, 0, 0); currentQN1 <= maxL - curL1; ++currentQN1)
+			// Later transfer steps use the preceding row. Keep the low angular
+			// momenta too, e.g. (d,d|d,d) needs the L=2 row even at transfer 4.
+			for (auto currentQN1 = Orbitals::QuantumNumbers::QuantumNumbers(0, 0, 0); currentQN1 <= maxL - transferredL; ++currentQN1)
 			{
 				unsigned int curIndexQN1 = currentQN1.GetTotalCanonicalIndex();
 
