@@ -118,7 +118,24 @@ Basis sets added:
 
 Under **Computation > Options > Molecule > Basis set**, select a basis and check the available elements and Cartesian function count. **Apply** or **OK** saves the selection for bond scans and new spectrum calculations. **Replot last** keeps the original calculation.
 
-The two augmented sets come from the [Basis Set Exchange](https://www.basissetexchange.org/). [aug-cc-pVDZ, version 1](https://www.basissetexchange.org/api/basis/aug-cc-pvdz/format/nwchem/?version=1) covers H through Ar and Sc through Kr. [d-aug-cc-pVDZ, version 0](https://www.basissetexchange.org/api/basis/d-aug-cc-pvdz/format/nwchem/?version=0) covers H, He and B through Ne. The latter adds a second set of diffuse functions. Larger calculations can use considerable memory, especially for multi-threaded scans.
+The augmented basis sets come from the [Basis Set Exchange](https://www.basissetexchange.org/). [aug-cc-pVDZ, version 1](https://www.basissetexchange.org/api/basis/aug-cc-pvdz/format/nwchem/?version=1) covers H through Ar and Sc through Kr. The following choices cover H, He and B through Ne.
+
+| Basis set | Cartesian functions per H or He | Per B through Ne | H2O total |
+| --- | ---: | ---: | ---: |
+| [d-aug-cc-pVDZ, version 0](https://www.basissetexchange.org/api/basis/d-aug-cc-pvdz/format/nwchem/?version=0) | 13 | 35 | 61 |
+| d-aug-cc-pVDZ + 1 diffuse layer | 17 | 45 | 79 |
+| d-aug-cc-pVDZ + 2 diffuse layers | 21 | 55 | 97 |
+| [d-aug-cc-pVTZ, version 0](https://www.basissetexchange.org/api/basis/d-aug-cc-pvtz/format/nwchem/?version=0) | 35 | 75 | 145 |
+
+The two extra-layer choices extend d-aug-cc-pVDZ for spatially diffuse excited states. They were generated with the [Basis Set Exchange Python API](https://molssi-bse.github.io/basis_set_exchange/developer_api.html) v0.12 using `get_basis("d-aug-cc-pVDZ", version=0, fmt="nwchem", augment_diffuse=n)` with `n=1` or `2`. Each layer adds one shell per angular momentum already present. The files are included with the application.
+
+**Auto diffuse** in the Molecule page adds one to four layers to the selected file. It defaults to **Off**. Select **d-aug-cc-pVDZ** with **1 layer** or **2 layers** to reproduce the corresponding bundled extension. Selecting an extended file and turning on Auto diffuse adds further layers. The preview shows the added function count per atom and updates the molecular total. For restricted molecular spectra it also estimates the spin-orbital tensor size when it exceeds 1 MiB. Integral caches and other data require additional memory.
+
+For each element and angular momentum, the generator takes the two smallest distinct exponents `a < b`. Both must occur as uncontracted functions. Layer `k` uses `a * (a / b)^k`, with the same seven significant digits as the BSE export. The generator treats S and P in combined SP shells separately and skips ineligible channels. A molecule can have extra functions on just one element. If no shells qualify for the calculation, choose another basis or switch Auto diffuse off.
+
+The setting is saved and applies to new atomic and molecular spectra, bond scans and the isolated atoms used for binding energies. **Replot last** reuses the original spectrum. To use the separate 6-311++G** isolated hydrogen preset, turn Auto diffuse off.
+
+Start with small systems when using d-aug-cc-pVTZ. For water, the restricted spectrum calculation needs about 53 GiB for the spin-orbital integral tensor alone. Excited-state limits apply after this allocation.
 
 For additional orbital bases, choose **NWChem** at the Basis Set Exchange and select the elements you need. `Chemistry::Basis::Load` reads general contractions directly. Each coefficient column in an S through H shell defines a separate contraction over the shared exponents. In an SP shell the two columns describe the S and P functions. Leave **Uncontract General** off.
 

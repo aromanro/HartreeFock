@@ -311,6 +311,15 @@
     <None Include="d-aug-cc-pvdz.0.nw">
       <Filter>Resource Files</Filter>
     </None>
+    <None Include="d-aug-cc-pvdz-extra1.nw">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="d-aug-cc-pvdz-extra2.nw">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="d-aug-cc-pvtz.0.nw">
+      <Filter>Resource Files</Filter>
+    </None>
     <None Include="Vector3D.inl">
       <Filter>Source Files</Filter>
     </None>

@@ -31,6 +31,7 @@ private:
 	void UpdateBasisInfo();
 
 	afx_msg void OnBasisChanged();
+	afx_msg void OnDiffuseLayersChanged();
 	afx_msg void OnMoleculeChanged();
 	afx_msg void OnFieldChanged();
 
@@ -38,6 +39,8 @@ private:
 	CString m_atom2;
 	int twoAtom1;
 	int basis;
+	int diffuseLayers;
+	bool validDiffuseLayers = true;
 	const Chemistry::Basis* selectedBasis = nullptr;
 	double bondAngle;
 

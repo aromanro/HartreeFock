@@ -316,6 +316,9 @@
     <None Include="res\HartreeFock.rc2" />
     <None Include="aug-cc-pvdz.1.nw" />
     <None Include="d-aug-cc-pvdz.0.nw" />
+    <None Include="d-aug-cc-pvdz-extra1.nw" />
+    <None Include="d-aug-cc-pvdz-extra2.nw" />
+    <None Include="d-aug-cc-pvtz.0.nw" />
     <None Include="Vector3D.inl" />
   </ItemGroup>
   <ItemGroup>

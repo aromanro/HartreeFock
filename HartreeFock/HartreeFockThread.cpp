@@ -31,8 +31,6 @@ HartreeFockThread::HartreeFockThread(const Options& options, CHartreeFockDoc* do
 
 	angle = options.bondAngle * M_PI / 180.;
 
-	// construct the molecule
-
 	Chemistry::Basis* basisPtr = m_Doc->GetBasis(options);
 	if (basisPtr)
 	{
@@ -41,16 +39,28 @@ HartreeFockThread::HartreeFockThread(const Options& options, CHartreeFockDoc* do
 			if (Z1 == atom.Z) atom1 = atom;
 			if (Z2 == atom.Z) atom2 = atom;
 		}
-
-		molecule.atoms.push_back(atom1);
-		molecule.atoms.push_back(atom2);
-		molecule.atoms[1].SetCenterForShells();
-		if (options.twoAtom1) molecule.atoms.push_back(atom1);
 	}
+}
 
-	molecule.alphaElectrons = options.alphaElectrons;
-	molecule.betaElectrons = options.betaElectrons;
+void HartreeFockThread::PrepareMolecule()
+{
+	if (!atom1.Z || !atom2.Z)
+		throw std::invalid_argument("The selected basis does not contain both requested elements.");
 
+	// Generate once per worker. The isolated atoms used for binding energies
+	// must have exactly the same basis as their copies in the molecule.
+	if (opt.diffuseLayers)
+	{
+		const auto first = Chemistry::Basis::AddDiffuseLayers(atom1, opt.diffuseLayers);
+		const auto second = Chemistry::Basis::AddDiffuseLayers(atom2, opt.diffuseLayers);
+		if (!first && !second)
+			throw std::invalid_argument("No eligible diffuse shells. Turn off Auto diffuse or change the basis.");
+	}
+	molecule.atoms = { atom1, atom2 };
+	molecule.atoms[1].SetCenterForShells();
+	if (opt.twoAtom1) molecule.atoms.push_back(atom1);
+	molecule.alphaElectrons = opt.alphaElectrons;
+	molecule.betaElectrons = opt.betaElectrons;
 	molecule.SetIDs();
 }
 
@@ -187,8 +197,7 @@ void HartreeFockThread::Scan()
 {
 	const auto scan = opt.GetBondScan();
 	position = scan.Distance(m_firstIndex);
-	if (!atom1.Z || !atom2.Z)
-		throw std::invalid_argument("The selected basis does not contain both requested elements.");
+	PrepareMolecule();
 	if (!SetAlgorithm(opt.alphaElectrons == opt.betaElectrons)) return;
 
 	algorithm->reuseDensity = true;
@@ -270,10 +279,9 @@ void HartreeFockThread::CalculateSpectrum()
 	if (run.target == Target::Molecule)
 	{
 		position = run.bondAngstrom;
-		if (!atom1.Z || !atom2.Z || molecule.atoms.size() < 2)
-			throw std::invalid_argument("Missing molecular basis.");
 		if (run.diffuseH)
 			throw std::invalid_argument("Extra p shells require an isolated H atom.");
+		PrepareMolecule();
 		SetBondLength(position);
 	}
 	else
@@ -289,7 +297,14 @@ void HartreeFockThread::CalculateSpectrum()
 		molecule.alphaElectrons = na;
 		molecule.betaElectrons = nb;
 
-		if (run.diffuseH)
+		if (opt.diffuseLayers)
+		{
+			if (run.diffuseH)
+				throw std::invalid_argument("Turn off Auto diffuse to use the isolated hydrogen preset.");
+			if (!Chemistry::Basis::AddDiffuseLayers(molecule.atoms.front(), opt.diffuseLayers))
+				throw std::invalid_argument("No eligible diffuse shells on this atom. Turn off Auto diffuse or change the basis.");
+		}
+		else if (run.diffuseH)
 		{
 			if (atomicNumber != 1 || opt.basis != BasisSets::diffuseHIndex)
 				throw std::invalid_argument("Select H and the 6-311++G** basis.");

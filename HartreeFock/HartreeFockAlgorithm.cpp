@@ -3,6 +3,7 @@
 
 #include "Constants.h"
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 
@@ -46,11 +47,18 @@ namespace HartreeFock {
 		nuclearElectricFieldEnergy = molecule->NuclearElectricFieldEnergy();
 
 		numberOfOrbitals = molecule->CountNumberOfContractedGaussians();
+		if (!numberOfOrbitals) throw std::invalid_argument("The basis has no orbitals.");
+
+		// Very diffuse functions on nearby atoms can become linearly dependent.
+		// Check numerical rank before evaluating the two-electron integrals or S^-1/2.
+		Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver(overlapMatrix.matrix);
+		if (solver.info() != Eigen::Success || !solver.eigenvalues().allFinite() ||
+			solver.eigenvalues().minCoeff() <= std::numeric_limits<double>::epsilon() *
+				numberOfOrbitals * solver.eigenvalues().maxCoeff())
+			throw std::runtime_error("The basis is numerically linearly dependent. Reduce diffuse layers or change the basis or geometry.");
 
 		integralsRepository.CalculateElectronElectronIntegrals();
 		integralsRepository.ClearAllMaps();
-
-		Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver(overlapMatrix.matrix);
 
 		U = solver.eigenvectors();
 		s = solver.eigenvalues().cwiseInverse().cwiseSqrt().asDiagonal();

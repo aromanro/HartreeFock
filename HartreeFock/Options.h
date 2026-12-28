@@ -24,6 +24,7 @@ public:
 	bool twoAtom1;
 
 	int basis; // Index in BasisSets::catalog
+	int diffuseLayers = 0; // Additional layers beyond those in the selected file
 	double bondAngle;
 
 	int alphaElectrons;

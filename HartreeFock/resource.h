@@ -76,6 +76,8 @@
 #define IDC_SPECTRUM_CISD               1039
 #define IDC_SPECTRUM_MAX_STATES         1040
 #define IDC_SPECTRUM_CUTOFF             1041
+#define IDC_DIFFUSE_LAYERS              1042
+#define IDC_DIFFUSE_INFO                1043
 
 // Next default values for new objects
 // 
@@ -83,7 +85,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        315
 #define _APS_NEXT_COMMAND_VALUE         32774
-#define _APS_NEXT_CONTROL_VALUE         1042
+#define _APS_NEXT_CONTROL_VALUE         1044
 #define _APS_NEXT_SYMED_VALUE           311
 #endif
 #endif

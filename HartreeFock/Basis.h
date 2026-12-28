@@ -18,6 +18,10 @@ namespace Chemistry {
 		void Save(const std::string& fileName);
 		void Normalize();
 
+		// Extend a calculation's copy before assigning molecular IDs. Returns added Cartesian functions.
+		static constexpr int maxDiffuseLayers = 4;
+		static unsigned AddDiffuseLayers(Systems::AtomWithShells& atom, int layers);
+
 	private:
 		void SaveAtom(std::ofstream& file, const Systems::AtomWithShells& atom);
 		void SaveShell(std::ofstream& file, const Orbitals::ContractedGaussianShell& shell);

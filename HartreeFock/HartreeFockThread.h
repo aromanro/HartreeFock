@@ -85,6 +85,7 @@ private:
 	unsigned int atomicNumber = 0;
 
 	bool SetAlgorithm(bool restricted);
+	void PrepareMolecule();
 	void SetBondLength(double length);
 	void ApproachStart(const BondLengthScan& scan);
 	void Scan();

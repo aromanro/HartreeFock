@@ -10,6 +10,9 @@
 #include "ChemUtils.h"
 #include "HartreeFockDoc.h"
 
+#include <cmath>
+#include <exception>
+
 
 // MoleculePropertyPage
 
@@ -23,6 +26,7 @@ MoleculePropertyPage::MoleculePropertyPage()
 	twoAtom1 = (theApp.options.twoAtom1 ? BST_CHECKED : BST_UNCHECKED);
 
 	basis = theApp.options.basis;
+	diffuseLayers = theApp.options.diffuseLayers;
 	bondAngle = theApp.options.bondAngle;
 
 	alphaElectrons = theApp.options.alphaElectrons;
@@ -35,6 +39,7 @@ MoleculePropertyPage::MoleculePropertyPage()
 
 BEGIN_MESSAGE_MAP(MoleculePropertyPage, CMFCPropertyPage)
 	ON_CBN_SELCHANGE(IDC_BASIS_SET, &MoleculePropertyPage::OnBasisChanged)
+	ON_CBN_SELCHANGE(IDC_DIFFUSE_LAYERS, &MoleculePropertyPage::OnDiffuseLayersChanged)
 	ON_CBN_SELCHANGE(IDC_COMBO1, &MoleculePropertyPage::OnMoleculeChanged)
 	ON_CBN_SELCHANGE(IDC_COMBO2, &MoleculePropertyPage::OnMoleculeChanged)
 	ON_BN_CLICKED(IDC_CHECK1, &MoleculePropertyPage::OnMoleculeChanged)
@@ -63,6 +68,7 @@ void MoleculePropertyPage::ApplyValues()
 	theApp.options.twoAtom1 = twoAtom1 == BST_CHECKED;
 
 	theApp.options.basis = basis;
+	theApp.options.diffuseLayers = diffuseLayers;
 	theApp.options.bondAngle = bondAngle;
 
 	theApp.options.alphaElectrons = alphaElectrons;
@@ -88,6 +94,13 @@ BOOL MoleculePropertyPage::OnInitDialog()
 
 	for (const auto& entry : BasisSets::catalog) basisCombo.AddString(entry.name);
 	basisCombo.SetCurSel(basis);
+	for (int n = 0; n <= Chemistry::Basis::maxDiffuseLayers; ++n)
+	{
+		CString label = L"Off";
+		if (n > 0) label.Format(n == 1 ? L"%d layer" : L"%d layers", n);
+		SendDlgItemMessage(IDC_DIFFUSE_LAYERS, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.GetString()));
+	}
+	SendDlgItemMessage(IDC_DIFFUSE_LAYERS, CB_SETCURSEL, diffuseLayers);
 	FillAtomLists();
 
 	bondAngleEdit.EnableWindow(twoAtom1 == BST_CHECKED);
@@ -123,6 +136,7 @@ void MoleculePropertyPage::DoDataExchange(CDataExchange* pDX)
 
 	DDX_Check(pDX, IDC_CHECK1, twoAtom1);
 	DDX_CBIndex(pDX, IDC_BASIS_SET, basis);
+	DDX_CBIndex(pDX, IDC_DIFFUSE_LAYERS, diffuseLayers);
 	if (pDX->m_bSaveAndValidate && (comboBox1.GetCurSel() == CB_ERR || comboBox2.GetCurSel() == CB_ERR))
 	{
 		CString message;
@@ -133,6 +147,14 @@ void MoleculePropertyPage::DoDataExchange(CDataExchange* pDX)
 		pDX->Fail();
 	}
 
+	if (pDX->m_bSaveAndValidate && !validDiffuseLayers)
+	{
+		CString message;
+		GetDlgItemText(IDC_DIFFUSE_INFO, message);
+		AfxMessageBox(message, MB_ICONWARNING);
+		pDX->PrepareCtrl(IDC_DIFFUSE_LAYERS);
+		pDX->Fail();
+	}
 	DDX_CBStringExact(pDX, IDC_COMBO1, m_atom1);
 	DDX_CBStringExact(pDX, IDC_COMBO2, m_atom2);
 }
@@ -142,6 +164,13 @@ void MoleculePropertyPage::OnBasisChanged()
 {
 	basis = basisCombo.GetCurSel();
 	FillAtomLists();
+	SetModified();
+}
+
+void MoleculePropertyPage::OnDiffuseLayersChanged()
+{
+	diffuseLayers = static_cast<int>(SendDlgItemMessage(IDC_DIFFUSE_LAYERS, CB_GETCURSEL));
+	UpdateBasisInfo();
 	SetModified();
 }
 
@@ -178,7 +207,8 @@ void MoleculePropertyPage::FillAtomLists()
 void MoleculePropertyPage::UpdateBasisInfo()
 {
 	const int i = comboBox1.GetCurSel(), j = comboBox2.GetCurSel();
-	CString info;
+	CString info, diffuseInfo;
+	validDiffuseLayers = true;
 	if (!selectedBasis)
 		info = L"Basis file unavailable. Choose a different basis set.";
 	else if (i == CB_ERR || j == CB_ERR)
@@ -186,12 +216,55 @@ void MoleculePropertyPage::UpdateBasisInfo()
 			(i == CB_ERR ? m_atom1 : m_atom2).GetString(), i == CB_ERR ? 1 : 2);
 	else
 	{
-		const unsigned int count = (twoAtom1 == BST_CHECKED ? 2 : 1) *
-			selectedBasis->atoms[i].CountNumberOfContractedGaussians() +
-			selectedBasis->atoms[j].CountNumberOfContractedGaussians();
+		const auto& first = selectedBasis->atoms[i];
+		const auto& second = selectedBasis->atoms[j];
+		const unsigned copies = twoAtom1 == BST_CHECKED ? 2 : 1;
+		unsigned count = copies * first.CountNumberOfContractedGaussians() +
+			second.CountNumberOfContractedGaussians();
+		if (!diffuseLayers)
+			diffuseInfo = L"Add diffuse shells for spectra and bond scans.";
+		else
+		{
+			try
+			{
+				// Preview the same extrapolation as the worker, without modifying the catalog.
+				auto added = [this](Systems::AtomWithShells atom) {
+					return Chemistry::Basis::AddDiffuseLayers(atom, diffuseLayers);
+				};
+				const auto a = added(first), b = i == j ? a : added(second);
+				count += copies * a + b;
+				if (a || b)
+				{
+					diffuseInfo.Format(L"%s +%u", m_atom1.GetString(), a);
+					if (i != j) diffuseInfo.AppendFormat(L", %s +%u", m_atom2.GetString(), b);
+					diffuseInfo += L" functions per atom.";
+				}
+				else
+				{
+					validDiffuseLayers = false;
+					diffuseInfo = L"No eligible shells. Turn off Auto diffuse or choose a basis with two uncontracted outer exponents.";
+				}
+			}
+			catch (const std::exception& e)
+			{
+				validDiffuseLayers = false;
+				diffuseInfo = CString(e.what());
+			}
+		}
 		info.Format(L"%u Cartesian basis functions", count);
+
+		// The restricted response solver allocates a dense (2N)^4 tensor
+		// before applying state limits. Integral caches require additional memory.
+		const double tensorMiB = sizeof(double) * std::pow(2. * count, 4) / (1024. * 1024.);
+		if (validDiffuseLayers && tensorMiB >= 1.)
+		{
+			const bool gib = tensorMiB >= 1024.;
+			diffuseInfo.AppendFormat(L"\r\nMolecular RHF spectrum tensor alone ~%.1f %s.",
+				gib ? tensorMiB / 1024. : tensorMiB, gib ? L"GiB" : L"MiB");
+		}
 	}
 	SetDlgItemText(IDC_BASIS_INFO, info);
+	SetDlgItemText(IDC_DIFFUSE_INFO, diffuseInfo);
 }
 
 

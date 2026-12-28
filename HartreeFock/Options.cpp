@@ -3,6 +3,7 @@
 
 #include "HartreeFock.h"
 #include "BasisSets.h"
+#include "Basis.h"
 #include "ElectronicSpectrum.h"
 
 #include <climits>
@@ -69,6 +70,8 @@ void Options::Load()
 	twoAtom1 = 1 == theApp.GetProfileInt(L"options", L"TwoAtom1", 1);
 	basis = theApp.GetProfileInt(L"options", L"Basis", BasisSets::defaultIndex);
 	if (!BasisSets::valid(basis)) basis = BasisSets::defaultIndex;
+	const auto layers = theApp.GetProfileInt(L"options", L"DiffuseLayers", 0);
+	diffuseLayers = layers <= Chemistry::Basis::maxDiffuseLayers ? static_cast<int>(layers) : 0;
 	bondAngle = GetDouble(L"BondAngle", 104.474);
 	alphaElectrons = theApp.GetProfileInt(L"options", L"AlphaElectrons", 5);
 	betaElectrons = theApp.GetProfileInt(L"options", L"BetaElectrons", 5);
@@ -148,6 +151,7 @@ void Options::Save()
 	theApp.WriteProfileString(L"options", L"Atom2", m_atom2);
 	theApp.WriteProfileInt(L"options", L"TwoAtom1", twoAtom1 ? 1 : 0);
 	theApp.WriteProfileInt(L"options", L"Basis", basis);
+	theApp.WriteProfileInt(L"options", L"DiffuseLayers", diffuseLayers);
 	theApp.WriteProfileBinary(L"options", L"BondAngle", (LPBYTE)&bondAngle, sizeof(double));
 	theApp.WriteProfileInt(L"options", L"AlphaElectrons", alphaElectrons);
 	theApp.WriteProfileInt(L"options", L"BetaElectrons", betaElectrons);

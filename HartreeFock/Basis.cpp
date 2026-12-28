@@ -4,10 +4,13 @@
 #include "ChemUtils.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <charconv>
 #include <cmath>
 #include <fstream>
+#include <iterator>
+#include <map>
 #include <sstream>
 #include <stdexcept>
 
@@ -70,6 +73,74 @@ namespace Chemistry {
 				throw std::runtime_error("Invalid basis number '" + token + "'");
 			return value;
 		}
+	}
+
+	unsigned Basis::AddDiffuseLayers(Systems::AtomWithShells& atom, int layers)
+	{
+		if (layers < 0 || layers > maxDiffuseLayers)
+			throw std::invalid_argument("Invalid number of diffuse layers.");
+		if (!layers) return 0;
+
+		// Collect distinct exponents per angular momentum, including separate S and P
+		// channels of an SP shell. A primitive is free if it occurs on its own in
+		// at least one contraction, even if other contractions also use it.
+		constexpr char types[] = "SPDFGH";
+		std::array<std::map<double, bool>, sizeof(types) - 1> exponents;
+		for (const auto& shell : atom.shells)
+			for (const auto& orbital : shell.basisFunctions)
+			{
+				auto& channel = exponents.at(orbital.angularMomentum.AngularMomentum());
+				const auto& primitives = orbital.gaussianOrbitals;
+				const bool single = std::count_if(primitives.begin(), primitives.end(),
+					[](const auto& g) { return g.coefficient != 0.; }) == 1;
+				for (const auto& g : primitives)
+				{
+					if (g.coefficient == 0.) continue;
+					if (!(g.alpha > 0.) || !std::isfinite(g.alpha))
+						throw std::invalid_argument("Invalid exponent for diffuse extrapolation.");
+					channel[g.alpha] |= single;
+				}
+			}
+
+		// Match BSE geometric_augmentation. Extrapolate from the original pair,
+		// rounding only the exported exponents to seven significant figures.
+		Systems::AtomWithShells extra;
+		for (size_t l = 0; l < exponents.size(); ++l)
+		{
+			const auto& channel = exponents[l];
+			if (channel.size() < 2) continue;
+			const auto outer = channel.begin(), next = std::next(outer);
+			if (!outer->second || !next->second) continue;
+			const double a = outer->first, ratio = a / next->first;
+			double previous = a;
+			for (int k = 1; k <= layers; ++k)
+			{
+				char buffer[32];
+				const auto result = std::to_chars(buffer, buffer + sizeof(buffer),
+					a * std::pow(ratio, k), std::chars_format::scientific, 6);
+				if (result.ec != std::errc{})
+					throw std::runtime_error("Cannot represent the diffuse exponent.");
+				const double alpha = basisNumber(std::string(buffer, result.ptr));
+				if (!(alpha > 0. && alpha < previous))
+					throw std::runtime_error("Diffuse exponents must be positive and distinct.");
+				previous = alpha;
+				extra.AddShell(std::string(1, types[l]));
+				auto& shell = extra.shells.back();
+				shell.AddGaussians(alpha);
+				shell.SetCenters(atom.position);
+				shell.Normalize();
+				for (const auto& orbital : shell.basisFunctions)
+				{
+					const double norm = orbital.gaussianOrbitals.front().normalizationFactor;
+					if (!(norm > 0.) || !std::isfinite(norm))
+						throw std::runtime_error("Cannot normalize the generated diffuse shell.");
+				}
+			}
+		}
+		const auto added = extra.CountNumberOfContractedGaussians();
+		atom.shells.insert(atom.shells.end(), std::make_move_iterator(extra.shells.begin()),
+			std::make_move_iterator(extra.shells.end()));
+		return added;
 	}
 
 	void Basis::Load(const std::string& fileName)

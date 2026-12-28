@@ -22,6 +22,7 @@
 #include <memory>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
 #include <type_traits>
 #include <Eigen/Eigenvalues>
 #include <string>
@@ -1331,6 +1332,77 @@ namespace {
 			throw std::runtime_error(name + " hydrogen UTDHF resonance mismatch");
 	}
 
+	void checkDiffuseLayers(const std::filesystem::path& directory)
+	{
+		// The NWChem exports group shells by angular momentum. Generated shells are appended.
+		auto primitives = [](const Systems::AtomWithShells& atom)
+			{
+				std::vector<std::tuple<unsigned, double, double, double>> result;
+				for (const auto& shell : atom.shells)
+					for (const auto& ao : shell.basisFunctions)
+						for (const auto& g : ao.gaussianOrbitals)
+							result.emplace_back(g.angularMomentum.GetTotalCanonicalIndex(), g.alpha, g.coefficient, g.normalizationFactor);
+				std::sort(result.begin(), result.end());
+				return result;
+			};
+
+		Chemistry::Basis base, reference;
+		base.Load((directory / "d-aug-cc-pvdz.0.nw").string());
+		for (int layers : { 1, 2 })
+		{
+			const auto file = "d-aug-cc-pvdz-extra" + std::to_string(layers) + ".nw";
+			reference.Load((directory / file).string());
+			for (const auto& expected : reference.atoms)
+			{
+				auto atom = neutralAtom(base, expected.Z).atoms.front();
+				const auto before = atom.CountNumberOfContractedGaussians();
+				const auto added = Chemistry::Basis::AddDiffuseLayers(atom, layers);
+				if (before + added != expected.CountNumberOfContractedGaussians() ||
+					atom.CountNumberOfContractedGaussians() != before + added || primitives(atom) != primitives(expected))
+					throw std::runtime_error(file + " diffuse layer mismatch for Z=" + std::to_string(atom.Z));
+			}
+		}
+
+		// Both outer S primitives are contracted. The P exponents also occur in a
+		// contraction but each is free in another column, including the padded SP.
+		std::istringstream input(
+			"H S\n 3 1\nH S\n 1 1\nH SP\n 0.4 0.7 0\n 0.1 0.3 1\n"
+			"H P\n 1 0.2 0\n 0.4 0.5 1\n 0.1 0.3 0\nEND\n");
+		base.Load(input);
+		auto& h = base.atoms.at(0);
+		h.SetPosition(Vector3D<double>(1., 2., 3.));
+		const auto original = h.shells.size();
+		for (int layers : { -1, 5 })
+		{
+			try { Chemistry::Basis::AddDiffuseLayers(h, layers); }
+			catch (const std::invalid_argument&) { continue; }
+			throw std::runtime_error("Invalid diffuse layer count accepted");
+		}
+		if (Chemistry::Basis::AddDiffuseLayers(h, 0) != 0 || h.shells.size() != original ||
+			Chemistry::Basis::AddDiffuseLayers(h, 4) != 12 || h.shells.size() != original + 4)
+			throw std::runtime_error("Expected four extra P shells only");
+		for (const auto& ao : h.shells.at(original).basisFunctions)
+		{
+			const auto& g = ao.gaussianOrbitals.at(0);
+			if (ao.AtomicOrbital() != 'p' || g.alpha != 0.025 || (ao.center - h.position).Length() != 0. ||
+				(g.center - h.position).Length() != 0.)
+				throw std::runtime_error("Incorrect extrapolated SP exponent or center");
+		}
+
+		// Duplicated functions must fail before attempting to invert the overlap.
+		std::istringstream duplicate("H S\n 0.1 1\nH S\n 0.1 1\nEND\n");
+		base.Load(duplicate);
+		auto mol = neutralAtom(base, 1);
+		HartreeFock::UnrestrictedHartreeFock hf;
+		try { hf.Init(&mol); }
+		catch (const std::runtime_error& e)
+		{
+			if (std::string(e.what()).find("linearly dependent") != std::string::npos) return;
+			throw;
+		}
+		throw std::runtime_error("Singular overlap accepted");
+	}
+
 	void checkAtomicSpectra(const std::filesystem::path& file)
 	{
 		Chemistry::Basis basis;
@@ -2062,6 +2134,13 @@ int main(int argc, char** argv)
 			12.28511602, 0.86469676);
 		checkAugmentedBasis(sto.parent_path() / "d-aug-cc-pvdz.0.nw",
 			{ 13, 13, 0, 0, 35, 35, 35, 35, 35, 35 }, 10.24009439, 0.39162350);
+		checkAugmentedBasis(sto.parent_path() / "d-aug-cc-pvdz-extra1.nw",
+			{ 17, 17, 0, 0, 45, 45, 45, 45, 45, 45 }, 10.23983162, 0.39020098);
+		checkAugmentedBasis(sto.parent_path() / "d-aug-cc-pvdz-extra2.nw",
+			{ 21, 21, 0, 0, 55, 55, 55, 55, 55, 55 }, 10.23982548, 0.39031826);
+		checkAugmentedBasis(sto.parent_path() / "d-aug-cc-pvtz.0.nw",
+			{ 35, 35, 0, 0, 75, 75, 75, 75, 75, 75 }, 10.21046155, 0.41552381);
+		checkDiffuseLayers(sto.parent_path());
 		checkAtomicSpectra(sto.parent_path() / "6-311++g_st__st_.0.nw");
 		checkDensityReuse(basis);
 		checkPostHF(molecule);

@@ -36,7 +36,10 @@ namespace BasisSets {
 		{ L"DZ",              "dz (dunning-hay).0.nw" },
 		{ L"DZP",             "dzp (dunning-hay).0.nw" },
 		{ L"aug-cc-pVDZ",     "aug-cc-pvdz.1.nw" },
-		{ L"d-aug-cc-pVDZ",   "d-aug-cc-pvdz.0.nw" }
+		{ L"d-aug-cc-pVDZ",   "d-aug-cc-pvdz.0.nw" },
+		{ L"d-aug-cc-pVDZ + 1 diffuse layer",  "d-aug-cc-pvdz-extra1.nw" },
+		{ L"d-aug-cc-pVDZ + 2 diffuse layers", "d-aug-cc-pvdz-extra2.nw" },
+		{ L"d-aug-cc-pVTZ",   "d-aug-cc-pvtz.0.nw" }
 	};
 
 	inline constexpr int defaultIndex = 1;    // STO-6G

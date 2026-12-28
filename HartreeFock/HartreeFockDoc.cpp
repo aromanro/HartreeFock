@@ -389,7 +389,7 @@ namespace {
 			  unit(o.spectrumUnit), shape(o.spectrumLineShape), fwhmEV(o.spectrumFwhmEV),
 			  target(o.spectrumTarget),
 			  method(static_cast<int>(o.spectrumMethod)),
-			  extend(o.spectrumDiffuseH ? BST_CHECKED : BST_UNCHECKED)
+			  extend(!o.diffuseLayers && o.spectrumDiffuseH ? BST_CHECKED : BST_UNCHECKED)
 		{
 			run.bondAngstrom = o.spectrumBondAngstrom > 0.
 				? o.spectrumBondAngstrom : o.XMinBondLength;
@@ -406,7 +406,7 @@ namespace {
 				o.spectrumMethod = run.method;
 				o.spectrumMaxStates = run.limits.maxStates;
 				o.spectrumCutoffEV = run.limits.cutoffEV;
-				o.spectrumDiffuseH = extend == BST_CHECKED;
+				if (!o.diffuseLayers) o.spectrumDiffuseH = extend == BST_CHECKED;
 				if (target == 0)
 					o.spectrumBondAngstrom = run.bondAngstrom;
 			}
@@ -435,7 +435,7 @@ namespace {
 				(IsDlgButtonChecked(IDC_RADIO3) && o.m_atom2 == L"H");
 
 			GetDlgItem(IDC_EDIT1)->EnableWindow(IsDlgButtonChecked(IDC_RADIO1));
-			GetDlgItem(IDC_DIFFUSE_H)->EnableWindow(o.basis == BasisSets::diffuseHIndex && hydrogen);
+			GetDlgItem(IDC_DIFFUSE_H)->EnableWindow(!o.diffuseLayers && o.basis == BasisSets::diffuseHIndex && hydrogen);
 			GetDlgItem(IDC_SPECTRUM_FWHM)->EnableWindow(!IsDlgButtonChecked(IDC_SHAPE_STICK));
 			GetDlgItem(IDC_SPECTRUM_REPLOT)->EnableWindow(allowReplot);
 		}
@@ -443,6 +443,8 @@ namespace {
 		BOOL OnInitDialog() override
 		{
 			const BOOL result = CDialog::OnInitDialog();
+			if (theApp.options.diffuseLayers)
+				SetDlgItemText(IDC_DIFFUSE_H, L"Extra H preset unavailable while Auto diffuse is on");
 			for (const auto& labels : spectrumLabels)
 				SendDlgItemMessage(IDC_SPECTRUM_UNIT, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(labels.axis));
 			SendDlgItemMessage(IDC_SPECTRUM_UNIT, CB_SETCURSEL, unit);
@@ -914,6 +916,9 @@ void CHartreeFockDoc::SetSpectrumChart()
 			? options.m_atom1 : options.m_atom2;
 		if (run.diffuseH) subject += L" (+3 diffuse p shells)";
 	}
+	if (options.diffuseLayers)
+		subject.AppendFormat(options.diffuseLayers == 1 ? L" (+%d diffuse layer)" : L" (+%d diffuse layers)",
+			options.diffuseLayers);
 	m_Chart.title = subject + L"   " + method + L" absorption";
 	if (run.limits.maxStates || run.limits.cutoffEV > 0.)
 	{
