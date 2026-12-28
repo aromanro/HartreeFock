@@ -53,10 +53,52 @@ namespace HartreeFock {
             return rotations;
         }
 
-        struct Kernel {
-            double overlap = 0.;
-            Vector3D<double> moment{ 0., 0., 0. };
-        };
+        void checkCancelled(const std::atomic_bool* cancel)
+        {
+            if (cancel && *cancel) throw std::runtime_error("Spin projection cancelled");
+        }
+
+        // Transform each pair of indices with the corresponding orbitals.
+        // Rotate the bra/ket spin overlap on BOTH electron coordinates.
+        // Pair (i, j) has column-major index i + n*j.
+        double twoElectron(const MatrixXd& eri, const TransitionDetail::CorrespondingOrbitals& o,
+            const Rotation& rotation, Index a, const std::atomic_bool* cancel)
+        {
+            const Index n = o.sigma.size();
+            auto transform = [&](const double* column) -> MatrixXd {
+                const Eigen::Map<const MatrixXd> input(column, n, n);
+                return o.u.transpose() * rotation.apply(input, a) * o.v;
+            };
+            // Transpose between the two pair transformations. Only the
+            // Coulomb (ii|jj) and exchange (ij|ji) terms survive the minors.
+            MatrixXd half(n * n, n * n);
+            for (Index k = 0; k < n * n; ++k) {
+                if (k % n == 0) checkCancelled(cancel);
+                const MatrixXd pair = transform(eri.col(k).data());
+                half.row(k) = Eigen::Map<const Eigen::RowVectorXd>(pair.data(), n * n);
+            }
+
+            // Signed second cofactors: skip i and j without dividing by any
+            // singular value. A double substitution can have zero overlap
+            // and zero dipole while retaining a finite Hamiltonian coupling.
+            Eigen::VectorXd suffix(n);
+            suffix[n - 1] = 1.;
+            for (Index k = n - 1; k > 0; --k)
+                suffix[k - 1] = suffix[k] * o.sigma[k];
+            double energy = 0., prefix = o.phase;
+            for (Index i = 0; i + 1 < n; ++i) {
+                checkCancelled(cancel);
+                const MatrixXd direct = transform(half.col(i + n * i).data());
+                double product = prefix;
+                for (Index j = i + 1; j < n; ++j) {
+                    const double exchange = transform(half.col(i + n * j).data())(j, i);
+                    energy += product * suffix[j] * (direct(j, j) - exchange);
+                    product *= o.sigma[j];
+                }
+                prefix *= o.sigma[i];
+            }
+            return energy;
+        }
 
         void checkWeight(double weight)
         {
@@ -65,15 +107,44 @@ namespace HartreeFock {
         }
     }
 
+    TransitionDetail::ProjectedPair TransitionDetail::projectPair(const PairOperators& op,
+        Index a, const std::atomic_bool* cancel)
+    {
+        const Index b = op.metric.rows() - a;
+        ProjectedPair sum;
+        for (const auto& rotation : quadrature(a, b, .5 * std::abs(a - b))) {
+            checkCancelled(cancel);
+            const MatrixXd overlap = rotation.apply(op.metric, a);
+            if (!op.x.size() && !op.core.size()) {
+                sum.overlap += rotation.weight * overlap.determinant();
+                continue;
+            }
+            const CorrespondingOrbitals orbitals(overlap);
+            sum.overlap += rotation.weight * orbitals.determinant;
+            const MatrixXd minors = orbitals.u * orbitals.cofactor.asDiagonal() * orbitals.v.transpose();
+            auto oneBody = [&](const MatrixXd& r) {
+                return minors.cwiseProduct(rotation.apply(r, a)).sum();
+            };
+            if (op.x.size())
+                sum.dipole -= Vector3D<double>(oneBody(op.x), oneBody(op.y), oneBody(op.z)) * rotation.weight;
+            if (op.core.size()) {
+                double energy = oneBody(op.core) + op.constant * orbitals.determinant;
+                if (op.repulsion.size())
+                    energy += twoElectron(op.repulsion, orbitals, rotation, a, cancel);
+                sum.hamiltonian += rotation.weight * energy;
+            }
+        }
+        if (!std::isfinite(sum.hamiltonian) || !std::isfinite(sum.overlap) || !std::isfinite(sum.dipole.Length()))
+            throw std::runtime_error("Non-finite spin-projected matrix element");
+        return sum;
+    }
+
     SpinProjectedTransition ComputeSpinProjectedTransitionDipole(
         const OccupiedDeterminant& ground, const OccupiedDeterminant& target,
         const MatrixXd& S, const MatrixXd& x, const MatrixXd& y, const MatrixXd& z,
         const OccupiedDeterminant* partner, const std::atomic_bool* cancel)
     {
-        auto checkCancelled = [&]() {
-            if (cancel && *cancel) throw std::runtime_error("Delta-SCF spin projection cancelled");
-        };
-        checkCancelled();
+        checkCancelled(cancel);
         TransitionDetail::validateOperators(S, x, y, z);
         const Index a = ground.alpha.cols(), b = ground.beta.cols();
         auto prepare = [&](const OccupiedDeterminant& d) {
@@ -89,42 +160,24 @@ namespace HartreeFock {
         auto& info = result.info;
         info.spin = .5 * std::abs(a - b);
         const auto g = prepare(ground), t = prepare(target);
-        const auto rotations = quadrature(a, b, info.spin);
 
         // P is Hermitian and idempotent and commutes with the dipole, so
         // <P i|mu|P j> = <i|mu P|j>. Transform each AO operator only once.
         auto kernel = [&](const MatrixXd& bra, const MatrixXd& ket, bool moments) {
-            checkCancelled();
-            const MatrixXd metric = bra.transpose() * S * ket;
+            checkCancelled(cancel);
+            TransitionDetail::PairOperators op;
+            op.metric = bra.transpose() * S * ket;
             auto position = [&](const MatrixXd& r) -> MatrixXd {
                 // A constant origin shift cancels after orthogonalization.
                 // Center early to avoid subtracting two large moments later.
                 return bra.transpose() * (r - (r(0, 0) / S(0, 0)) * S) * ket;
             };
-            MatrixXd rx, ry, rz;
             if (moments) {
-                rx = position(x);
-                ry = position(y);
-                rz = position(z);
+                op.x = position(x);
+                op.y = position(y);
+                op.z = position(z);
             }
-            Kernel sum;
-            for (const auto& rotation : rotations) {
-                checkCancelled();
-                const MatrixXd overlap = rotation.apply(metric, a);
-                if (!moments) {
-                    sum.overlap += rotation.weight * overlap.determinant();
-                    continue;
-                }
-                // Signed minors remain well-defined for singular overlaps.
-                const TransitionDetail::CorrespondingOrbitals orbitals(overlap);
-                const MatrixXd minors = orbitals.u * orbitals.cofactor.asDiagonal() * orbitals.v.transpose();
-                sum.overlap += rotation.weight * orbitals.determinant;
-                auto moment = [&](const MatrixXd& r) {
-                    return -rotation.weight * minors.cwiseProduct(rotation.apply(r, a)).sum();
-                };
-                sum.moment += Vector3D<double>(moment(rx), moment(ry), moment(rz));
-            }
-            return sum;
+            return TransitionDetail::projectPair(op, a, cancel);
         };
 
         const auto gg = kernel(g, g, true);
@@ -146,7 +199,7 @@ namespace HartreeFock {
             const double phase = std::copysign(1., tp);
             const auto gp = kernel(g, p, true);
             gt.overlap += phase * gp.overlap;
-            gt.moment += gp.moment * phase;
+            gt.dipole += gp.dipole * phase;
             norm2 += pp + 2. * phase * tp;
         }
 
@@ -157,10 +210,10 @@ namespace HartreeFock {
         const double residual = (1. - info.overlap) * (1. + info.overlap);
         if (!(residual > 1.e-10))
             throw std::runtime_error("Delta-SCF target collapsed onto the spin-projected ground state");
-        result.dipole = (gt.moment / norm - gg.moment * (info.overlap / gg.overlap)) / std::sqrt(residual);
+        result.dipole = (gt.dipole / norm - gg.dipole * (info.overlap / gg.overlap)) / std::sqrt(residual);
         if (!std::isfinite(result.dipole.Length()))
             throw std::runtime_error("Non-finite spin-projected Delta-SCF transition moment");
-        checkCancelled();
+        checkCancelled(cancel);
         return result;
     }
 }

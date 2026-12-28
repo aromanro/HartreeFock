@@ -109,14 +109,34 @@ void HartreeFockThread::Calculate() noexcept
 				run.spectrum.lineShape = static_cast<Shape>(opt.spectrumLineShape);
 				run.spectrum.fwhmHartree = run.spectrum.lineShape == Shape::Stick
 					? 0. : opt.spectrumFwhmEV / Hartree;
-				// Keep the target energy on an automatic axis even for a forbidden
-				// promotion. Don't magnify numerical noise into a broadened peak.
-				double maxEV = run.maxEV;
-				if (run.IsDarkDelta() && !maxEV)
-					maxEV = 1.06 * (std::max)(run.minEV, run.spectrum.transitions.front().getEnergyEV());
-				run.plot = run.spectrum.absorptionPlot(static_cast<Spectral::SpectrumUnit>(opt.spectrumUnit),
-					{ run.minEV, maxEV }, &terminate);
-				if (run.IsDarkDelta()) run.plot.points.clear();
+				const auto unit = static_cast<Spectral::SpectrumUnit>(opt.spectrumUnit);
+				Spectral::SpectrumRange window{ run.minEV, run.maxEV };
+				const auto& lines = run.spectrum.transitions;
+				const auto dark = run.method == SpectrumMethod::NOCI ? run.DarkStateCount() : 0;
+				if (run.IsDarkDelta() || (dark && dark == lines.size()))
+				{
+					// The sampler cannot infer bounds from lines of zero weight.
+					if (!window.upper)
+						window.upper = 1.06 * (std::max)(window.lower, lines.back().getEnergyEV());
+					if (dark && !window.lower && unit == Spectral::SpectrumUnit::Nanometer)
+						window.lower = 0.94 * (std::min)(window.upper, lines.front().getEnergyEV());
+				}
+
+				if (dark)
+				{
+					// Keep the calculated moments for diagnostics and replotting. Omit
+					// forbidden NOCI lines before broadening, even beside bright ones.
+					auto visible = run.spectrum;
+					auto& plotted = visible.transitions;
+					plotted.erase(std::remove_if(plotted.begin(), plotted.end(),
+						[&run](const auto& line) { return run.IsDarkLine(line); }), plotted.end());
+					run.plot = visible.absorptionPlot(unit, window, &terminate);
+				}
+				else
+				{
+					run.plot = run.spectrum.absorptionPlot(unit, window, &terminate);
+					if (run.IsDarkDelta()) run.plot.points.clear();
+				}
 
 				// The GDI+ chart stores coordinates as floats.
 				const auto& range = run.plot.range;
@@ -301,7 +321,7 @@ double HartreeFockThread::ComputeAtom(const Systems::AtomWithShells& atom)
 void HartreeFockThread::CalculateSpectrum()
 {
 	auto& run = *spectrumRun;
-	if (run.method == SpectrumMethod::DeltaSCF) run.limits = {};
+	if (run.method == SpectrumMethod::DeltaSCF || run.method == SpectrumMethod::NOCI) run.limits = {};
 	else run.limits.validate();
 	using Target = SpectrumRun::Target;
 
@@ -361,7 +381,16 @@ void HartreeFockThread::CalculateSpectrum()
 	if (!algorithm->converged || !std::isfinite(energy))
 		throw std::runtime_error("Spectrum requires a converged HF solution.");
 
-	if (run.method == SpectrumMethod::DeltaSCF)
+	if (run.method == SpectrumMethod::NOCI)
+	{
+		auto result = HartreeFock::CalculateNOCI(*algorithm, run.noci);
+		if (terminate) return;
+		run.nociSpin = result.spin;
+		run.nociDiscarded = result.discarded;
+		run.nociGroundShiftHartree = result.groundShiftHartree;
+		run.spectrum = std::move(result.spectrum);
+	}
+	else if (run.method == SpectrumMethod::DeltaSCF)
 	{
 		auto result = HartreeFock::CalculateDeltaSCF(*algorithm, run.delta);
 		if (terminate) return;

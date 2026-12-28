@@ -107,6 +107,15 @@
 #define IDC_POSTHF_ROOT                 1070
 #define IDC_POSTHF_HINT                 1071
 #define IDC_DELTA_SPIN_ADAPT            1072
+#define IDC_SPECTRUM_NOCI               1073
+#define IDC_NOCI_ROOTS_LABEL            1074
+#define IDC_NOCI_ROOTS                  1075
+#define IDC_NOCI_SPIN_LABEL             1076
+#define IDC_NOCI_SPIN                   1077
+#define IDC_NOCI_TRACK_LABEL            1078
+#define IDC_NOCI_TRACK                  1079
+#define IDC_NOCI_MIX_GROUND             1080
+#define IDC_NOCI_HINT                   1081
 
 // Next default values for new objects
 // 
@@ -114,7 +123,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        315
 #define _APS_NEXT_COMMAND_VALUE         32774
-#define _APS_NEXT_CONTROL_VALUE         1073
+#define _APS_NEXT_CONTROL_VALUE         1082
 #define _APS_NEXT_SYMED_VALUE           311
 #endif
 #endif

@@ -5,6 +5,7 @@
 #include "SpinProjectedTransition.h"
 
 #include <optional>
+#include <vector>
 
 namespace HartreeFock {
 
@@ -52,6 +53,24 @@ namespace HartreeFock {
         std::optional<SpinProjectionInfo> spinProjection;
         Vector3D<double> determinantDipole; // original moment, also when spin projection is enabled
     };
+
+    // One independently relaxed configuration in the common parent AO basis.
+    // energyHartree is the determinant's total HF energy, before spin projection.
+    struct RelaxedDeterminant {
+        OccupiedDeterminant occupied;
+        double energyHartree = 0.;
+        double spinSquared = 0.;
+        int cisRoot = 0; // zero for the ground state and manual promotions
+        bool alpha = true;
+        int hole = -1, particle = -1;
+        double cisPairWeight = 0., cisEnergyHartree = 0.;
+    };
+
+    // Returns the ground determinant followed by the requested targets in order.
+    // Only the initialization and tracking settings apply. A configuration
+    // expansion needs one representative per target, without spin companions.
+    std::vector<RelaxedDeterminant> RelaxDeltaSCFTargets(const HartreeFockAlgorithm& hf,
+        const std::vector<DeltaSCFOptions>& targets);
 
     // The parent must remain converged and unchanged throughout the run.
     // Its terminate flag also cancels the promoted and companion calculations.

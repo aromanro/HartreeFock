@@ -6,6 +6,7 @@
 #include "Molecule.h"
 #include "ElectronicSpectrum.h"
 #include "DeltaSCF.h"
+#include "NOCI.h"
 
 #include <atomic>
 #include <memory>
@@ -27,6 +28,9 @@ struct SpectrumRun
 	SpectrumMethod method = SpectrumMethod::CIS;
 	Spectral::ExcitationLimits limits;
 	HartreeFock::DeltaSCFOptions delta;
+	HartreeFock::NOCIOptions noci;
+	double nociSpin = 0., nociGroundShiftHartree = 0.;
+	int nociDiscarded = 0;
 	double cisPairWeight = 0., cisEnergyHartree = 0.;
 	double spinSquared = 0., determinantOverlap = 0.;
 	std::optional<double> singletEnergyHartree;
@@ -40,9 +44,21 @@ struct SpectrumRun
 
 	bool IsDarkDelta() const
 	{
-		// Match the stick visibility threshold for the selected transition.
-		return method == SpectrumMethod::DeltaSCF && !spectrum.transitions.empty() &&
-			spectrum.getAbsorptionWeight(spectrum.transitions.front()) <= 1e-12;
+		return method == SpectrumMethod::DeltaSCF && DarkStateCount() != 0;
+	}
+
+	bool IsDarkLine(const Spectral::ElectronicTransition& line) const
+	{
+		// Match the stick visibility threshold for the selected transitions.
+		return spectrum.getAbsorptionWeight(line) <= 1e-12;
+	}
+
+	size_t DarkStateCount() const
+	{
+		size_t count = 0;
+		for (const auto& line : spectrum.transitions)
+			if (IsDarkLine(line)) ++count;
+		return count;
 	}
 
 	bool HasReference() const

@@ -379,6 +379,12 @@ namespace {
 				? HartreeFock::OccupationTracking::MOM : HartreeFock::OccupationTracking::IMOM;
 			preferSinglet = o.spectrumEstimateSinglet;
 			run.delta.spinAdaptDipole = o.spectrumSpinAdaptDipole;
+			run.noci.cisRoots = o.spectrumNOCIRoots;
+			run.noci.autoSpin = o.spectrumNOCISpin == 0;
+			run.noci.alpha = o.spectrumNOCISpin != 2;
+			run.noci.tracking = o.spectrumNOCIUseMOM
+				? HartreeFock::OccupationTracking::MOM : HartreeFock::OccupationTracking::IMOM;
+			run.noci.mixGround = o.spectrumNOCIMixGround;
 			run.minEV = o.spectrumMinEV;
 			run.maxEV = o.spectrumMaxEV;
 		}
@@ -406,6 +412,13 @@ namespace {
 					o.spectrumUseMOM = run.delta.tracking == HartreeFock::OccupationTracking::MOM;
 					if (singletAllowed) o.spectrumEstimateSinglet = run.delta.estimateSinglet;
 					o.spectrumSpinAdaptDipole = run.delta.spinAdaptDipole;
+				}
+				else if (run.method == SpectrumMethod::NOCI)
+				{
+					o.spectrumNOCIRoots = run.noci.cisRoots;
+					o.spectrumNOCISpin = run.noci.autoSpin ? 0 : run.noci.alpha ? 1 : 2;
+					o.spectrumNOCIUseMOM = run.noci.tracking == HartreeFock::OccupationTracking::MOM;
+					o.spectrumNOCIMixGround = run.noci.mixGround;
 				}
 				else
 				{
@@ -459,16 +472,23 @@ namespace {
 
 			const bool delta = IsDlgButtonChecked(IDC_SPECTRUM_DELTA) == BST_CHECKED;
 			const bool guided = delta && IsDlgButtonChecked(IDC_DELTA_GUIDED) == BST_CHECKED;
-			const bool restricted = delta && HasRestrictedParent(o);
+			const bool noci = IsDlgButtonChecked(IDC_SPECTRUM_NOCI) == BST_CHECKED;
+			const bool restricted = (delta || noci) && HasRestrictedParent(o);
 			const wchar_t* title = L"Calculation limits (0 = no limit)";
-			if (guided)
+			if (noci)
+				title = restricted ? L"Singlet CIS targets (1 = lowest positive root)"
+					: L"UCIS targets (1 = lowest positive root)";
+			else if (guided)
 				title = restricted ? L"Singlet CIS target (1 = lowest positive root)"
 					: L"UCIS target (1 = lowest positive root)";
 			else if (delta) title = L"Single promotion (0 = frontier orbital)";
 			SetDlgItemText(IDC_SPECTRUM_LIMITS, title);
 			for (int id : { IDC_SPECTRUM_STATES_LABEL, IDC_SPECTRUM_MAX_STATES, IDC_SPECTRUM_CUTOFF_LABEL,
 				IDC_SPECTRUM_CUTOFF, IDC_SPECTRUM_LIMIT_HINT })
-				GetDlgItem(id)->ShowWindow(delta ? SW_HIDE : SW_SHOW);
+				GetDlgItem(id)->ShowWindow(delta || noci ? SW_HIDE : SW_SHOW);
+			for (int id : { IDC_NOCI_ROOTS_LABEL, IDC_NOCI_ROOTS, IDC_NOCI_SPIN_LABEL, IDC_NOCI_SPIN,
+				IDC_NOCI_TRACK_LABEL, IDC_NOCI_TRACK, IDC_NOCI_MIX_GROUND, IDC_NOCI_HINT })
+				GetDlgItem(id)->ShowWindow(noci ? SW_SHOW : SW_HIDE);
 			for (int id : { IDC_DELTA_GUIDED, IDC_DELTA_SPIN_LABEL, IDC_DELTA_TRACK_LABEL, IDC_DELTA_TRACK,
 				IDC_DELTA_SINGLET, IDC_DELTA_SPIN_ADAPT })
 				GetDlgItem(id)->ShowWindow(delta ? SW_SHOW : SW_HIDE);
@@ -479,10 +499,10 @@ namespace {
 
 			// Remember the preference when switching temporarily to an open-shell target.
 			if (singletAllowed) preferSinglet = IsDlgButtonChecked(IDC_DELTA_SINGLET) == BST_CHECKED;
-			singletAllowed = restricted;
+			singletAllowed = delta && restricted;
 			GetDlgItem(IDC_DELTA_SINGLET)->EnableWindow(singletAllowed);
 			CheckDlgButton(IDC_DELTA_SINGLET, singletAllowed && preferSinglet ? BST_CHECKED : BST_UNCHECKED);
-			if (delta) return;
+			if (delta || noci) return;
 
 			const wchar_t* hint = L"Dark states count toward the limit.";
 			if (IsDlgButtonChecked(IDC_SPECTRUM_CISD))
@@ -498,20 +518,25 @@ namespace {
 		{
 			const BOOL result = CDialog::OnInitDialog();
 			if (theApp.options.diffuseLayers)
-				SetDlgItemText(IDC_DIFFUSE_H, L"Extra H preset unavailable while Auto diffuse is on");
+				SetDlgItemText(IDC_DIFFUSE_H, L"H preset off with Auto diffuse");
 			for (const auto& labels : spectrumLabels)
 				SendDlgItemMessage(IDC_SPECTRUM_UNIT, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(labels.axis));
 			SendDlgItemMessage(IDC_SPECTRUM_UNIT, CB_SETCURSEL, unit);
 			CheckDlgButton(IDC_DELTA_GUIDED, run.delta.cisGuided ? BST_CHECKED : BST_UNCHECKED);
 			CheckDlgButton(IDC_DELTA_SPIN_ADAPT, run.delta.spinAdaptDipole ? BST_CHECKED : BST_UNCHECKED);
-			for (const wchar_t* spin : { L"Auto", L"Alpha", L"Beta" })
-				SendDlgItemMessage(IDC_DELTA_GUIDED_SPIN, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(spin));
+			CheckDlgButton(IDC_NOCI_MIX_GROUND, run.noci.mixGround ? BST_CHECKED : BST_UNCHECKED);
+			for (int id : { IDC_DELTA_GUIDED_SPIN, IDC_NOCI_SPIN })
+				for (const wchar_t* spin : { L"Auto", L"Alpha", L"Beta" })
+					SendDlgItemMessage(id, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(spin));
+			SendDlgItemMessage(IDC_NOCI_SPIN, CB_SETCURSEL, run.noci.autoSpin ? 0 : run.noci.alpha ? 1 : 2);
 			SendDlgItemMessage(IDC_DELTA_GUIDED_SPIN, CB_SETCURSEL, guidedSpin);
 			for (const wchar_t* spin : { L"Alpha", L"Beta" })
 				SendDlgItemMessage(IDC_DELTA_SPIN, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(spin));
 			SendDlgItemMessage(IDC_DELTA_SPIN, CB_SETCURSEL, run.delta.alpha ? 0 : 1);
-			for (const wchar_t* track : { L"IMOM", L"MOM" })
-				SendDlgItemMessage(IDC_DELTA_TRACK, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(track));
+			for (int id : { IDC_DELTA_TRACK, IDC_NOCI_TRACK })
+				for (const wchar_t* track : { L"IMOM", L"MOM" })
+					SendDlgItemMessage(id, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(track));
+			SendDlgItemMessage(IDC_NOCI_TRACK, CB_SETCURSEL, run.noci.tracking == HartreeFock::OccupationTracking::MOM);
 			SendDlgItemMessage(IDC_DELTA_TRACK, CB_SETCURSEL, run.delta.tracking == HartreeFock::OccupationTracking::MOM);
 
 			UpdateFields();
@@ -539,7 +564,8 @@ namespace {
 				if (id == IDC_RADIO1 || id == IDC_RADIO2 || id == IDC_RADIO3 ||
 					id == IDC_RADIO4 || id == IDC_RADIO5 || id == IDC_SPECTRUM_CISD ||
 					id == IDC_SPECTRUM_EOMCCSD || id == IDC_SPECTRUM_EOMCCSD_TA_STAR || id == IDC_SPECTRUM_DELTA ||
-					id == IDC_DELTA_GUIDED || id == IDC_SHAPE_STICK || id == IDC_SHAPE_GAUSSIAN || id == IDC_SHAPE_LORENTZIAN)
+					id == IDC_SPECTRUM_NOCI || id == IDC_DELTA_GUIDED ||
+					id == IDC_SHAPE_STICK || id == IDC_SHAPE_GAUSSIAN || id == IDC_SHAPE_LORENTZIAN)
 					UpdateFields();
 
 				if (id == IDC_SPECTRUM_REPLOT && allowReplot)
@@ -581,6 +607,26 @@ namespace {
 				DDX_Text(dx, IDC_DELTA_HOLE, run.delta.holeOffset);
 				DDX_Text(dx, IDC_DELTA_PARTICLE, run.delta.particleOffset);
 				DDX_Text(dx, IDC_DELTA_ROOT, run.delta.cisRoot);
+				SetDlgItemText(IDC_NOCI_ROOTS, Options::FormatNOCIRoots(run.noci.cisRoots));
+				return;
+			}
+
+			if (method == static_cast<int>(SpectrumMethod::NOCI))
+			{
+				CString text;
+				GetDlgItemText(IDC_NOCI_ROOTS, text);
+				if (!Options::ParseNOCIRoots(text, run.noci.cisRoots))
+				{
+					AfxMessageBox(L"Enter distinct positive CIS or UCIS root numbers separated by commas, such as 1, 3, 5.");
+					dx->PrepareEditCtrl(IDC_NOCI_ROOTS);
+					dx->Fail();
+				}
+				const auto spin = SendDlgItemMessage(IDC_NOCI_SPIN, CB_GETCURSEL);
+				run.noci.autoSpin = spin == 0;
+				run.noci.alpha = spin != 2;
+				run.noci.tracking = SendDlgItemMessage(IDC_NOCI_TRACK, CB_GETCURSEL) == 0
+					? HartreeFock::OccupationTracking::IMOM : HartreeFock::OccupationTracking::MOM;
+				run.noci.mixGround = IsDlgButtonChecked(IDC_NOCI_MIX_GROUND) == BST_CHECKED;
 				return;
 			}
 
@@ -1010,6 +1056,17 @@ void CHartreeFockDoc::SetSpectrumChart()
 		cutoffMethod = L"parent energy ";
 		color = RGB(157, 41, 98);
 		break;
+	case SpectrumMethod::NOCI:
+	{
+		method.Format(L"Spin-projected NOCI (%s, %s, %s)   %s ",
+			uhf ? L"UHF" : L"RHF", run.noci.tracking == HartreeFock::OccupationTracking::MOM ? L"MOM" : L"IMOM",
+			run.noci.autoSpin ? L"Auto" : run.noci.alpha ? L"\u03b1" : L"\u03b2", uhf ? L"UCIS" : L"CIS");
+		const CString roots = Options::FormatNOCIRoots(run.noci.cisRoots);
+		if (roots.GetLength() <= 22) method += roots;
+		else method.AppendFormat(L"(%zu roots)", run.noci.cisRoots.size());
+		color = RGB(13, 110, 67);
+		break;
+	}
 	case SpectrumMethod::DeltaSCF:
 		method.Format(L"\u0394SCF (%s, %s)   %s ",
 			uhf ? L"UHF" : L"RHF", run.delta.tracking == HartreeFock::OccupationTracking::MOM ? L"MOM" : L"IMOM",
@@ -1089,7 +1146,23 @@ void CHartreeFockDoc::SetSpectrumChart()
 			m_Chart.SetYLabels(labels);
 		}
 	}
-	if (run.method == SpectrumMethod::DeltaSCF && !lines.empty())
+	if (run.method == SpectrumMethod::NOCI)
+	{
+		const double shiftEV = run.nociGroundShiftHartree * Hartree;
+		m_Chart.title.AppendFormat(L"\nS = %g   %s ground   \u0394E\u2080 = %.5f eV   Rank %zu/%zu",
+			run.nociSpin, run.noci.mixGround ? L"Mixed" : L"Fixed", std::abs(shiftEV) < 5.e-6 ? 0. : shiftEV,
+			lines.size() + 1, run.noci.cisRoots.size() + 1);
+		if (run.nociDiscarded)
+			m_Chart.title.AppendFormat(L" (%d dependent)", run.nociDiscarded);
+		if (lines.size() == 1)
+			m_Chart.title.AppendFormat(L"   %.5f eV   f = %.4g", lines.front().getEnergyEV(), lines.front().getOscillatorStrength());
+		else
+			m_Chart.title.AppendFormat(L"   %zu excited states", lines.size());
+		const auto dark = run.DarkStateCount();
+		if (dark) m_Chart.title.AppendFormat(L"   %zu dark", dark);
+		if (dark < lines.size() && peak == 0.) m_Chart.title += L" (no bright lines in range)";
+	}
+	else if (run.method == SpectrumMethod::DeltaSCF && !lines.empty())
 	{
 		const auto& line = lines.front();
 		m_Chart.title.AppendFormat(L"\nDeterminant %.5f eV   %sf = %.4g%s", line.getEnergyEV(),

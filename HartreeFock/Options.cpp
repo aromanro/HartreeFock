@@ -6,7 +6,10 @@
 #include "Basis.h"
 #include "ElectronicSpectrum.h"
 
+#include <cerrno>
 #include <climits>
+#include <cwchar>
+#include <set>
 #include <cmath>
 
 Options::Options()
@@ -62,6 +65,38 @@ Options::~Options()
 {
 }
 
+
+bool Options::ParseNOCIRoots(const CString& text, std::vector<int>& roots)
+{
+	// Preserve input order. Reject missing entries, repeated roots and overflow.
+	std::vector<int> parsed;
+	std::set<int> seen;
+	int first = 0;
+	for (;;)
+	{
+		const int comma = text.Find(L',', first);
+		CString token = comma < 0 ? text.Mid(first) : text.Mid(first, comma - first);
+		token.Trim();
+		if (token.IsEmpty() || token[0] < L'0' || token[0] > L'9') return false;
+		wchar_t* end;
+		errno = 0;
+		const long root = std::wcstol(token, &end, 10);
+		if (*end || errno == ERANGE || root <= 0 || !seen.insert(root).second) return false;
+		parsed.push_back(root);
+		if (comma < 0) break;
+		first = comma + 1;
+	}
+	roots.swap(parsed);
+	return true;
+}
+
+CString Options::FormatNOCIRoots(const std::vector<int>& roots)
+{
+	CString result;
+	for (int root : roots)
+		result.AppendFormat(result.IsEmpty() ? L"%d" : L", %d", root);
+	return result;
+}
 
 void Options::Load()
 {
@@ -123,7 +158,7 @@ void Options::Load()
 	spectrumTarget = target <= 2 ? static_cast<int>(target) : 0;
 	const int legacy = theApp.GetProfileInt(L"options", L"SpectrumTDHF", 0) == 1 ? 1 : 0;
 	const UINT method = theApp.GetProfileInt(L"options", L"SpectrumMethod", legacy);
-	spectrumMethod = method <= static_cast<UINT>(SpectrumMethod::DeltaSCF)
+	spectrumMethod = method <= static_cast<UINT>(SpectrumMethod::NOCI)
 		? static_cast<SpectrumMethod>(method) : SpectrumMethod::CIS;
 	auto nonnegative = [](const wchar_t* key) {
 		const UINT value = theApp.GetProfileInt(L"options", key, 0);
@@ -140,6 +175,12 @@ void Options::Load()
 	spectrumUseMOM = theApp.GetProfileInt(L"options", L"SpectrumUseMOM", 0) == 1;
 	spectrumEstimateSinglet = theApp.GetProfileInt(L"options", L"SpectrumEstimateSinglet", 0) == 1;
 	spectrumSpinAdaptDipole = theApp.GetProfileInt(L"options", L"SpectrumSpinAdaptDipole", 0) == 1;
+	if (!ParseNOCIRoots(theApp.GetProfileString(L"options", L"SpectrumNOCIRoots"), spectrumNOCIRoots))
+		spectrumNOCIRoots = { 1, 2, 3 };
+	spectrumNOCISpin = nonnegative(L"SpectrumNOCISpin");
+	if (spectrumNOCISpin > 2) spectrumNOCISpin = 0;
+	spectrumNOCIUseMOM = theApp.GetProfileInt(L"options", L"SpectrumNOCIUseMOM", 0) == 1;
+	spectrumNOCIMixGround = theApp.GetProfileInt(L"options", L"SpectrumNOCIMixGround", 1) != 0;
 	spectrumCutoffEV = GetDouble(L"SpectrumCutoffEV", 0.);
 	if (!std::isfinite(spectrumCutoffEV) || spectrumCutoffEV < 0.)
 		spectrumCutoffEV = 0.;
@@ -227,6 +268,10 @@ void Options::Save()
 	theApp.WriteProfileInt(L"options", L"SpectrumUseMOM", spectrumUseMOM);
 	theApp.WriteProfileInt(L"options", L"SpectrumEstimateSinglet", spectrumEstimateSinglet);
 	theApp.WriteProfileInt(L"options", L"SpectrumSpinAdaptDipole", spectrumSpinAdaptDipole);
+	theApp.WriteProfileString(L"options", L"SpectrumNOCIRoots", FormatNOCIRoots(spectrumNOCIRoots));
+	theApp.WriteProfileInt(L"options", L"SpectrumNOCISpin", spectrumNOCISpin);
+	theApp.WriteProfileInt(L"options", L"SpectrumNOCIUseMOM", spectrumNOCIUseMOM);
+	theApp.WriteProfileInt(L"options", L"SpectrumNOCIMixGround", spectrumNOCIMixGround);
 	theApp.WriteProfileBinary(L"options", L"SpectrumCutoffEV",
 		reinterpret_cast<LPBYTE>(&spectrumCutoffEV), sizeof(spectrumCutoffEV));
 	theApp.WriteProfileInt(L"options", L"SpectrumDiffuseH", spectrumDiffuseH);

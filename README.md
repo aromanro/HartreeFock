@@ -51,7 +51,7 @@ Library clients can call `HartreeFock::PostHFScanEnergy(hf, method, root)` from 
 
 ### Absorption spectra
 
-Open **Computation > Absorption spectrum** for the chosen molecule or either atom. The HF settings and electron counts select a restricted or unrestricted reference for all six methods. CIS(D) and UCIS(D) use the corrected energies with the corresponding CIS or UCIS transition dipoles.
+Open **Computation > Absorption spectrum** for the chosen molecule or either atom. The HF settings and electron counts select a restricted or unrestricted reference for all seven methods. CIS(D) and UCIS(D) use the corrected energies with the corresponding CIS or UCIS transition dipoles.
 
 Under **Calculation limits**, set **Max states** to keep the lowest positive excitation energies, including dark states. **Cutoff (eV)** includes states at or below the given energy, regardless of the display unit. Each field defaults to 0 (unlimited). If both are set, only states meeting both limits are kept.
 
@@ -107,6 +107,31 @@ For UHF, pass the UHF reference and leave `estimateSinglet` off. Set `autoSpin =
 With spin adaptation enabled, `result.spinProjection` contains the selected spin, ground and primary target spin weights, the normalized projected overlap and the signed projected partner overlap when available. `result.determinantDipole`, `result.spinSquared` and `result.overlap` retain the single-determinant values. For already relaxed occupied orbitals, `ComputeSpinProjectedTransitionDipole` in `SpinProjectedTransition.h` accepts a ground state, target and optional second target in a common AO basis.
 
 For direct SCF calculations call `StartFromOccupied` after `Init` with occupied columns orthonormal in the AO overlap metric. RHF takes one matrix and occupies pairs. UHF takes separate alpha and beta matrices, using an AO-by-zero matrix for an empty spin. Calling `Init` again clears tracking.
+
+#### Spin-projected NOCI
+
+Select **Spin-projected NOCI** under **Computation > Absorption spectrum** to mix independently relaxed ΔSCF configurations. The calculation projects the ground determinant and all targets onto **S = |Nα − Nβ| / 2**. This gives singlets for equal populations and doublets for a difference of one electron. Both the energies and the transition dipoles use the projected states.
+
+1. Enter distinct, positive **Roots** separated by commas. Count dark states, starting at 1. The dialog defaults to `1, 2, 3`. Use `1` for RHF H₂/STO-3G. For water, try `3, 5` to mix two strongly coupled configurations or `1, 2, 3, 4, 5` to include nearby states.
+2. Start with **Spin** set to **Auto** and **Track** set to **IMOM**. The solver runs one singlet CIS calculation for RHF or one spin-conserving UCIS calculation for UHF. Each root supplies a leading natural transition orbital pair for an independent unrestricted relaxation. **Alpha** or **Beta** selects the promoted electron's spin. The electron counts determine the projected spin.
+3. Leave **Mix ground state** checked to diagonalize the entire projected Hamiltonian. Clear it to hold the normalized projected HF state fixed and mix only the components orthogonal to it. A fixed UHF reference can still shift in energy under spin projection.
+4. Choose **Calculate**. The chart reports the ground energy shift relative to HF and the rank of the projected basis, including the ground state. For example, **Rank 2/3** means that only one independent excitation remains. The dialog saves NOCI settings separately from single-target ΔSCF.
+
+Input roots select starting orbitals. Output lines are ordered by the final excitation energies and can exchange character and intensity. The solver builds overlap, Hamiltonian and dipole matrices for every pair of determinants, removes numerically dependent directions and solves the generalized eigenproblem. Signed dipole amplitudes are combined before computing oscillator strengths. The number of pairs grows quadratically with the number of targets. The integral transformation processes one pair at a time and stores up to fourth-order tensors in the electron count. Start with a few relevant roots. Accuracy depends on which configurations are included and how well they relax.
+
+For the numerical library, include `NOCI.h` and pass a converged RHF or UHF reference.
+
+```cpp
+HartreeFock::NOCIOptions options;
+options.cisRoots = { 3, 5 };
+options.mixGround = true;
+const auto result = HartreeFock::CalculateNOCI(hf, options);
+const auto& lines = result.spectrum.transitions;
+```
+
+Use `CalculateNOCIFromTargets` with a vector of `DeltaSCFOptions` to combine manual and guided promotions or choose spins per target. The result retains the occupied orbitals, projected matrices and total energies. The columns of `coefficients` obey CᵀSC = I. Their squared entries alone cannot be interpreted as probabilities in a nonorthogonal basis. The overlap cutoff defaults to `1e-8` times the larger of 1 and the largest eigenvalue of the normalized, active overlap matrix.
+
+The CTest case `hartreefock_noci_water` checks water at 0.95784 Å and 104.508° with d-aug-cc-pVDZ. The five-root calculation with ground-state mixing gives a first line at 6.28790 eV with oscillator strength 0.05195. The test compares energies and strengths against an independent numerical calculation for both ground-state options. To run it directly, pass `HartreeFock/sto3g.txt --noci-water` to the numerical test executable from the repository root.
 
 #### Coupled-cluster spectra
 
@@ -250,7 +275,7 @@ https://github.com/CrawfordGroup/ProgrammingProjects
 
 Projects for MP2, DIIS, CCSD(T), CIS and TDHF/RPA are implemented.
 DIIS, MP2, CIS and TDHF are implemented for both the restricted and unrestricted methods.
-The absorption spectrum supports CIS, TDHF, CIS(D), EOM-CCSD and EOM-CCSD(T)(a)* for both references.
+The absorption spectrum supports CIS, TDHF, CIS(D), EOM-CCSD, EOM-CCSD(T)(a)*, ΔSCF and spin-projected NOCI for both references.
 
 Projects 1 and 2 are not implemented here, maybe I'll add a python workbook for those in the python repository, 3 was already implemented obviously before finding this.
 Project 7 is also not implemented, also 9 and 13.

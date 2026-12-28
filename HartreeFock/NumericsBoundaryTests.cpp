@@ -22,6 +22,8 @@
 #include "EOMTriples.h"
 #include "BiorthogonalTransitionTests.h"
 #include "SpinProjectedTransitionTests.h"
+#include "NOCIKernelTests.h"
+#include "NOCITests.h"
 #include "DeltaSCFTests.h"
 #include "OrthonormalSCFTests.h"
 #include "GroundTriplesTests.h"
@@ -2675,6 +2677,12 @@ int main(int argc, char** argv)
 			std::cout << "Diffuse water RHF, CIS, TDHF and CIS(D) passed\n";
 			return 0;
 		}
+		if (argc == 3 && std::string(argv[2]) == "--noci-water") {
+			auto water = diffuseWater(sto.parent_path(), 0);
+			NOCITests::water(water);
+			std::cout << "Water spin-projected NOCI, mixed and fixed ground tests passed\n";
+			return 0;
+		}
 		if (argc == 3 && std::string(argv[2]) == "--delta-cis-water") {
 			auto water = diffuseWater(sto.parent_path(), 0);
 			checkGuidedDeltaSCFWater(water, false);
@@ -2706,6 +2714,7 @@ int main(int argc, char** argv)
 		checkEOMDavidson();
 		checkBiorthogonalTransitions();
 		checkSpinProjectedTransitions();
+		checkNOCIKernels(basis);
 		checkOccupationTracking();
 		checkDeltaSCFRelaxation(basis);
 		checkEOMWater(basis);
@@ -2829,6 +2838,7 @@ int main(int argc, char** argv)
 			throw std::runtime_error("Expected one H2 CIS singlet");
 
 		const auto& line = cisSpectrum.transitions.front();
+		NOCITests::hydrogen(rhf, line);
 
 		if (line.lowerState != 0 || line.upperState != 1 ||
 			!(std::abs(line.energy - 0.94742258) < 1e-7 &&
@@ -2955,6 +2965,7 @@ int main(int argc, char** argv)
 				throw std::runtime_error("Incorrect H2 UCIS spin");
 
 			checkGuidedDeltaSCFHydrogen(uhf, uSpec);
+			NOCITests::unrestrictedHydrogen(uhf, brightLine);
 			const auto td = ucis.getUTDHFSpectrum();
 
 			if (td.reference.type != Spectral::SpectrumReference::Type::UHF || td.transitions.size() != 2 ||
@@ -3179,7 +3190,10 @@ int main(int argc, char** argv)
 				if (uSpec.transitions.size() != static_cast<std::size_t>(m - skipped))
 					throw std::runtime_error("Incorrect open-shell UCIS line count");
 
-				if (z == 1) checkGuidedDeltaSCFChain(u, uSpec);
+				if (z == 1) {
+					checkGuidedDeltaSCFChain(u, uSpec);
+					NOCITests::chain(u);
+				}
 				// Exclude boron's two zero modes from the selectable roots.
 				if (skipped) checkInvalidDeltaSCFRoot(u, m - skipped + 1);
 
@@ -3520,6 +3534,7 @@ int main(int argc, char** argv)
 
 			const auto& tr = uSpec.transitions.front();
 			checkDeltaSCFIon(one, molecule, tr);
+			NOCITests::ion(one, tr);
 			for (bool star : { false, true }) {
 				const auto lines = HartreeFock::EOMCCSD(one).spectrum({}, star);
 				if (!(lines.transitions.size() == 1 &&
@@ -3669,7 +3684,7 @@ int main(int argc, char** argv)
 			}
 		}
 
-		std::cout << "Allocation, RHF/UHF, MP2, CIS/UCIS, CIS(D)/UCIS(D), CCSD, CCSD(T), post-HF scans, EOM-CCSD, EOM-CCSD(T)(a)*, TDHF/UTDHF, Delta-SCF, MOM/IMOM, ChemUtils, Spectral, and GaussianOrbital derivative tests passed\n";
+		std::cout << "Allocation, RHF/UHF, MP2, CIS/UCIS, CIS(D)/UCIS(D), CCSD, CCSD(T), post-HF scans, EOM-CCSD, EOM-CCSD(T)(a)*, TDHF/UTDHF, Delta-SCF, spin-projected NOCI, MOM/IMOM, ChemUtils, Spectral, and GaussianOrbital derivative tests passed\n";
 		return 0;
 	}
 	catch (const std::exception& e) {

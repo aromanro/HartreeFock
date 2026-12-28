@@ -51,6 +51,8 @@ add_library(hartreefock_numerics STATIC
   EOMTriples.cpp
   BiorthogonalTransition.cpp
   SpinProjectedTransition.cpp
+  NOCIKernel.cpp
+  NOCI.cpp
   OccupationTracking.cpp
   CISInitialGuess.cpp
   DeltaSCF.cpp
@@ -76,4 +78,5 @@ if(BUILD_TESTING)
   target_link_libraries(hartreefock_boundary_tests PRIVATE HartreeFock::Numerics)
   add_test(NAME hartreefock_boundary COMMAND hartreefock_boundary_tests "${CMAKE_CURRENT_SOURCE_DIR}/sto3g.txt")
   add_test(NAME hartreefock_eom_chplus COMMAND hartreefock_boundary_tests "${CMAKE_CURRENT_SOURCE_DIR}/sto3g.txt" --eom-chplus)
+  add_test(NAME hartreefock_noci_water COMMAND hartreefock_boundary_tests "${CMAKE_CURRENT_SOURCE_DIR}/sto3g.txt" --noci-water)
 endif()

@@ -4,9 +4,10 @@
 #include "PostHF.h"
 
 #include <cfloat>
+#include <vector>
 
 // Values match the dialog's radio order and the saved SpectrumMethod setting.
-enum class SpectrumMethod { CIS = 0, TDHF = 1, CISD = 2, EOMCCSD = 3, EOMCCSDTaStar = 4, DeltaSCF = 5 }; // CISD means CIS(D) here.
+enum class SpectrumMethod { CIS = 0, TDHF = 1, CISD = 2, EOMCCSD = 3, EOMCCSDTaStar = 4, DeltaSCF = 5, NOCI = 6 }; // CISD means CIS(D) here.
 
 class Options
 {
@@ -99,6 +100,12 @@ public:
 	bool spectrumUseMOM = false;     // false uses a fixed reference (IMOM)
 	bool spectrumEstimateSinglet = false;
 	bool spectrumSpinAdaptDipole = false;
+	std::vector<int> spectrumNOCIRoots{ 1, 2, 3 };
+	int spectrumNOCISpin = 0;        // 0 auto, 1 alpha, 2 beta
+	bool spectrumNOCIUseMOM = false;
+	bool spectrumNOCIMixGround = true;
+	static bool ParseNOCIRoots(const CString& text, std::vector<int>& roots);
+	static CString FormatNOCIRoots(const std::vector<int>& roots);
 	bool spectrumDiffuseH = false;
 	double spectrumBondAngstrom = 0.; // 0 uses the scan minimum
 	int spectrumUnit = 0;            // Spectral::SpectrumUnit, defaults to eV

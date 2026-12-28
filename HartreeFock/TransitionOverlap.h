@@ -1,6 +1,8 @@
 #pragma once
 
 #include "HartreeFockEigenABI.h"
+#include "Vector3D.h"
+#include <atomic>
 
 // Internal helpers shared by collinear and spin-rotated determinants.
 namespace HartreeFock::TransitionDetail {
@@ -15,7 +17,22 @@ namespace HartreeFock::TransitionDetail {
 
         Eigen::MatrixXd u, v;
         Eigen::VectorXd sigma, cofactor;
-        double determinant;
+        double determinant, phase;
     };
+
+    // Occupied-space operators before spin rotation. Empty core/repulsion
+    // matrices omit the energy. Empty positions request the overlap alone.
+    struct PairOperators {
+        Eigen::MatrixXd metric, x, y, z, core, repulsion;
+        double constant = 0.;
+    };
+
+    struct ProjectedPair {
+        double overlap = 0., hamiltonian = 0.;
+        Vector3D<double> dipole;
+    };
+
+    ProjectedPair projectPair(const PairOperators& op, Eigen::Index alpha,
+        const std::atomic_bool* cancel);
 
 }

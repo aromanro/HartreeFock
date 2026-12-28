@@ -51,7 +51,7 @@ namespace HartreeFock {
             // contribute a sign, including when a singular value vanishes.
             u = svd.matrixU();
             v = svd.matrixV();
-            const double phase = std::copysign(1., u.determinant() * v.determinant());
+            phase = std::copysign(1., u.determinant() * v.determinant());
             sigma = svd.singularValues();
 
             // Signed products omitting k. Division by sigma[k] would destroy

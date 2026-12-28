@@ -102,17 +102,37 @@ namespace HartreeFock {
                     pair = std::move(beta);
             }
             if (pair.weight < 1.e-12)
-                throw std::invalid_argument("The selected CIS state has no significant amplitude for this spin. Try Auto or a different root.");
+                throw std::invalid_argument("CIS root " + std::to_string(root) +
+                    " has no significant amplitude for this spin. Try Auto or a different root.");
             pair.energyHartree = solver.eigenvalues()[k];
             return pair;
         }
+
+        std::vector<CISInitialGuess> selectPairs(const HartreeFockAlgorithm& hf,
+            const SpinOrbitalSpace& space, const CISAmplitudeMap& map, const CISRoots& roots,
+            const std::vector<CISGuessRequest>& requests, const MatrixXd& positions)
+        {
+            std::vector<CISInitialGuess> result;
+            result.reserve(requests.size());
+            for (const auto& request : requests) {
+                if (hf.terminate) throw std::runtime_error("CIS initialization cancelled.");
+                try {
+                    result.push_back(selectPair(space, map, roots, request.root, request.spin, positions));
+                } catch (const std::runtime_error& error) {
+                    throw std::runtime_error("CIS root " + std::to_string(request.root) + ": " + error.what());
+                }
+            }
+            return result;
+        }
     }
 
-    CISInitialGuess MakeCISInitialGuess(const RestrictedHartreeFock& hf, int root, std::optional<Spin> spin)
+    std::vector<CISInitialGuess> MakeCISInitialGuesses(const RestrictedHartreeFock& hf,
+        const std::vector<CISGuessRequest>& requests)
     {
+        if (requests.empty()) return {};
         const SpinOrbitalSpace space(hf);
         const Eigen::Index n = hf.numberOfOrbitals, no = hf.nrOccupiedLevels;
-        checkRoot(root, no * (n - no));
+        for (const auto& request : requests) checkRoot(request.root, no * (n - no));
         if (hf.C.rows() != n || hf.C.cols() != n || !hf.C.allFinite() ||
             hf.h.rows() != n || hf.h.cols() != n || !hf.h.allFinite())
             throw std::invalid_argument("Invalid RHF orbitals or core Hamiltonian for CIS.");
@@ -120,22 +140,39 @@ namespace HartreeFock {
         if (!cis.Init() || hf.terminate) throw std::runtime_error("CIS initialization cancelled.");
         const CISRoots roots(cis.getSpinAdaptedCISSinglet(), CISRoots::Channel::Singlet);
         if (hf.terminate) throw std::runtime_error("CIS initialization cancelled.");
-        return selectPair(space, CISAmplitudeMap(space, cis), roots, root, spin,
+        return selectPairs(hf, space, CISAmplitudeMap(space, cis), roots, requests,
             hf.AtomicSymmetryActive() ? cis.getOccupiedVirtualPositionMatrix() : MatrixXd{});
+    }
+
+    std::vector<CISInitialGuess> MakeCISInitialGuesses(const UnrestrictedHartreeFock& hf,
+        const std::vector<CISGuessRequest>& requests)
+    {
+        if (requests.empty()) return {};
+        const SpinOrbitalSpace space(hf);
+        const Eigen::Index n = hf.numberOfOrbitals, na = hf.nrOccupiedLevelsPlus, nb = hf.nrOccupiedLevelsMinus;
+        const auto up = na * (n - na), down = nb * (n - nb);
+        for (const auto& request : requests) {
+            checkRoot(request.root, up + down);
+            if (request.spin && (*request.spin == Spin::Alpha ? up : down) == 0)
+                throw std::invalid_argument("UCIS root " + std::to_string(request.root) +
+                    " has no occupied-to-virtual promotion for the selected spin. Try Auto.");
+        }
+        const UnrestrictedConfigurationInteractionSingles cis(hf);
+        const CISRoots roots(cis.getUCISMatrix(), CISRoots::Channel::Unrestricted);
+        if (hf.terminate) throw std::runtime_error("UCIS initialization cancelled.");
+        return selectPairs(hf, space, CISAmplitudeMap(space, cis), roots, requests,
+            hf.AtomicSymmetryActive() ? cis.getOccupiedVirtualPositionMatrix() : MatrixXd{});
+    }
+
+    CISInitialGuess MakeCISInitialGuess(const RestrictedHartreeFock& hf, int root, std::optional<Spin> spin)
+    {
+        auto guesses = MakeCISInitialGuesses(hf, { { root, spin } });
+        return std::move(guesses.front());
     }
 
     CISInitialGuess MakeCISInitialGuess(const UnrestrictedHartreeFock& hf, int root, std::optional<Spin> spin)
     {
-        const SpinOrbitalSpace space(hf);
-        const Eigen::Index n = hf.numberOfOrbitals, na = hf.nrOccupiedLevelsPlus, nb = hf.nrOccupiedLevelsMinus;
-        const auto up = na * (n - na), down = nb * (n - nb);
-        checkRoot(root, up + down);
-        if (spin && (*spin == Spin::Alpha ? up : down) == 0)
-            throw std::invalid_argument("No occupied-to-virtual promotion exists for the selected spin. Try Auto.");
-        const UnrestrictedConfigurationInteractionSingles cis(hf);
-        const CISRoots roots(cis.getUCISMatrix(), CISRoots::Channel::Unrestricted);
-        if (hf.terminate) throw std::runtime_error("UCIS initialization cancelled.");
-        return selectPair(space, CISAmplitudeMap(space, cis), roots, root, spin,
-            hf.AtomicSymmetryActive() ? cis.getOccupiedVirtualPositionMatrix() : MatrixXd{});
+        auto guesses = MakeCISInitialGuesses(hf, { { root, spin } });
+        return std::move(guesses.front());
     }
 }

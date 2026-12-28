@@ -3,6 +3,7 @@
 #include "SpinOrbital.h"
 #include <Eigen/Core>
 #include <optional>
+#include <vector>
 
 namespace HartreeFock {
     class RestrictedHartreeFock;
@@ -16,6 +17,17 @@ namespace HartreeFock {
         double weight = 0.;
         double energyHartree = 0.;
     };
+
+    struct CISGuessRequest {
+        int root;
+        std::optional<Spin> spin;
+    };
+
+    // One diagonalization per reference. Returned pairs follow request order.
+    std::vector<CISInitialGuess> MakeCISInitialGuesses(const RestrictedHartreeFock& hf,
+        const std::vector<CISGuessRequest>& requests);
+    std::vector<CISInitialGuess> MakeCISInitialGuesses(const UnrestrictedHartreeFock& hf,
+        const std::vector<CISGuessRequest>& requests);
 
     // One-based positive root number, including dark states. Omitting spin
     // selects the strongest single pair across the two spin channels.

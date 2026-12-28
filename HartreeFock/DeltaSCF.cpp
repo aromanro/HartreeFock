@@ -8,6 +8,7 @@
 #include <cmath>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace HartreeFock {
@@ -118,7 +119,7 @@ namespace HartreeFock {
             return weight;
         }
 
-        double spinSquared(const Target& state)
+        double spinSquared(const UnrestrictedHartreeFock& state)
         {
             const double spin = UnrestrictedConfigurationInteractionSingles(state).getGroundStateSpinSquared();
             if (!std::isfinite(spin)) throw std::runtime_error("Invalid Delta-SCF spin expectation");
@@ -155,82 +156,177 @@ namespace HartreeFock {
             result.tripletEnergyHartree = tripletGap;
             result.singletEnergyHartree = singletGap;
         }
+
+        struct Parent {
+            const HartreeFockAlgorithm& hf;
+            Spectral::SpectrumReference ref;
+            const RestrictedHartreeFock* rhf;
+            const UnrestrictedHartreeFock* uhf;
+
+            explicit Parent(const HartreeFockAlgorithm& parent)
+                : hf(parent), ref(ElectronicSpectrum::captureReference(parent)),
+                rhf(dynamic_cast<const RestrictedHartreeFock*>(&parent)),
+                uhf(dynamic_cast<const UnrestrictedHartreeFock*>(&parent))
+            {
+                if (!rhf && !uhf) throw std::invalid_argument("Unsupported Delta-SCF reference");
+                // The general SCF drivers can clamp occupations to fit a small basis.
+                // A promotion must preserve the actual electron count of the system.
+                const auto& mol = *hf.integralsRepository.getMolecule();
+                const auto nAlpha = rhf ? rhf->nrOccupiedLevels : uhf->nrOccupiedLevelsPlus;
+                const auto nBeta = rhf ? rhf->nrOccupiedLevels : uhf->nrOccupiedLevelsMinus;
+                if (nAlpha + nBeta != mol.ElectronsNumber() ||
+                    ((mol.alphaElectrons || mol.betaElectrons) &&
+                        (nAlpha != mol.alphaElectrons || nBeta != mol.betaElectrons)))
+                    throw std::invalid_argument("Delta-SCF requires a reference with the requested electron and spin counts.");
+            }
+
+            const MatrixXd& coefficients(bool alpha) const
+            {
+                return rhf ? rhf->C : (alpha ? uhf->Cplus : uhf->Cminus);
+            }
+
+            OccupiedDeterminant ground() const
+            {
+                return { occupied(coefficients(true), ref.occupiedAlpha),
+                    occupied(coefficients(false), ref.occupiedBeta) };
+            }
+
+            std::vector<CISInitialGuess> guesses(const std::vector<DeltaSCFOptions>& targets) const
+            {
+                std::vector<CISGuessRequest> requests;
+                for (const auto& options : targets) {
+                    if (!options.cisGuided) continue;
+                    std::optional<Spin> spin;
+                    if (!options.autoSpin) spin = options.alpha ? Spin::Alpha : Spin::Beta;
+                    requests.push_back({ options.cisRoot, spin });
+                }
+                return rhf ? MakeCISInitialGuesses(*rhf, requests) : MakeCISInitialGuesses(*uhf, requests);
+            }
+        };
+
+        // Keep the seeding information only while checking the promoted state
+        // and any optional spin partners. The retained configurations contain
+        // just the occupied columns and scalar diagnostics.
+        struct Relaxation {
+            RelaxedDeterminant state;
+            MatrixXd c;
+            const VectorXd* eps = nullptr;
+            OccupiedDeterminant seed;
+            Spectral::SpectrumReference excitedReference;
+            double holeWeight, particleWeight;
+
+            Relaxation(const Parent& parent, const DeltaSCFOptions& options, const CISInitialGuess* guess)
+            {
+                const auto& hf = parent.hf;
+                const auto& ref = parent.ref;
+                if (hf.terminate) throw std::runtime_error("Delta-SCF calculation cancelled");
+                state.alpha = guess ? guess->spin == Spin::Alpha : options.alpha;
+                const auto& selected = state.alpha ? ref.occupiedAlpha : ref.occupiedBeta;
+                c = parent.coefficients(state.alpha);
+                if (guess) {
+                    state.cisRoot = options.cisRoot;
+                    state.cisPairWeight = guess->weight;
+                    state.cisEnergyHartree = guess->energyHartree;
+                    state.hole = placeOrbital(c, guess->hole);
+                    state.particle = placeOrbital(c, guess->particle);
+                } else {
+                    eps = parent.rhf ? &parent.rhf->eigenvals :
+                        (state.alpha ? &parent.uhf->eigenvalsplus : &parent.uhf->eigenvalsminus);
+                    state.hole = orbital(selected, *eps, true, options.holeOffset);
+                    state.particle = orbital(selected, *eps, false, options.particleOffset);
+                }
+
+                auto up = ref.occupiedAlpha, down = ref.occupiedBeta;
+                auto& promoted = state.alpha ? up : down;
+                promoted[state.hole] = false;
+                promoted[state.particle] = true;
+                seed = { occupied(state.alpha ? c : parent.coefficients(true), up),
+                    occupied(state.alpha ? parent.coefficients(false) : c, down) };
+                Target target(hf, seed.alpha, seed.beta, options.tracking);
+                state.energyHartree = target.optimize();
+                excitedReference = ElectronicSpectrum::captureReference(target);
+                const double gap = state.energyHartree - ref.energyHartree;
+                if (!std::isfinite(gap) || gap <= 0.)
+                    throw std::runtime_error("Delta-SCF excitation energy must be positive. Check the reference and promotion.");
+
+                state.occupied = { occupied(target.Cplus, target.occupiedPlus),
+                    occupied(target.Cminus, target.occupiedMinus) };
+                const auto& finalOccupied = state.alpha ? state.occupied.alpha : state.occupied.beta;
+                const auto& S = hf.GetOverlapMatrix().matrix;
+                holeWeight = character(c, eps, selected, S, finalOccupied, state.hole);
+                particleWeight = character(c, eps, selected, S, finalOccupied, state.particle);
+                state.spinSquared = spinSquared(target);
+            }
+        };
+    }
+
+    std::vector<RelaxedDeterminant> RelaxDeltaSCFTargets(const HartreeFockAlgorithm& hf,
+        const std::vector<DeltaSCFOptions>& targets)
+    {
+        const Parent parent(hf);
+        std::vector<RelaxedDeterminant> states;
+        states.reserve(targets.size() + 1);
+        RelaxedDeterminant ground;
+        ground.occupied = parent.ground();
+        ground.energyHartree = parent.ref.energyHartree;
+        ground.spinSquared = parent.rhf ? 0. : spinSquared(*parent.uhf);
+        states.push_back(std::move(ground));
+
+        // Construct all requested NTOs from the same eigensystem and release
+        // the CIS workspace before allocating the first excited SCF worker.
+        const auto guesses = parent.guesses(targets);
+        std::size_t next = 0;
+        for (const auto& options : targets) {
+            const auto* guess = options.cisGuided ? &guesses.at(next++) : nullptr;
+            const std::string label = options.cisGuided
+                ? "CIS root " + std::to_string(options.cisRoot)
+                : "Manual target " + std::to_string(states.size());
+            try {
+                states.push_back(Relaxation(parent, options, guess).state);
+            } catch (const std::invalid_argument& error) {
+                throw std::invalid_argument(label + ": " + error.what());
+            } catch (const std::runtime_error& error) {
+                if (hf.terminate) throw;
+                throw std::runtime_error(label + ": " + error.what());
+            }
+        }
+        if (hf.terminate) throw std::runtime_error("Delta-SCF calculation cancelled");
+        return states;
     }
 
     DeltaSCFResult CalculateDeltaSCF(const HartreeFockAlgorithm& hf, const DeltaSCFOptions& options)
     {
-        DeltaSCFResult result;
-        auto& ref = result.spectrum.reference;
-        ref = ElectronicSpectrum::captureReference(hf);
-        const auto* rhf = dynamic_cast<const RestrictedHartreeFock*>(&hf);
-        const auto* uhf = dynamic_cast<const UnrestrictedHartreeFock*>(&hf);
-        if (!rhf && !uhf) throw std::invalid_argument("Unsupported Delta-SCF reference");
-        // The general SCF drivers can clamp occupations to fit a small basis.
-        // A promotion must preserve the actual electron count of the system.
-        const auto& mol = *hf.integralsRepository.getMolecule();
-        const auto nAlpha = rhf ? rhf->nrOccupiedLevels : uhf->nrOccupiedLevelsPlus;
-        const auto nBeta = rhf ? rhf->nrOccupiedLevels : uhf->nrOccupiedLevelsMinus;
-        if (nAlpha + nBeta != mol.ElectronsNumber() ||
-            ((mol.alphaElectrons || mol.betaElectrons) &&
-                (nAlpha != mol.alphaElectrons || nBeta != mol.betaElectrons)))
-            throw std::invalid_argument("Delta-SCF requires a reference with the requested electron and spin counts.");
-        if (options.estimateSinglet && !rhf)
+        const Parent parent(hf);
+        if (options.estimateSinglet && !parent.rhf)
             throw std::invalid_argument("The Delta-SCF singlet estimate requires a closed-shell RHF reference.");
 
-        const auto& ca = rhf ? rhf->C : uhf->Cplus;
-        const auto& cb = rhf ? rhf->C : uhf->Cminus;
-        MatrixXd rotated;
-        const VectorXd* eps = nullptr;
-        if (options.cisGuided) {
-            std::optional<Spin> spin;
-            if (!options.autoSpin) spin = options.alpha ? Spin::Alpha : Spin::Beta;
-            const auto guess = rhf ? MakeCISInitialGuess(*rhf, options.cisRoot, spin)
-                                   : MakeCISInitialGuess(*uhf, options.cisRoot, spin);
-            result.alpha = guess.spin == Spin::Alpha;
-            result.cisPairWeight = guess.weight;
-            result.cisEnergyHartree = guess.energyHartree;
-            rotated = result.alpha ? ca : cb;
-            result.hole = placeOrbital(rotated, guess.hole);
-            result.particle = placeOrbital(rotated, guess.particle);
-        } else {
-            result.alpha = options.alpha;
-            eps = rhf ? &rhf->eigenvals : (result.alpha ? &uhf->eigenvalsplus : &uhf->eigenvalsminus);
-            const auto& mask = result.alpha ? ref.occupiedAlpha : ref.occupiedBeta;
-            result.hole = orbital(mask, *eps, true, options.holeOffset);
-            result.particle = orbital(mask, *eps, false, options.particleOffset);
-        }
-
-        const auto& c = options.cisGuided ? rotated : (result.alpha ? ca : cb);
-        const auto& selected = result.alpha ? ref.occupiedAlpha : ref.occupiedBeta;
-        auto up = ref.occupiedAlpha, down = ref.occupiedBeta;
-        auto& promoted = result.alpha ? up : down;
-        promoted[result.hole] = false;
-        promoted[result.particle] = true;
-        const OccupiedDeterminant seed{ occupied(result.alpha ? c : ca, up),
-            occupied(result.alpha ? cb : c, down) };
-        Target target(hf, seed.alpha, seed.beta, options.tracking);
-        const double gap = target.optimize() - ref.energyHartree;
-        result.excitedReference = ElectronicSpectrum::captureReference(target);
-        const OccupiedDeterminant ground{ occupied(ca, ref.occupiedAlpha), occupied(cb, ref.occupiedBeta) };
-        const OccupiedDeterminant excited{ occupied(target.Cplus, target.occupiedPlus),
-            occupied(target.Cminus, target.occupiedMinus) };
+        const auto guesses = parent.guesses({ options });
+        const Relaxation relaxed(parent, options, options.cisGuided ? &guesses.front() : nullptr);
+        const auto& state = relaxed.state;
+        const auto& excited = state.occupied;
+        const auto ground = parent.ground();
         const auto& S = hf.GetOverlapMatrix().matrix;
         const auto& r = hf.GetMomentMatrix();
         const auto transition = ComputeBiorthogonalTransitionDipole(
             ground.alpha, ground.beta, excited.alpha, excited.beta,
             S, r.matrix, r.matrixY, r.matrixZ);
-        if (!std::isfinite(gap) || gap <= 0.)
-            throw std::runtime_error("Delta-SCF excitation energy must be positive. Check the reference and promotion.");
 
-        const auto& finalOccupied = result.alpha ? excited.alpha : excited.beta;
-        result.holeWeight = character(c, eps, selected, S, finalOccupied, result.hole);
-        result.particleWeight = character(c, eps, selected, S, finalOccupied, result.particle);
-        result.spinSquared = spinSquared(target);
+        DeltaSCFResult result;
+        result.spectrum.reference = parent.ref;
+        result.excitedReference = relaxed.excitedReference;
+        result.alpha = state.alpha;
+        result.hole = state.hole;
+        result.particle = state.particle;
+        result.cisPairWeight = state.cisPairWeight;
+        result.cisEnergyHartree = state.cisEnergyHartree;
+        result.holeWeight = relaxed.holeWeight;
+        result.particleWeight = relaxed.particleWeight;
+        result.spinSquared = state.spinSquared;
         result.overlap = transition.overlap;
         result.determinantDipole = transition.dipole;
 
         Spectral::ElectronicTransition line;
-        line.energy = gap;
+        line.energy = state.energyHartree - parent.ref.energyHartree;
         line.transitionDipole = transition.dipole;
         if (options.spinAdaptDipole) {
             std::optional<OccupiedDeterminant> partner;
@@ -238,16 +334,16 @@ namespace HartreeFock {
             // Relax it independently, preserving the NTO direction for guided
             // runs. At nonzero M the spin reversal changes the populations,
             // so only the spin-rotation expansion enters the projection.
-            if (nAlpha == nBeta) {
-                Target mirror(hf, seed.beta, seed.alpha, options.tracking);
-                const double mirrorGap = mirror.optimize() - ref.energyHartree;
-                if (std::abs(mirrorGap - gap) > 1.e-6)
+            if (ground.alpha.cols() == ground.beta.cols()) {
+                Target mirror(hf, relaxed.seed.beta, relaxed.seed.alpha, options.tracking);
+                if (std::abs(mirror.optimize() - state.energyHartree) > 1.e-6)
                     throw std::runtime_error("Delta-SCF spin partners converged to different energies.");
                 partner = OccupiedDeterminant{ occupied(mirror.Cplus, mirror.occupiedPlus),
                     occupied(mirror.Cminus, mirror.occupiedMinus) };
                 const auto& mirrored = result.alpha ? partner->beta : partner->alpha;
-                character(c, eps, selected, S, mirrored, result.hole);
-                character(c, eps, selected, S, mirrored, result.particle);
+                const auto& selected = result.alpha ? parent.ref.occupiedAlpha : parent.ref.occupiedBeta;
+                character(relaxed.c, relaxed.eps, selected, S, mirrored, result.hole);
+                character(relaxed.c, relaxed.eps, selected, S, mirrored, result.particle);
             }
             const auto projected = ComputeSpinProjectedTransitionDipole(ground, excited,
                 S, r.matrix, r.matrixY, r.matrixZ, partner ? &*partner : nullptr, &hf.terminate);
@@ -261,7 +357,7 @@ namespace HartreeFock {
         result.spectrum.transitions.push_back(line);
         if (options.estimateSinglet) {
             try {
-                estimateSinglet(*rhf, c, eps, options.tracking, result);
+                estimateSinglet(*parent.rhf, relaxed.c, relaxed.eps, options.tracking, result);
             } catch (const std::runtime_error& error) {
                 if (hf.terminate) throw;
                 throw std::runtime_error(std::string("Singlet estimate failed. ") + error.what() +
