@@ -29,6 +29,7 @@ protected: // create from serialization only
 
 private:
 	BasisSets::Library bases;
+	double scanSpacing = 0.; // Original grid, independent of later chart bounds.
 
 // Attributes
 public:

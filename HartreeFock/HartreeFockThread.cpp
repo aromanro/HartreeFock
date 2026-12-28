@@ -8,9 +8,7 @@
 
 #include "RestrictedHartreeFock.h"
 #include "UnrestrictedHartreeFock.h"
-#include "RestrictedConfigurationIInteractionSingles.h"
-#include "UnrestrictedConfigurationInteractionSingles.h"
-#include "EOMCCSD.h"
+#include "PostHF.h"
 
 #include "HartreeFockThread.h"
 #include "HartreeFockDoc.h"
@@ -84,7 +82,9 @@ bool HartreeFockThread::SetAlgorithm(bool restricted)
 	next->initGuess = opt.initialGuess;
 	next->integralsRepository.SetUseLotsOfMemory(opt.useLotsOfMemory);
 	next->maxDIISiterations = opt.maxDIISiterations;
+	next->useOrthonormalBasis = opt.useOrthonormalBasis;
 	next->UseDIIS = opt.useDIIS;
+	next->enforceAtomicSymmetry = opt.enforceAtomicSymmetry;
 	next->normalIterAfterDIIS = opt.normalIterAfterDIIS;
 
 	// Only the worker replaces the solver. Terminate must signal the active
@@ -109,8 +109,14 @@ void HartreeFockThread::Calculate() noexcept
 				run.spectrum.lineShape = static_cast<Shape>(opt.spectrumLineShape);
 				run.spectrum.fwhmHartree = run.spectrum.lineShape == Shape::Stick
 					? 0. : opt.spectrumFwhmEV / Hartree;
+				// Keep the target energy on an automatic axis even for a forbidden
+				// promotion. Don't magnify numerical noise into a broadened peak.
+				double maxEV = run.maxEV;
+				if (run.IsDarkDelta() && !maxEV)
+					maxEV = 1.06 * (std::max)(run.minEV, run.spectrum.transitions.front().getEnergyEV());
 				run.plot = run.spectrum.absorptionPlot(static_cast<Spectral::SpectrumUnit>(opt.spectrumUnit),
-					{ run.minEV, run.maxEV }, &terminate);
+					{ run.minEV, maxEV }, &terminate);
+				if (run.IsDarkDelta()) run.plot.points.clear();
 
 				// The GDI+ chart stores coordinates as floats.
 				const auto& range = run.plot.range;
@@ -124,8 +130,12 @@ void HartreeFockThread::Calculate() noexcept
 		}
 		else {
 			Scan();
-			if (!terminate && computeFirstAtom) firstAtomEnergy = ComputeAtom(atom1);
-			if (!terminate && computeSecondAtom) secondAtomEnergy = ComputeAtom(atom2);
+			// A vertical excitation has no separated-atom binding reference.
+			if (!opt.ExcitationScan())
+			{
+				if (!terminate && computeFirstAtom) firstAtomEnergy = ComputeAtom(atom1);
+				if (!terminate && computeSecondAtom) secondAtomEnergy = ComputeAtom(atom2);
+			}
 		}
 	}
 	catch (const std::exception& e) {
@@ -193,6 +203,20 @@ void HartreeFockThread::ApproachStart(const BondLengthScan& scan)
 	}
 }
 
+double HartreeFockThread::CalculatePoint()
+{
+	const double energy = algorithm->Calculate();
+	if (terminate || !opt.computePostHF) return energy;
+	try {
+		return HartreeFock::PostHFScanEnergy(*algorithm, opt.postHFmethod, opt.postHFRoot);
+	}
+	catch (const std::domain_error& e) {
+		// A singular denominator can be specific to one geometry. Structural
+		// failures such as a CC workspace limit still stop the entire scan.
+		throw std::runtime_error(e.what());
+	}
+}
+
 void HartreeFockThread::Scan()
 {
 	const auto scan = opt.GetBondScan();
@@ -212,7 +236,7 @@ void HartreeFockThread::Scan()
 
 		double result = 0;
 		try {
-			result = algorithm->CalculateWithOptionalMp2(opt.computePostHF);
+			result = CalculatePoint();
 			if (terminate) return;
 			if (!std::isfinite(result) || !std::isfinite(algorithm->HOMOEnergy))
 				throw std::runtime_error("The solver returned a non-finite energy.");
@@ -258,7 +282,7 @@ double HartreeFockThread::ComputeAtom(const Systems::AtomWithShells& atom)
 
 	double result = 0;
 	try {
-		result = algorithm->CalculateWithOptionalMp2(opt.computePostHF);
+		result = CalculatePoint();
 	}
 	catch (const std::runtime_error&) {
 		// Only the binding energy needs the atoms, the scan results are still good.
@@ -266,14 +290,19 @@ double HartreeFockThread::ComputeAtom(const Systems::AtomWithShells& atom)
 	}
 	if (terminate) return 0;
 
-	if (!algorithm->converged || !std::isfinite(result)) converged = false;
+	if (!algorithm->converged || !std::isfinite(result))
+	{
+		converged = false;
+		return std::numeric_limits<double>::quiet_NaN();
+	}
 	return result * Hartree;
 }
 
 void HartreeFockThread::CalculateSpectrum()
 {
 	auto& run = *spectrumRun;
-	run.limits.validate();
+	if (run.method == SpectrumMethod::DeltaSCF) run.limits = {};
+	else run.limits.validate();
 	using Target = SpectrumRun::Target;
 
 	if (run.target == Target::Molecule)
@@ -332,47 +361,32 @@ void HartreeFockThread::CalculateSpectrum()
 	if (!algorithm->converged || !std::isfinite(energy))
 		throw std::runtime_error("Spectrum requires a converged HF solution.");
 
-	auto* rhf = dynamic_cast<HartreeFock::RestrictedHartreeFock*>(algorithm.get());
-	auto* uhf = dynamic_cast<HartreeFock::UnrestrictedHartreeFock*>(algorithm.get());
-	if (!rhf && !uhf) throw std::logic_error("Unknown HF solver.");
-
-	const bool triples = run.method == SpectrumMethod::EOMCCSDTaStar;
-	if (run.method == SpectrumMethod::EOMCCSD || triples)
+	if (run.method == SpectrumMethod::DeltaSCF)
 	{
-		run.spectrum = rhf
-			? HartreeFock::EOMCCSD(*rhf).spectrum(run.limits, triples)
-			: HartreeFock::EOMCCSD(*uhf).spectrum(run.limits, triples);
-	}
-	else if (rhf)
-	{
-		HartreeFock::RestrictedConfigurationIInteractionSingles cis(rhf);
-		if (!cis.Init()) throw std::runtime_error("RHF CIS setup failed.");
+		auto result = HartreeFock::CalculateDeltaSCF(*algorithm, run.delta);
 		if (terminate) return;
-		switch (run.method)
-		{
-		case SpectrumMethod::CIS:
-			run.spectrum = cis.getSingletCISSpectrum(run.limits);
-			break;
-		case SpectrumMethod::TDHF:
-			run.spectrum = cis.getSingletTDHFSpectrum(run.limits);
-			break;
-		case SpectrumMethod::CISD:
-			run.spectrum = cis.getSingletCISDSpectrum(run.limits);
-			break;
-		default:
-			throw std::invalid_argument("Unknown spectrum method.");
-		}
+		run.delta.alpha = result.alpha;
+		run.cisPairWeight = result.cisPairWeight;
+		run.cisEnergyHartree = result.cisEnergyHartree;
+		run.spinSquared = result.spinSquared;
+		run.determinantOverlap = result.overlap;
+		run.singletEnergyHartree = result.singletEnergyHartree;
+		run.spectrum = std::move(result.spectrum);
 	}
 	else
 	{
-		HartreeFock::UnrestrictedConfigurationInteractionSingles cis(*uhf);
-		if (run.method == SpectrumMethod::CIS)
-			run.spectrum = cis.getUCISSpectrum(nullptr, run.limits);
-		else if (run.method == SpectrumMethod::TDHF)
-			run.spectrum = cis.getUTDHFSpectrum(run.limits);
-		else if (run.method == SpectrumMethod::CISD)
-			run.spectrum = cis.getUCISDSpectrum(nullptr, run.limits);
-		else
-			throw std::invalid_argument("Unsupported unrestricted spectrum method.");
+		// The absorption dialog keeps its own persisted numbering and limits.
+		using HartreeFock::PostHFMethod;
+		PostHFMethod method;
+		switch (run.method)
+		{
+		case SpectrumMethod::CIS: method = PostHFMethod::CIS; break;
+		case SpectrumMethod::TDHF: method = PostHFMethod::TDHF; break;
+		case SpectrumMethod::CISD: method = PostHFMethod::CISD; break;
+		case SpectrumMethod::EOMCCSD: method = PostHFMethod::EOMCCSD; break;
+		case SpectrumMethod::EOMCCSDTaStar: method = PostHFMethod::EOMCCSDTaStar; break;
+		default: throw std::invalid_argument("Unknown spectrum method.");
+		}
+		run.spectrum = HartreeFock::PostHFSpectrum(*algorithm, method, run.limits);
 	}
 }

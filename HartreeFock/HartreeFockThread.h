@@ -5,6 +5,7 @@
 
 #include "Molecule.h"
 #include "ElectronicSpectrum.h"
+#include "DeltaSCF.h"
 
 #include <atomic>
 #include <memory>
@@ -25,12 +26,23 @@ struct SpectrumRun
 	Target target = Target::Molecule;
 	SpectrumMethod method = SpectrumMethod::CIS;
 	Spectral::ExcitationLimits limits;
+	HartreeFock::DeltaSCFOptions delta;
+	double cisPairWeight = 0., cisEnergyHartree = 0.;
+	double spinSquared = 0., determinantOverlap = 0.;
+	std::optional<double> singletEnergyHartree;
 	bool diffuseH = false;
 	double bondAngstrom = 0.;
 	double minEV = 0.;
 	double maxEV = 0.;
 	Spectral::ElectronicSpectrum spectrum;
 	Spectral::AbsorptionPlot plot;
+
+	bool IsDarkDelta() const
+	{
+		// Match the stick visibility threshold for a single promoted determinant.
+		return method == SpectrumMethod::DeltaSCF && !spectrum.transitions.empty() &&
+			spectrum.getAbsorptionWeight(spectrum.transitions.front()) <= 1e-12;
+	}
 
 	bool HasReference() const
 	{
@@ -89,6 +101,7 @@ private:
 	void SetBondLength(double length);
 	void ApproachStart(const BondLengthScan& scan);
 	void Scan();
+	double CalculatePoint();
 	double ComputeAtom(const Systems::AtomWithShells& atom);
 	void CalculateSpectrum();
 };

@@ -15,6 +15,20 @@ namespace HartreeFock {
             const GaussianIntegrals::MolecularOrbitalsIntegralsRepository* spatial = nullptr)
             : m_space(hf), m_eri(hf, spatial)
         {
+            initializeRestricted(hf);
+        }
+
+        explicit SpinOrbitalMP2(const RestrictedHartreeFock& hf,
+            const GaussianIntegrals::MolecularOrbitalsIntegralsRepository* spatial = nullptr)
+            : m_space(hf), m_eri(hf, spatial)
+        {
+            initializeRestricted(hf);
+        }
+
+    private:
+        template<class HF>
+        void initializeRestricted(HF& hf)
+        {
             initialize();
 
             hf.VisitMp2Amplitudes(
@@ -48,6 +62,7 @@ namespace HartreeFock {
                 throw std::runtime_error("RHF MP2 construction cancelled");
         }
 
+    public:
         explicit SpinOrbitalMP2(UnrestrictedHartreeFock& hf)
             : m_space(hf), m_eri(hf)
         {

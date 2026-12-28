@@ -48,11 +48,12 @@ Options::Options()
 	displayHartrees(false),
 	displayBohrs(false),
 	DisplayHOMOEnergy(0),
+	useOrthonormalBasis(false),
 	useDIIS(true),
+	enforceAtomicSymmetry(true),
 	maxDIISiterations(1000),
 	normalIterAfterDIIS(0),
-	computePostHF(false),
-	postHFmethod(0)
+	computePostHF(false)
 {
 }
 
@@ -105,21 +106,39 @@ void Options::Load()
 
 	DisplayHOMOEnergy = theApp.GetProfileInt(L"options", L"DisplayHOMOEnergy", 0);
 
+	useOrthonormalBasis = 1 == theApp.GetProfileInt(L"options", L"UseOrthonormalBasis", 0);
 	useDIIS = 1 == theApp.GetProfileInt(L"options", L"UseDIIS", 1);
+	enforceAtomicSymmetry = 1 == theApp.GetProfileInt(L"options", L"EnforceAtomicSymmetry", 1);
 	maxDIISiterations = theApp.GetProfileInt(L"options", L"MaxDIISiterations", 1000);
 	normalIterAfterDIIS = theApp.GetProfileInt(L"options", L"NormalIterAfterDIIS", 0);
 	computePostHF = 1 == theApp.GetProfileInt(L"options", L"ComputePostHF", 0);
-	postHFmethod = theApp.GetProfileInt(L"options", L"PostHFmethod", 0);
+	const int scanMethod = static_cast<int>(theApp.GetProfileInt(L"options", L"PostHFmethod", 0));
+	postHFmethod = HartreeFock::ValidPostHFMethod(scanMethod)
+		? static_cast<HartreeFock::PostHFMethod>(scanMethod) : HartreeFock::PostHFMethod::MP2;
+	const UINT scanRoot = theApp.GetProfileInt(L"options", L"PostHFRoot", 1);
+	postHFRoot = scanRoot >= 1 && scanRoot <= HartreeFock::maxPostHFRoot ? static_cast<int>(scanRoot) : 1;
 
 	// Absorption spectrum
 	const UINT target = theApp.GetProfileInt(L"options", L"SpectrumTarget", 0);
 	spectrumTarget = target <= 2 ? static_cast<int>(target) : 0;
 	const int legacy = theApp.GetProfileInt(L"options", L"SpectrumTDHF", 0) == 1 ? 1 : 0;
 	const UINT method = theApp.GetProfileInt(L"options", L"SpectrumMethod", legacy);
-	spectrumMethod = method <= static_cast<UINT>(SpectrumMethod::EOMCCSDTaStar)
+	spectrumMethod = method <= static_cast<UINT>(SpectrumMethod::DeltaSCF)
 		? static_cast<SpectrumMethod>(method) : SpectrumMethod::CIS;
-	const UINT states = theApp.GetProfileInt(L"options", L"SpectrumMaxStates", 0);
-	spectrumMaxStates = states <= INT_MAX ? static_cast<int>(states) : 0;
+	auto nonnegative = [](const wchar_t* key) {
+		const UINT value = theApp.GetProfileInt(L"options", key, 0);
+		return value <= INT_MAX ? static_cast<int>(value) : 0;
+	};
+	spectrumMaxStates = nonnegative(L"SpectrumMaxStates");
+	spectrumHoleOffset = nonnegative(L"SpectrumHoleOffset");
+	spectrumParticleOffset = nonnegative(L"SpectrumParticleOffset");
+	spectrumDeltaAlpha = theApp.GetProfileInt(L"options", L"SpectrumDeltaAlpha", 1) != 0;
+	spectrumCISGuided = theApp.GetProfileInt(L"options", L"SpectrumCISGuided", 0) == 1;
+	spectrumCISRoot = (std::max)(1, nonnegative(L"SpectrumCISRoot"));
+	spectrumGuidedSpin = nonnegative(L"SpectrumGuidedSpin");
+	if (spectrumGuidedSpin > 2) spectrumGuidedSpin = 0;
+	spectrumUseMOM = theApp.GetProfileInt(L"options", L"SpectrumUseMOM", 0) == 1;
+	spectrumEstimateSinglet = theApp.GetProfileInt(L"options", L"SpectrumEstimateSinglet", 0) == 1;
 	spectrumCutoffEV = GetDouble(L"SpectrumCutoffEV", 0.);
 	if (!std::isfinite(spectrumCutoffEV) || spectrumCutoffEV < 0.)
 		spectrumCutoffEV = 0.;
@@ -185,16 +204,27 @@ void Options::Save()
 
 	theApp.WriteProfileInt(L"options", L"DisplayHOMOEnergy", DisplayHOMOEnergy);
 
+	theApp.WriteProfileInt(L"options", L"UseOrthonormalBasis", useOrthonormalBasis ? 1 : 0);
 	theApp.WriteProfileInt(L"options", L"UseDIIS", useDIIS ? 1 : 0);
+	theApp.WriteProfileInt(L"options", L"EnforceAtomicSymmetry", enforceAtomicSymmetry ? 1 : 0);
 	theApp.WriteProfileInt(L"options", L"MaxDIISiterations", maxDIISiterations);
 	theApp.WriteProfileInt(L"options", L"NormalIterAfterDIIS", normalIterAfterDIIS);
 	theApp.WriteProfileInt(L"options", L"ComputePostHF", computePostHF ? 1 : 0);
-	theApp.WriteProfileInt(L"options", L"PostHFmethod", postHFmethod);
+	theApp.WriteProfileInt(L"options", L"PostHFmethod", static_cast<int>(postHFmethod));
+	theApp.WriteProfileInt(L"options", L"PostHFRoot", postHFRoot);
 
 	// Absorption spectrum
 	theApp.WriteProfileInt(L"options", L"SpectrumTarget", spectrumTarget);
 	theApp.WriteProfileInt(L"options", L"SpectrumMethod", static_cast<int>(spectrumMethod));
 	theApp.WriteProfileInt(L"options", L"SpectrumMaxStates", spectrumMaxStates);
+	theApp.WriteProfileInt(L"options", L"SpectrumHoleOffset", spectrumHoleOffset);
+	theApp.WriteProfileInt(L"options", L"SpectrumParticleOffset", spectrumParticleOffset);
+	theApp.WriteProfileInt(L"options", L"SpectrumDeltaAlpha", spectrumDeltaAlpha);
+	theApp.WriteProfileInt(L"options", L"SpectrumCISGuided", spectrumCISGuided);
+	theApp.WriteProfileInt(L"options", L"SpectrumCISRoot", spectrumCISRoot);
+	theApp.WriteProfileInt(L"options", L"SpectrumGuidedSpin", spectrumGuidedSpin);
+	theApp.WriteProfileInt(L"options", L"SpectrumUseMOM", spectrumUseMOM);
+	theApp.WriteProfileInt(L"options", L"SpectrumEstimateSinglet", spectrumEstimateSinglet);
 	theApp.WriteProfileBinary(L"options", L"SpectrumCutoffEV",
 		reinterpret_cast<LPBYTE>(&spectrumCutoffEV), sizeof(spectrumCutoffEV));
 	theApp.WriteProfileInt(L"options", L"SpectrumDiffuseH", spectrumDiffuseH);

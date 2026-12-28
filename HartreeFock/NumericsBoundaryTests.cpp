@@ -20,6 +20,11 @@
 #include "EOMDavidson.h"
 #include "EOMCCSD.h"
 #include "EOMTriples.h"
+#include "BiorthogonalTransitionTests.h"
+#include "DeltaSCFTests.h"
+#include "OrthonormalSCFTests.h"
+#include "GroundTriplesTests.h"
+#include "PostHFScanTests.h"
 
 #include <cmath>
 #include <iostream>
@@ -957,10 +962,7 @@ namespace {
 		return water;
 	}
 
-	// Opt-in integration regression. The 97-function diffuse water case takes
-	// much longer than the small boundary fixtures. Values are from the
-	// independent dense, four-pass MO transformation used for the benchmark.
-	void checkDiffuseWater(const std::filesystem::path& directory)
+	Systems::Molecule diffuseWater(const std::filesystem::path& directory, int extraLayers)
 	{
 		Chemistry::Basis basis;
 		basis.Load((directory / "d-aug-cc-pvdz.0.nw").string());
@@ -968,7 +970,7 @@ namespace {
 		Systems::Molecule water;
 		water.atoms = { h, neutralAtom(basis, 8).atoms.front(), h };
 		for (auto& atom : water.atoms)
-			Chemistry::Basis::AddDiffuseLayers(atom, 2);
+			Chemistry::Basis::AddDiffuseLayers(atom, extraLayers);
 
 		const double angle = 104.508 * std::acos(-1.) / 360.;
 		const double x = 0.95784 * std::cos(angle) / Bohr;
@@ -977,7 +979,15 @@ namespace {
 		water.atoms[2].SetPosition({ x, -y, 0. });
 		water.alphaElectrons = water.betaElectrons = 5;
 		water.Init();
+		return water;
+	}
 
+	// Opt-in integration regression. The 97-function diffuse water case takes
+	// much longer than the small boundary fixtures. Values are from the
+	// independent dense, four-pass MO transformation used for the benchmark.
+	void checkDiffuseWater(const std::filesystem::path& directory)
+	{
+		auto water = diffuseWater(directory, 2);
 		HartreeFock::RestrictedHartreeFock hf(160);
 		hf.integralsRepository.SetUseLotsOfMemory(false);
 		hf.alpha = 0.3;
@@ -1190,6 +1200,10 @@ END
 			!(std::abs(corrected.transitions[0].energy - .324032249999) < 2.e-8 &&
 				std::abs(corrected.transitions[2].energy - .495286618597) < 2.e-8))
 			throw std::runtime_error("Water EOM-CCSD(T)(a)* cutoff or shift");
+
+		if (!(std::abs(PostHFScanEnergy(rhf, PostHFMethod::EOMCCSD, 2) - omega[1]) < 2.e-8 &&
+			std::abs(PostHFScanEnergy(rhf, PostHFMethod::EOMCCSDTaStar, 3) - .495286618597) < 2.e-8))
+			throw std::runtime_error("Water EOM excitation scan energy");
 
 		// Moving the origin adds a multiple of the number operator to D.
 		// The r0 and disconnected contributions must cancel that term.
@@ -2660,6 +2674,13 @@ int main(int argc, char** argv)
 			std::cout << "Diffuse water RHF, CIS, TDHF and CIS(D) passed\n";
 			return 0;
 		}
+		if (argc == 3 && std::string(argv[2]) == "--delta-cis-water") {
+			auto water = diffuseWater(sto.parent_path(), 0);
+			checkGuidedDeltaSCFWater(water, false);
+			checkGuidedDeltaSCFWater(water, true);
+			std::cout << "CIS-guided water Delta-SCF and matched singlet estimates passed in both SCF bases\n";
+			return 0;
+		}
 
 		Chemistry::Basis basis;
 		basis.Load(sto.string());
@@ -2682,11 +2703,15 @@ int main(int argc, char** argv)
 		checkSpectrumUnits();
 		checkTDHFStability();
 		checkEOMDavidson();
+		checkBiorthogonalTransitions();
+		checkOccupationTracking();
+		checkDeltaSCFRelaxation(basis);
 		checkEOMWater(basis);
 		checkEOMLithiumSearch(sto.parent_path());
 		checkWaterCIS(basis);
 		checkClosedShellEquivalence(basis);
 		checkAtomicScf(basis);
+		OrthonormalSCFTests::run(basis);
 		checkGeneralContractions();
 		checkTwoCenterDIntegral();
 		checkBasisSelection(sto.parent_path());
@@ -2712,6 +2737,8 @@ int main(int argc, char** argv)
 		checkDensityMetric(molecule);
 		checkCoreSymmetry(molecule);
 		checkPostHF(molecule);
+		checkPostHFScan(molecule);
+		checkGroundTriples(basis);
 
 		auto run = [&](auto& hf) {
 			hf.Init(&molecule);
@@ -2729,6 +2756,7 @@ int main(int argc, char** argv)
 		checkRestrictedSpinOrbitalSpace(rhf);
 		checkRestrictedMOIntegrals(rhf);
 		checkSpinOrbitalMP2(rhf);
+		checkDeltaSCFHydrogen(rhf, molecule);
 		{
 			// H2 at 1.4 bohr. CCSD spans the full two-electron space.
 			HartreeFock::EOMCCSD eom(rhf);
@@ -2924,6 +2952,7 @@ int main(int argc, char** argv)
 					std::abs(spinSquared(brightLine.upperState - 1)) < 1e-9))
 				throw std::runtime_error("Incorrect H2 UCIS spin");
 
+			checkGuidedDeltaSCFHydrogen(uhf, uSpec);
 			const auto td = ucis.getUTDHFSpectrum();
 
 			if (td.reference.type != Spectral::SpectrumReference::Type::UHF || td.transitions.size() != 2 ||
@@ -3147,6 +3176,10 @@ int main(int argc, char** argv)
 
 				if (uSpec.transitions.size() != static_cast<std::size_t>(m - skipped))
 					throw std::runtime_error("Incorrect open-shell UCIS line count");
+
+				if (z == 1) checkGuidedDeltaSCFChain(u, uSpec);
+				// Exclude boron's two zero modes from the selectable roots.
+				if (skipped) checkInvalidDeltaSCFRoot(u, m - skipped + 1);
 
 				double sumD = 0.;
 				unsigned int state = skipped + 1;
@@ -3484,6 +3517,7 @@ int main(int argc, char** argv)
 			checkSpectrumPrefix(uSpec, ucis.getUCISDSpectrum(), 1);
 
 			const auto& tr = uSpec.transitions.front();
+			checkDeltaSCFIon(one, molecule, tr);
 			for (bool star : { false, true }) {
 				const auto lines = HartreeFock::EOMCCSD(one).spectrum({}, star);
 				if (!(lines.transitions.size() == 1 &&
@@ -3633,7 +3667,7 @@ int main(int argc, char** argv)
 			}
 		}
 
-		std::cout << "Allocation, RHF/UHF, MP2, CIS/UCIS, CIS(D)/UCIS(D), CCSD, EOM-CCSD, EOM-CCSD(T)(a)*, TDHF/UTDHF, ChemUtils, Spectral, and GaussianOrbital derivative tests passed\n";
+		std::cout << "Allocation, RHF/UHF, MP2, CIS/UCIS, CIS(D)/UCIS(D), CCSD, CCSD(T), post-HF scans, EOM-CCSD, EOM-CCSD(T)(a)*, TDHF/UTDHF, Delta-SCF, MOM/IMOM, ChemUtils, Spectral, and GaussianOrbital derivative tests passed\n";
 		return 0;
 	}
 	catch (const std::exception& e) {

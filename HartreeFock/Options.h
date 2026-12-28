@@ -1,11 +1,12 @@
 #pragma once
 
 #include "BondLengthScan.h"
+#include "PostHF.h"
 
 #include <cfloat>
 
 // Values match the dialog's radio order and the saved SpectrumMethod setting.
-enum class SpectrumMethod { CIS = 0, TDHF = 1, CISD = 2, EOMCCSD = 3, EOMCCSDTaStar = 4 }; // CISD means CIS(D) here.
+enum class SpectrumMethod { CIS = 0, TDHF = 1, CISD = 2, EOMCCSD = 3, EOMCCSDTaStar = 4, DeltaSCF = 5 }; // CISD means CIS(D) here.
 
 class Options
 {
@@ -72,18 +73,31 @@ public:
 
 	int DisplayHOMOEnergy; // 0 - groundstate energy, 1 - HOMO energy, 2 - binding energy
 
+	bool useOrthonormalBasis;
 	bool useDIIS;
+	bool enforceAtomicSymmetry;
 	int maxDIISiterations;
 	int normalIterAfterDIIS;
 
 	bool computePostHF;
-	int postHFmethod;
+	HartreeFock::PostHFMethod postHFmethod = HartreeFock::PostHFMethod::MP2;
+	int postHFRoot = 1; // One-based, including dark states
+
+	bool ExcitationScan() const { return computePostHF && HartreeFock::IsExcitation(postHFmethod); }
 
 	// Absorption spectrum
 	int spectrumTarget = 0;          // 0 molecule, 1 atom 1, 2 atom 2
 	SpectrumMethod spectrumMethod = SpectrumMethod::CIS;
 	int spectrumMaxStates = 0;        // 0 selects all states
 	double spectrumCutoffEV = 0.;    // 0 disables the excitation cutoff
+	int spectrumHoleOffset = 0;      // HOMO minus this many occupied orbitals
+	int spectrumParticleOffset = 0;  // LUMO plus this many virtual orbitals
+	bool spectrumDeltaAlpha = true;
+	bool spectrumCISGuided = false;
+	int spectrumCISRoot = 1;         // one-based, including dark states
+	int spectrumGuidedSpin = 0;      // 0 auto, 1 alpha, 2 beta
+	bool spectrumUseMOM = false;     // false uses a fixed reference (IMOM)
+	bool spectrumEstimateSinglet = false;
 	bool spectrumDiffuseH = false;
 	double spectrumBondAngstrom = 0.; // 0 uses the scan minimum
 	int spectrumUnit = 0;            // Spectral::SpectrumUnit, defaults to eV

@@ -133,10 +133,34 @@ namespace GaussianIntegrals {
 
 		void CalculateElectronElectronIntegrals();
 
+		// Fixed-geometry SCF states can share the completed packed AO table.
+		// Reset and recalculation detach this repository from the old table.
+		void ShareElectronElectronIntegrals(const IntegralsRepository& source);
+
 		inline double getElectronElectron(int orbital1, int orbital2, int orbital3, int orbital4) const
 		{
-			return electronElectronIntegrals[GetElectronElectronIndex(orbital1, orbital2, orbital3, orbital4)];
+			return (*electronElectronIntegrals)[GetElectronElectronIndex(orbital1, orbital2, orbital3, orbital4)];
 		}
+
+		// Read-only eightfold-packed spatial integrals. The aliasing pointer
+		// keeps the original AO or transformed table alive without copying it.
+		class SpatialIntegrals
+		{
+		public:
+			SpatialIntegrals() = default;
+			double operator()(int i, int j, int k, int l) const
+			{
+				return values.get()[GetElectronElectronIndex(i, j, k, l)];
+			}
+
+		private:
+			friend class IntegralsRepository;
+			explicit SpatialIntegrals(std::shared_ptr<const double> data) : values(std::move(data)) {}
+			std::shared_ptr<const double> values;
+		};
+
+		SpatialIntegrals GetSpatialIntegrals() const;
+		SpatialIntegrals TransformSpatialIntegrals(const Eigen::MatrixXd& transform) const;
 
 		void SetUseLotsOfMemory(bool useLots) { useLotsOfMemory = useLots; }
 
@@ -177,7 +201,7 @@ namespace GaussianIntegrals {
 		std::unordered_map<ThreeOrbitalIndicesTuple, GaussianNuclear, ThreeOrbitalIndicesTupleHash> nuclearIntegralsContractedMap;
 
 		std::map<std::tuple<unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, double, double, double, double>, GaussianTwoElectrons> electronElectronIntegralsVerticalAndTransferMap;
-		std::valarray<double> electronElectronIntegrals;
+		std::shared_ptr<std::valarray<double>> electronElectronIntegrals;
 
 		bool useLotsOfMemory = true;
 	};
@@ -213,6 +237,7 @@ namespace GaussianIntegrals {
 
 	private:
 		friend class SpinOrbitalsElectronElectronIntegralsRepository;
+		friend class IntegralsRepository;
 		struct Block
 		{
 			Block(const IntegralsRepository& ao, const Eigen::MatrixXd& left, const Eigen::MatrixXd* right);

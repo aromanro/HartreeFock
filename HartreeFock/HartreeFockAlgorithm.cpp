@@ -2,6 +2,7 @@
 #include "HartreeFockAlgorithm.h"
 
 #include "Constants.h"
+#include <Eigen/Cholesky>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -27,6 +28,9 @@ namespace HartreeFock {
 		converged = false;
 		totalEnergy = std::numeric_limits<double>::infinity();
 		HOMOEnergy = mp2Energy = lastErrorEst = 0.;
+		scfBasis.reset();
+		scfERI = {};
+		atomicParity.clear();
 		integralsRepository.Reset(molecule);
 
 		overlapMatrix.SetRepository(&integralsRepository);
@@ -57,8 +61,45 @@ namespace HartreeFock {
 				numberOfOrbitals * solver.eigenvalues().maxCoeff())
 			throw std::runtime_error("The basis is numerically linearly dependent. Reduce diffuse layers or change the basis or geometry.");
 
+		const auto& field = molecule->ElectricField;
+		if (molecule->atoms.size() == 1 && field.X == 0. && field.Y == 0. && field.Z == 0.)
+		{
+			// Reflections through the atomic center classify a Cartesian
+			// Gaussian by the parity of each exponent. Both S and its
+			// Cholesky factor preserve these blocks in the original order.
+			for (const auto& shell : molecule->atoms.front().shells)
+				for (const auto& orbital : shell.basisFunctions)
+				{
+					const auto& q = orbital.angularMomentum;
+					atomicParity.push_back((q.l & 1) | ((q.m & 1) << 1) | ((q.n & 1) << 2));
+				}
+		}
+
+		if (useOrthonormalBasis)
+		{
+			// S = L L^T, X = L^-T. Keep every AO, including the diffuse
+			// functions, and verify the actual metric before the ERI work.
+			Eigen::LLT<Eigen::MatrixXd> factor(overlapMatrix.matrix);
+			if (factor.info() != Eigen::Success)
+				throw std::runtime_error("SCF overlap factorization failed. Reduce diffuse layers or change the basis.");
+			auto basis = std::make_shared<OrthonormalBasis>();
+			basis->identity = Eigen::MatrixXd::Identity(numberOfOrbitals, numberOfOrbitals);
+			basis->inverseX = factor.matrixU();
+			basis->X = factor.matrixU().solve(basis->identity);
+			const double error = (basis->X.transpose() * overlapMatrix.matrix * basis->X - basis->identity).norm();
+			if (!(error < 1.e-7))
+				throw std::runtime_error("SCF orthonormalization lost precision. Reduce diffuse layers or change the basis.");
+			const Eigen::MatrixXd core = basis->X.transpose() * h * basis->X;
+			basis->core = (core + core.transpose()) * 0.5;
+			scfBasis = std::move(basis);
+		}
+
+		if (terminate) return;
 		integralsRepository.CalculateElectronElectronIntegrals();
 		integralsRepository.ClearAllMaps();
+		if (terminate) return;
+		scfERI = scfBasis ? integralsRepository.TransformSpatialIntegrals(scfBasis->X)
+			: integralsRepository.GetSpatialIntegrals();
 
 		U = solver.eigenvectors();
 		// Cache S^1/2 for density changes and geometry scans. Form it directly
@@ -78,7 +119,7 @@ namespace HartreeFock {
 		// the new basis is orthonormal, that is, the overlap is I, the identity matrix
 
 		// the transformed S (overlap matrix) in the new 'molecular orbitals' basis is
-		// S^-1/2 * S * S^1/2 = I
+		// S^-1/2 * S * S^-1/2 = I
 		// so the generalized eigenvalue problem becomes the regular eigenvalue problem
 		// see the RestrictedHartreeFock::Step for how it's done (with comments)
 		// the Test class allows you to verify this
@@ -118,6 +159,46 @@ namespace HartreeFock {
 
 
 
+	void HartreeFockAlgorithm::InitFromReference(const HartreeFockAlgorithm& reference)
+	{
+		if (inited || !reference.inited || !reference.converged || reference.terminate)
+			throw std::logic_error("Fixed-geometry SCF needs a fresh solver and converged reference");
+
+		// Reuse only geometry-dependent data. Densities, orbital occupations,
+		// DIIS histories, convergence flags and energies belong to each state.
+		integralsRepository.ShareElectronElectronIntegrals(reference.integralsRepository);
+		auto copy = [this](auto& dst, const auto& src) {
+			dst.SetRepository(&integralsRepository);
+			dst.matrix = src.matrix;
+		};
+		copy(overlapMatrix, reference.overlapMatrix);
+		copy(momentMatrix, reference.momentMatrix);
+		momentMatrix.matrixY = reference.momentMatrix.matrixY;
+		momentMatrix.matrixZ = reference.momentMatrix.matrixZ;
+		copy(kineticMatrix, reference.kineticMatrix);
+		copy(nuclearMatrix, reference.nuclearMatrix);
+		numberOfOrbitals = reference.numberOfOrbitals;
+		h = reference.h;
+		nuclearRepulsionEnergy = reference.nuclearRepulsionEnergy;
+		nuclearElectricFieldEnergy = reference.nuclearElectricFieldEnergy;
+		U = reference.U;
+		s = reference.s;
+		V = reference.V;
+		Vt = reference.Vt;
+		sqrtOverlap = reference.sqrtOverlap;
+		useOrthonormalBasis = reference.useOrthonormalBasis;
+		enforceAtomicSymmetry = reference.enforceAtomicSymmetry;
+		scfBasis = reference.scfBasis;
+		scfERI = reference.scfERI;
+		atomicParity = reference.atomicParity;
+		alpha = reference.alpha;
+		maxIterations = reference.maxIterations;
+		UseDIIS = reference.UseDIIS;
+		maxDIISiterations = reference.maxDIISiterations;
+		normalIterAfterDIIS = reference.normalIterAfterDIIS;
+		inited = true;
+	}
+
 	double HartreeFockAlgorithm::Calculate()
 	{
 		converged = false;
@@ -128,11 +209,15 @@ namespace HartreeFock {
 		if (!inited || terminate) return curEnergy;
 
 		int iter = 0;
-		FirstIterations(iter, curEnergy, prevEnergy);
-		// Even a zero commutator can leave DIIS using an old Fock matrix.
-		// Only accept a solution after checking the physical Fock build.
-		if (UseDIIS && iter < maxDIISiterations && converged && !terminate)
+		do
+		{
+			FirstIterations(iter, curEnergy, prevEnergy);
+			// Even a zero commutator can leave DIIS using an old Fock matrix.
+			// Only accept a solution after checking the physical Fock build.
+			if (!UseDIIS || iter >= maxDIISiterations || !converged || terminate) break;
 			SelfConsistentIterations(iter, curEnergy, prevEnergy);
+			prevEnergy = curEnergy;
+		} while (!converged && iter < maxIterations && !terminate);
 
 		if (terminate) converged = false;
 		return curEnergy;
@@ -205,9 +290,130 @@ namespace HartreeFock {
 			curEnergy = GetTotalEnergy();
 			converged = std::abs(prevEnergy - curEnergy) <= energyConvergenceDIIS
 				&& rmsD < rmsDConvergence;
+			// An excited SCF stationary point can be unstable under plain
+			// iteration. If the physical check fails, refine with DIIS again
+			// while budget remains. Each retry still needs a physical check.
+			if (TracksOccupations() && iter < maxDIISiterations) break;
 		} while (!converged && iter < maxIterations);
 	}
 
+
+	void HartreeFockAlgorithm::BuildSCFFock(int iter, const Eigen::MatrixXd& density, Eigen::MatrixXd& fock,
+		const Eigen::MatrixXd* beta, Eigen::MatrixXd* betaFock) const
+	{
+		assert((beta != nullptr) == (betaFock != nullptr));
+		const auto& core = SCFCore();
+		const bool project = AtomicSymmetryActive() && iter < maxDIISiterations;
+		const bool symmetric = scfBasis || project;
+		fock = core;
+		if (beta) *betaFock = core;
+		for (int i = 0; i < numberOfOrbitals; ++i)
+			for (int j = 0; j < (symmetric ? i + 1 : numberOfOrbitals); ++j)
+			{
+				if (project && atomicParity[i] != atomicParity[j]) continue;
+				double g = 0., gb = 0.;
+				for (int k = 0; k < numberOfOrbitals; ++k)
+					for (int l = 0; l < numberOfOrbitals; ++l)
+					{
+						// Within a retained block both integrals vanish for
+						// unlike k,l parity. The final physical build is full.
+						if (project && atomicParity[k] != atomicParity[l]) continue;
+						const double coulomb = scfERI(i, j, k, l);
+						const double exchange = scfERI(i, l, k, j);
+						if (beta)
+						{
+							g += density(k, l) * (coulomb - exchange) + (*beta)(k, l) * coulomb;
+							gb += (*beta)(k, l) * (coulomb - exchange) + density(k, l) * coulomb;
+						}
+						else g += density(k, l) * (coulomb - 0.5 * exchange);
+					}
+
+				fock(i, j) += g;
+				if (symmetric) fock(j, i) = fock(i, j);
+				if (beta)
+				{
+					(*betaFock)(i, j) += gb;
+					if (symmetric) (*betaFock)(j, i) = (*betaFock)(i, j);
+				}
+			}
+	}
+
+	void HartreeFockAlgorithm::ProjectAtomicFock(int iter, Eigen::MatrixXd& fock) const
+	{
+		// Project before inserting into DIIS. SelfConsistentIterations turns
+		// DIIS off, so the final physical check always sees the full Fock.
+		if (!AtomicSymmetryActive() || iter >= maxDIISiterations) return;
+		for (int i = 0; i < numberOfOrbitals; ++i)
+			for (int j = 0; j < i; ++j)
+				if (atomicParity[i] != atomicParity[j]) fock(i, j) = fock(j, i) = 0.;
+	}
+
+	Eigen::MatrixXd HartreeFockAlgorithm::InitialSCFFock(double perturbation) const
+	{
+		// The Huckel guess and UHF perturbation refer to the original AOs.
+		// Build them there before changing basis, just like the core.
+		if (initGuess <= 0. && perturbation == 0.) return SCFCore();
+		Eigen::MatrixXd ao = h;
+		if (initGuess > 0.)
+			for (int i = 0; i < numberOfOrbitals; ++i)
+				for (int j = 0; j < numberOfOrbitals; ++j)
+					ao(i, j) = initGuess * overlapMatrix.matrix(i, j) * (h(i, i) + h(j, j)) * 0.5;
+		if (perturbation != 0. && numberOfOrbitals > 1)
+			ao(1, 0) = ao(0, 1) = ao(0, 1) + perturbation;
+
+		if (!scfBasis) return ao;
+		const Eigen::MatrixXd op = scfBasis->X.transpose() * ao * scfBasis->X;
+		return (op + op.transpose()) * 0.5;
+	}
+
+	Eigen::MatrixXd HartreeFockAlgorithm::SCFOccupied(const Eigen::MatrixXd& ao) const
+	{
+		if (ao.rows() != numberOfOrbitals)
+			throw std::invalid_argument("Initial occupied orbitals must have one row per AO.");
+		if (scfBasis) return scfBasis->inverseX * ao;
+		return ao;
+	}
+
+	Eigen::MatrixXd HartreeFockAlgorithm::SCFError(const Eigen::MatrixXd& density, const Eigen::MatrixXd& fock) const
+	{
+		if (scfBasis) return density * fock - fock * density;
+		return overlapMatrix.matrix * density * fock - fock * density * overlapMatrix.matrix;
+	}
+
+	Eigen::MatrixXd HartreeFockAlgorithm::DiagonalizeSCF(const Eigen::MatrixXd& fock,
+		Eigen::VectorXd& energies, Eigen::MatrixXd& ao) const
+	{
+		// In the AO iteration only the eigenproblem is orthogonalized.
+		// In the Cholesky iteration F already acts in the unit metric.
+		Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver;
+		if (scfBasis) solver.compute(fock);
+		else solver.compute(Vt * fock * V);
+		if (solver.info() != Eigen::Success) throw std::runtime_error("SCF Fock diagonalization failed");
+		energies = solver.eigenvalues();
+		ao.noalias() = (scfBasis ? scfBasis->X : V) * solver.eigenvectors();
+		if (scfBasis) return solver.eigenvectors();
+		return ao;
+	}
+
+	void HartreeFockAlgorithm::InitSCFDensity(const Eigen::MatrixXd& ao, Eigen::MatrixXd& orthogonal) const
+	{
+		if (scfBasis) orthogonal = scfBasis->inverseX * ao * scfBasis->inverseX.transpose();
+		else orthogonal.resize(0, 0);
+	}
+
+	double HartreeFockAlgorithm::UpdateSCFDensity(const Eigen::MatrixXd& next, bool mix,
+		Eigen::MatrixXd& ao, Eigen::MatrixXd& orthogonal) const
+	{
+		// Never round-trip the iterated density through a poorly conditioned
+		// AO basis. The AO copy is for observables and other callers of Step.
+		auto& current = scfBasis ? orthogonal : ao;
+		const double change2 = scfBasis ? (next - current).squaredNorm()
+			: OrthogonalizedDensity(next - current).squaredNorm();
+		if (mix) current = alpha * next + (1. - alpha) * current;
+		else current = next;
+		if (scfBasis) ao = scfBasis->X * current * scfBasis->X.transpose();
+		return change2;
+	}
 
 	Eigen::MatrixXd HartreeFockAlgorithm::OrthogonalizedDensity(const Eigen::MatrixXd& density) const
 	{

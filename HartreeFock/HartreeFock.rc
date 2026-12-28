@@ -286,6 +286,8 @@ BEGIN
     LTEXT           "First step guess for the Fock matrix - 0 means a 'core' guess, that is, no electron-electron interactions, non zero is for a Huckel guess (generalized Wolfsberg-Helmholtz)",IDC_STATIC,153,98,209,28
     RTEXT           "Max Iterations:",IDC_STATIC,18,132,50,8
     EDITTEXT        IDC_EDIT3,71,129,74,14,ES_AUTOHSCROLL | ES_NUMBER
+    CONTROL         "Use an orthonormal SCF basis (uses more memory)",IDC_ORTHONORMAL_BASIS,
+                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,153,131,209,10
     CONTROL         "Add asymmetry to initial Fock matrices for the unrestricted method",IDC_CHECK2,
                     "Button",BS_AUTOCHECKBOX | WS_TABSTOP,19,156,229,10
     RTEXT           "Asymmetry:",IDC_STATIC,275,156,40,8
@@ -293,7 +295,9 @@ BEGIN
     CONTROL         "Use DIIS",IDC_CHECK5,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,19,173,44,10
     RTEXT           "Max DIIS Iterations:",IDC_STATIC,212,175,66,8
     EDITTEXT        IDC_EDIT5,281,173,74,14,ES_AUTOHSCROLL | ES_NUMBER
-    RTEXT           "If using DIIS, iterations after it to prevent having it stuck close to a minimum:",IDC_STATIC,30,195,248,8
+    CONTROL         "Enforce symmetry during DIIS for field-free atoms",IDC_ATOMIC_SYMMETRY,
+                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,19,194,182,10
+    RTEXT           "Iterations after DIIS:",IDC_STATIC,204,195,74,8
     EDITTEXT        IDC_EDIT6,281,192,74,14,ES_AUTOHSCROLL | ES_NUMBER
 END
 
@@ -325,14 +329,29 @@ BEGIN
     CONTROL         "&TDHF / UTDHF",IDC_RADIO5,"Button",BS_AUTORADIOBUTTON,84,70,80,12
     CONTROL         "CIS(&D) / UCIS(D)",IDC_SPECTRUM_CISD,"Button",BS_AUTORADIOBUTTON,168,70,85,12
     CONTROL         "&EOM-CCSD",IDC_SPECTRUM_EOMCCSD,"Button",BS_AUTORADIOBUTTON,16,86,65,12
-    CONTROL         "EOM-CCSD(T)(a)* (SD dipoles)",IDC_SPECTRUM_EOMCCSD_TA_STAR,"Button",BS_AUTORADIOBUTTON,84,86,169,12
+    CONTROL         "EOM-CCSD(T)(a)* (SD dipoles)",IDC_SPECTRUM_EOMCCSD_TA_STAR,"Button",BS_AUTORADIOBUTTON,84,86,106,12
+    CONTROL         "Delta-SC&F",IDC_SPECTRUM_DELTA,"Button",BS_AUTORADIOBUTTON,192,86,60,12
     CONTROL         "Add 3 diffuse p shells (isolated &H, 6-311++G** only)",IDC_DIFFUSE_H,"Button",BS_AUTOCHECKBOX | WS_TABSTOP | WS_GROUP,16,110,239,12
-    GROUPBOX        "Calculation limits (0 = no limit)",IDC_STATIC,7,127,254,48
-    LTEXT           "Ma&x states",IDC_STATIC,16,142,51,10
+    GROUPBOX        "Calculation limits (0 = no limit)",IDC_SPECTRUM_LIMITS,7,127,254,48
+    LTEXT           "Ma&x states",IDC_SPECTRUM_STATES_LABEL,16,142,51,10
     EDITTEXT        IDC_SPECTRUM_MAX_STATES,69,139,48,14,ES_AUTOHSCROLL | ES_NUMBER
-    LTEXT           "Cut&off (eV)",IDC_STATIC,130,142,59,10
+    LTEXT           "Cut&off (eV)",IDC_SPECTRUM_CUTOFF_LABEL,130,142,59,10
     EDITTEXT        IDC_SPECTRUM_CUTOFF,192,139,58,14,ES_AUTOHSCROLL
     LTEXT           "",IDC_SPECTRUM_LIMIT_HINT,16,158,238,13
+    CONTROL         "CIS-guided",IDC_DELTA_GUIDED,"Button",BS_AUTOCHECKBOX | WS_TABSTOP | NOT WS_VISIBLE,16,140,80,12
+    LTEXT           "Root",IDC_DELTA_ROOT_LABEL,100,142,26,10,NOT WS_VISIBLE
+    EDITTEXT        IDC_DELTA_ROOT,126,139,35,14,ES_AUTOHSCROLL | ES_NUMBER | NOT WS_VISIBLE
+    LTEXT           "Includes dark states",IDC_DELTA_ROOT_HINT,168,142,84,10,NOT WS_VISIBLE
+    LTEXT           "HOMO -",IDC_DELTA_HOLE_LABEL,100,142,38,10,NOT WS_VISIBLE
+    EDITTEXT        IDC_DELTA_HOLE,138,139,30,14,ES_AUTOHSCROLL | ES_NUMBER | NOT WS_VISIBLE
+    LTEXT           "LUMO +",IDC_DELTA_PARTICLE_LABEL,178,142,41,10,NOT WS_VISIBLE
+    EDITTEXT        IDC_DELTA_PARTICLE,220,139,30,14,ES_AUTOHSCROLL | ES_NUMBER | NOT WS_VISIBLE
+    LTEXT           "Sp&in",IDC_DELTA_SPIN_LABEL,16,159,19,10,NOT WS_VISIBLE
+    COMBOBOX        IDC_DELTA_SPIN,35,156,40,55,CBS_DROPDOWNLIST | WS_TABSTOP | NOT WS_VISIBLE
+    COMBOBOX        IDC_DELTA_GUIDED_SPIN,35,156,40,62,CBS_DROPDOWNLIST | WS_TABSTOP | NOT WS_VISIBLE
+    LTEXT           "Trac&k",IDC_DELTA_TRACK_LABEL,80,159,21,10,NOT WS_VISIBLE
+    COMBOBOX        IDC_DELTA_TRACK,101,156,40,55,CBS_DROPDOWNLIST | WS_TABSTOP | NOT WS_VISIBLE
+    CONTROL         "Estimate singlet energ&y (RHF)",IDC_DELTA_SINGLET,"Button",BS_AUTOCHECKBOX | WS_TABSTOP | NOT WS_VISIBLE,146,157,106,12
     GROUPBOX        "Spectrum display",IDC_STATIC,7,178,254,89
     CONTROL         "&Sticks",IDC_SHAPE_STICK,"Button",BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP,16,190,59,12
     CONTROL         "&Gaussian",IDC_SHAPE_GAUSSIAN,"Button",BS_AUTORADIOBUTTON,96,190,71,12
@@ -355,8 +374,14 @@ STYLE DS_SETFONT | DS_FIXEDSYS | WS_CHILD | WS_CAPTION
 CAPTION "Post Hartree-Fock"
 FONT 8, "MS Shell Dlg", 400, 0, 0x1
 BEGIN
-    CONTROL         "Compute post Hartree-Fock",IDC_CHECK1,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,15,18,105,10
-    LTEXT           "MP2 applies to energy scans. For excitation spectra, choose Computation > Absorption spectrum.",IDC_STATIC,30,38,185,53
+    GROUPBOX        "Bond length scan",IDC_STATIC,7,7,311,121
+    CONTROL         "Compute &post-Hartree-Fock energies",IDC_CHECK1,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,17,22,179,10
+    LTEXT           "&Method",IDC_POSTHF_METHOD_LABEL,17,47,37,8
+    COMBOBOX        IDC_POSTHF_METHOD,55,44,126,126,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Excited-state &root",IDC_POSTHF_ROOT_LABEL,194,47,66,8
+    EDITTEXT        IDC_POSTHF_ROOT,263,44,43,14,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "",IDC_POSTHF_HINT,17,70,289,50
+    LTEXT           "For spectra, choose the method in Computation > Absorption spectrum.",IDC_STATIC,17,142,289,24
 END
 
 

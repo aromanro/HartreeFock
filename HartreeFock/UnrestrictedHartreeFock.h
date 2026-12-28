@@ -1,5 +1,6 @@
 #pragma once
 #include "HartreeFockAlgorithm.h"
+#include "OccupationTracking.h"
 
 #include "DIIS.h"
 #include <functional>
@@ -17,9 +18,7 @@ namespace HartreeFock {
 		unsigned int nrOccupiedLevelsPlus;
 		unsigned int nrOccupiedLevelsMinus;
 
-		// for now in the program it will be filled up with true up to 'nrOccupiedLevels'
-		// could be used to compute excited levels, just enlarge it after init and set to true the occupied levels and false the ones that are not occupied
-		// adjust the nrOccupied value above then to get the proper homo energy
+		// After an overlap-tracked step the mask covers all orbitals, including holes.
 		std::vector<bool> occupiedPlus;
 		std::vector<bool> occupiedMinus;
 
@@ -36,6 +35,10 @@ namespace HartreeFock {
 		virtual ~UnrestrictedHartreeFock();
 
 		void Init(Systems::Molecule* molecule) override;
+
+		// Call after Init with S-orthonormal occupied columns. Supply an nAO x 0 matrix for an empty spin channel.
+		void StartFromOccupied(const Eigen::MatrixXd& alphaOcc, const Eigen::MatrixXd& betaOcc,
+			OccupationTracking method = OccupationTracking::IMOM);
 
 		bool DIISStep(int iter, Eigen::MatrixXd& FockMatrixPlus, Eigen::MatrixXd& FockMatrixMinus);
 		double Step(int iter) override;
@@ -56,12 +59,18 @@ namespace HartreeFock {
 		Vector3D<double> GetMoment() const override;
 
 	protected:
+		bool TracksOccupations() const override { return trackerPlus.active(); }
+
 		DIIS<Eigen::MatrixXd> diisPlus;
 		DIIS<Eigen::MatrixXd> diisMinus;
 
 		Eigen::MatrixXd convergedDensityPlus; // the last ones, in the orthonormal basis
 		Eigen::MatrixXd convergedDensityMinus;
+		Eigen::MatrixXd orthogonalDensityPlus, orthogonalDensityMinus;
+		const Eigen::MatrixXd& SCFDensityPlus() const { return scfBasis ? orthogonalDensityPlus : DensityMatrixPlus; }
+		const Eigen::MatrixXd& SCFDensityMinus() const { return scfBasis ? orthogonalDensityMinus : DensityMatrixMinus; }
 		bool startFromDensity;
+		OccupationTracker trackerPlus, trackerMinus;
 
 		void CalculateEnergy(const Eigen::VectorXd& eigenvalsplus, const Eigen::VectorXd& eigenvalsminus, const Eigen::MatrixXd& calcDensityMatrixPlus, const Eigen::MatrixXd& calcDensityMatrixMinus/*, const Eigen::MatrixXd& Fplus, const Eigen::MatrixXd& Fminus*/);
 		void InitFockMatrices(int iter, Eigen::MatrixXd& FockMatrixPlus, Eigen::MatrixXd& FockMatrixMinus) const;

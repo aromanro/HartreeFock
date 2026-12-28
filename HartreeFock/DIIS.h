@@ -37,7 +37,7 @@ public:
 template <typename ValueType, int maxRetained = 6, int firstEstimate = 5, bool limitExtrapolation = false> class DIIS : public DIISStorage<ValueType, maxRetained, firstEstimate>
 {
 public:
-	double Estimate(ValueType &value) const
+	double Estimate(ValueType &value, bool normalizeErrors = false) const
 	{
 		const size_t nrMatrices = DIISStorage<ValueType, maxRetained, firstEstimate>::errors.size();
 		const size_t nrMatricesPlus1 = nrMatrices + 1;
@@ -69,6 +69,16 @@ public:
 		}
 
 		lastErrorEst = sqrt(lastErrorEst);
+
+		// Near convergence the error Gram matrix can be many orders of
+		// magnitude smaller than the unit constraint in the augmented system.
+		// One common scale preserves the minimizing coefficients.
+		if (normalizeErrors)
+		{
+			auto gram = B.topLeftCorner(nrMatrices, nrMatrices);
+			const double scale = gram.diagonal().maxCoeff();
+			if (scale > 0.) gram /= scale;
+		}
 
 		// Solve the system of linear equations
 

@@ -69,6 +69,11 @@
     <ClCompile Include="EOMCCSD.cpp" />
     <ClCompile Include="EOMDavidson.cpp" />
     <ClCompile Include="EOMTriples.cpp" />
+    <ClCompile Include="BiorthogonalTransition.cpp" />
+    <ClCompile Include="OccupationTracking.cpp" />
+    <ClCompile Include="CISInitialGuess.cpp" />
+    <ClCompile Include="DeltaSCF.cpp" />
+    <ClCompile Include="PostHF.cpp" />
     <ClCompile Include="GaussianKinetic.cpp" />
     <ClCompile Include="GaussianMoment.cpp" />
     <ClCompile Include="GaussianNuclear.cpp" />
@@ -100,6 +105,13 @@
     <ClInclude Include="EOMCCSD.h" />
     <ClInclude Include="EOMDavidson.h" />
     <ClInclude Include="EOMTriples.h" />
+    <ClInclude Include="CCTriples.h" />
+    <ClInclude Include="PostHF.h" />
+    <ClInclude Include="BiorthogonalTransition.h" />
+    <ClInclude Include="OccupationTracking.h" />
+    <ClInclude Include="CISInitialGuess.h" />
+    <ClInclude Include="CISRoots.h" />
+    <ClInclude Include="DeltaSCF.h" />
     <None Include="HartreeFockBuild.props" />
   </ItemGroup>
   <Import Project="HartreeFockBuild.props" />

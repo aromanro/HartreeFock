@@ -23,9 +23,35 @@ Eigen 5 is also used. It worked with an older version as well, but I recommend u
 
 [![Program video](https://img.youtube.com/vi/tmCRJxOAIH8/0.jpg)](https://youtu.be/tmCRJxOAIH8)
 
+### SCF basis and atomic symmetry
+
+**Computation > Options > Hartree-Fock** saves two independent settings for restricted and unrestricted calculations. Start a new calculation to apply them.
+
+* **Use an orthonormal SCF basis** is off by default. Try it for convergence problems with diffuse functions. For each geometry, the solver factors the overlap as S = LLᵀ and uses X = L⁻ᵀ to transform the core and all four indices of the electron repulsion integrals. It iterates the densities, occupation tracking and DIIS in this basis. All basis functions are retained. The solver rejects a numerically dependent basis or a failed metric check. The transformation takes O(N⁵) work and requires a second packed integral table plus temporary storage per worker. For large scans, reduce the thread count if memory is tight.
+* **Enforce symmetry during DIIS for field-free atoms** is on by default. It sets Fock couplings between different x, y or z reflection parities to zero for a single atom in zero electric field. Each UHF spin has its own Fock matrix. Molecules and atoms in an applied field skip the projection. The final convergence check always uses the full physical Fock build with DIIS off. Clear the setting to allow solutions that break reflection symmetry.
+
+With atomic symmetry active, CIS-guided ΔSCF resolves a bright, isotropic group of three degenerate P components into x, y and z in root order before forming the initial orbitals. This keeps equivalent directions distinct. The parent CIS spectrum is unchanged. For example, with **aug-cc-pCVTZ**, two automatic diffuse layers, both options on, **Alpha** 0.3, **Iterations after DIIS** 0 and **IMOM**, try Li roots 1, 5, 14 or Na roots 1, 10, 19. These are the first components of the first three bright groups.
+
+Numerical library callers can set `useOrthonormalBasis` and `enforceAtomicSymmetry` before `Init`. Both default to false in the library. For ΔSCF set `normalIterAfterDIIS = 0` to match the application default. A target shares the reference's transformed integrals. Public orbitals, densities, overlap, core and integral repository remain in the original atomic orbital basis, including after `Step`. Supply occupied columns to `StartFromOccupied` in that same basis.
+
+### Post-Hartree-Fock bond scans
+
+In **Computation > Options > Post Hartree-Fock**, check **Compute post-Hartree-Fock energies**, select a method and click **OK**. Start a new bond scan. The method and root are saved independently of the absorption spectrum settings. Uncheck the box for a plain HF scan. Older profiles retain MP2 as the default method.
+
+| Method | Quantity plotted against bond length |
+| --- | --- |
+| MP2, CCSD, CCSD(T) | The molecular total includes the chosen correlation correction. The binding energy uses the same method for the molecule and its separated atoms. The HOMO remains the HF orbital energy. |
+| CIS, CIS(D), TDHF, EOM-CCSD, EOM-CCSD(T)(a)* | The vertical excitation energy of the selected root. This plot takes precedence over the total, HOMO and binding chart selection. It uses the chart's energy and length units and sets the vertical range automatically. |
+
+Both groups support RHF and UHF. For excitations RHF selects singlets and UHF includes spin-conserving states. **Excited-state root** starts at 1 and counts positive energies, including dark states. For CIS(D) choose the parent CIS root. For EOM-CCSD(T)(a)* choose the relaxed EOM root before the final star shift. Only that root receives the final correction. Selection is by energy order at each geometry, so the electronic character can change at a crossing.
+
+For example, try H₂ with STO-3G and a scan from 0.6 to 0.8 Å. Compare the RHF CCSD ground-state curve with **CIS** root 1. Excitation scans skip the separated atoms. If a corrected total or binding curve falls entirely outside the saved vertical range, the chart fits the data for that plot. A failed geometry leaves a gap. Coupled-cluster methods can be expensive at every point, so start with a small basis, a short scan and few worker threads.
+
+Library clients can call `HartreeFock::PostHFScanEnergy(hf, method, root)` from `PostHF.h` after HF convergence. It returns a total energy or an excitation gap in Hartree as described above. For ground-state CCSD(T), `SpinOrbitalCCSD::solve()` returns the CCSD correlation energy and `triplesCorrection()` returns the additional (T) contribution.
+
 ### Absorption spectra
 
-Open **Computation > Absorption spectrum** for the chosen molecule or either atom. The HF settings and electron counts select a restricted or unrestricted reference for all five methods. CIS(D) and UCIS(D) use the corrected energies with the corresponding CIS or UCIS transition dipoles.
+Open **Computation > Absorption spectrum** for the chosen molecule or either atom. The HF settings and electron counts select a restricted or unrestricted reference for all six methods. CIS(D) and UCIS(D) use the corrected energies with the corresponding CIS or UCIS transition dipoles.
 
 Under **Calculation limits**, set **Max states** to keep the lowest positive excitation energies, including dark states. **Cutoff (eV)** includes states at or below the given energy, regardless of the display unit. Each field defaults to 0 (unlimited). If both are set, only states meeting both limits are kept.
 
@@ -36,6 +62,42 @@ Under **Horizontal axis unit**, choose photon energy (eV or Hartree), vacuum wav
 **Sticks** display the discrete oscillator strengths. **Gaussian** and **Lorentzian** display oscillator-strength density per selected axis unit. Broadening uses a fixed energy width (FWHM in eV, default 0.20 eV). The density conversion preserves the area over matching intervals. In wavelength coordinates a broadened line can be asymmetric and its maximum can shift slightly from the stick. A narrower window clips the curve without renormalizing it.
 
 Use **Replot last** to change the axis unit, range, line shape or width while retaining the previously calculated states. Use **Calculate** to apply and save new calculation limits, geometry or method.
+
+#### Vertical ΔSCF
+
+Select **Delta-SCF** to relax one promoted electron at a fixed geometry. The promotion controls replace the state and energy limits. The dialog saves manual and guided settings separately.
+
+* **Manual** (default). Choose **Alpha** or **Beta** and count down from that spin's highest occupied orbital (**HOMO −**) and up from its lowest unoccupied orbital (**LUMO +**). Set both offsets to **0** for the frontier transition. For example, 1 and 2 select HOMO−1 → LUMO+2. The offsets refer to the parent orbitals.
+* **CIS-guided**. Check the box and enter a **Root**. Root 1 is the lowest positive excitation in singlet CIS for RHF or spin-conserving UCIS for UHF. Count dark states even if they have no visible peak. Each calculation solves the full CIS eigenproblem and relaxes one target.
+
+Guided initialization uses the leading natural transition orbital (NTO) pair of the selected state. The hole and promoted orbital can each be a combination of many parent orbitals. **Auto** chooses the spin with the largest single pair weight, choosing alpha on ties. **Alpha** and **Beta** force that spin and require a non-negligible contribution. The chart shows the actual spin, the initial CIS energy and the NTO weight. For RHF the percentage measures the spatial pair's share of the singlet. For UHF it measures the selected spin pair's share of the entire UCIS state.
+
+**IMOM** (default) tracks overlap with the initial promoted occupied space. **MOM** updates that space after each iteration. Both track each spin separately. The excited determinant uses UHF, including for a restricted parent. The plotted energy is the difference of the two HF total energies, without MP2. The oscillator strength uses the transition dipole after projecting out the ground determinant. The chart reports the spin expectation ⟨S²⟩ and absolute determinant overlap. A dark transition has an energy but no visible peak.
+
+For a closed-shell RHF parent, **Estimate singlet energy** also optimizes the corresponding high-spin triplet with the same hole and particle. The chart lists the approximate singlet gap 2ΔE(mixed) − ΔE(triplet) separately. Only the mixed determinant has a calculated intensity. The estimate assumes predominantly singlet and triplet character and is rejected if the two ⟨S²⟩ values differ from 1 and 2, respectively, by more than 0.5.
+
+To try it, use H₂, STO-3G, RHF, **0.7408480948 Å**, Alpha, both offsets zero and IMOM. The determinant transition is **20.84840 eV** with **f = 0.44274**. The optional singlet estimate is **25.78068 eV**. These are small-basis regression values.
+
+For a guided example, use RHF water with **d-aug-cc-pVDZ**, **0.95784 Å**, **104.508°**, **Auto**, **IMOM** and the singlet estimate. Roots **1** and **3** give determinant gaps of 6.17373 and 8.69360 eV and singlet estimates of 6.37359 and 9.02953 eV. Root **2** is dark. To check all three, run `tests\x64\Release\HartreeFockNumericsTests.exe HartreeFock\sto3g.txt --delta-cis-water` from the repository root after building Release x64.
+
+If a target fails to converge, try the other tracking method or adjust SCF mixing. The solver rejects collapse onto the ground state, nonpositive gaps and loss of the requested orbital character. Manual tracking checks the total weight of a degenerate shell. Guided tracking checks the selected NTO directions. A single pair can be a poor description of a strongly mixed state. Nearly degenerate roots can rotate into one another, and different roots can relax to the same determinant.
+
+For the numerical library, include `DeltaSCF.h` and pass a converged HF reference. The target shares its fixed-geometry AO integrals and uses independent occupations, densities and DIIS history. The calculation leaves the parent unchanged.
+
+```cpp
+HartreeFock::DeltaSCFOptions target;
+target.cisGuided = true;
+target.cisRoot = 1; // autoSpin defaults to true
+target.estimateSinglet = true; // RHF parent only
+const auto result = HartreeFock::CalculateDeltaSCF(rhf, target);
+const auto& line = result.spectrum.transitions.front();
+const double energyEV = line.getEnergyEV();
+const double f = line.getOscillatorStrength();
+```
+
+For UHF, pass the UHF reference and leave `estimateSinglet` off. Set `autoSpin = false` and `alpha = false` to force a beta promotion. In guided mode `result.hole` and `result.particle` identify the largest parent MO components. To inspect the full pair before relaxation, call `MakeCISInitialGuess(hf, root)` from `CISInitialGuess.h`.
+
+For direct SCF calculations call `StartFromOccupied` after `Init` with occupied columns orthonormal in the AO overlap metric. RHF takes one matrix and occupies pairs. UHF takes separate alpha and beta matrices, using an AO-by-zero matrix for an empty spin. Calling `Init` again clears tracking.
 
 #### Coupled-cluster spectra
 

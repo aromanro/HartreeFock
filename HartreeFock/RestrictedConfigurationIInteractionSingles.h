@@ -21,7 +21,7 @@ namespace HartreeFock {
 	class RestrictedConfigurationIInteractionSingles
 	{
 	public:
-		RestrictedConfigurationIInteractionSingles(RestrictedHartreeFock* hf = nullptr);
+		RestrictedConfigurationIInteractionSingles(const RestrictedHartreeFock* hf = nullptr);
 		virtual ~RestrictedConfigurationIInteractionSingles() = default;
 
 		bool Init();
@@ -33,6 +33,7 @@ namespace HartreeFock {
 
 		Spectral::ElectronicSpectrum getSingletCISSpectrum(Spectral::ExcitationLimits limits = {});
 		Spectral::ElectronicSpectrum getSingletCISDSpectrum(Spectral::ExcitationLimits limits = {}); // CIS(D) energies, CIS dipoles
+		double getSingletCISDEnergy(int root); // one positive parent root, including dark states
 
 		Eigen::MatrixXd getSpinAdaptedSingletB();
 		Eigen::MatrixXd getSpinAdaptedTripletB();
@@ -264,7 +265,7 @@ namespace HartreeFock {
 		// there is some common functionality with coupled cluster - move it in a common base class or member?
 		enum class SpinChannel { Singlet, Triplet };
 
-		Spectral::ElectronicSpectrum buildSingletCISSpectrum(bool withDoubles, Spectral::ExcitationLimits limits);
+		Spectral::ElectronicSpectrum buildSingletCISSpectrum(bool withDoubles, Spectral::ExcitationLimits limits, bool lastParentOnly = false);
 		Eigen::MatrixXd getSpinAdaptedB(SpinChannel channel);
 
 		static inline int delta(int i, int j)
@@ -353,7 +354,7 @@ namespace HartreeFock {
 			return B;
 		}
 
-		RestrictedHartreeFock* m_HartreeFock;
+		const RestrictedHartreeFock* m_HartreeFock;
 
 		int numberOfSpinOrbitals;
 		int numberOfOccupiedSpinOrbitals;

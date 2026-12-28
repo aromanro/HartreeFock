@@ -50,7 +50,7 @@ double DataSets::DataSet::ConvertValue(double val, double valMin, double valMax,
 
 void DataSets::DataSet::Draw(Gdiplus::Graphics& g, const Gdiplus::RectF& boundRect, const Gdiplus::RectF& dataRect, bool spline) const
 {
-	if (points.size() < static_cast<unsigned int>(spline ? 3 : 2)) return;
+	if (points.empty()) return;
 	Gdiplus::Pen pen(Gdiplus::Color::MakeARGB(255, GetRValue(color), GetGValue(color), GetBValue(color)));
 	pen.SetWidth(lineWidth);
 
@@ -74,7 +74,13 @@ void DataSets::DataSet::Draw(Gdiplus::Graphics& g, const Gdiplus::RectF& boundRe
 		++index;
 	}
 
-	if (spline) g.DrawCurve(&pen, pnts, index);
+	if (index == 1)
+	{
+		// A single valid geometry can be isolated by failed scan points.
+		Gdiplus::SolidBrush marker(Gdiplus::Color::MakeARGB(255, GetRValue(color), GetGValue(color), GetBValue(color)));
+		g.FillEllipse(&marker, pnts[0].X - 2.5f, pnts[0].Y - 2.5f, 5.f, 5.f);
+	}
+	else if (spline && index >= 3) g.DrawCurve(&pen, pnts, index);
 	else g.DrawLines(&pen, pnts, index);
 
 	delete[] pnts;

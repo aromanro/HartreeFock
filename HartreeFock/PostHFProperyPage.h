@@ -18,12 +18,15 @@ private:
 	DECLARE_MESSAGE_MAP()
 
 	BOOL OnApply() override;
-	void ApplyValues();
+	void UpdateControls();
 	BOOL OnInitDialog() override;
 	void DoDataExchange(CDataExchange* pDX) override;
-	afx_msg void OnBnClickedCheck1();
+	afx_msg void OnSelectionChanged();
+	afx_msg void OnRootChanged();
 
 	int computePostHF;
+	int method;
+	int root;
 };
 
 

@@ -21,8 +21,7 @@ namespace GaussianIntegrals {
 	{
 		ClearAllMaps();
 
-		std::valarray<double> emptyV;
-		electronElectronIntegrals.swap(emptyV);
+		electronElectronIntegrals.reset();
 
 		m_Molecule = molecule;
 	}
@@ -490,7 +489,7 @@ namespace GaussianIntegrals {
 					const long long int kl = GetTwoIndex(k, l);
 					
 					if (ij <= kl)
-						electronElectronIntegrals[GetElectronElectronIndex(i, j, k, l)] = getElectronElectron(&orb1, &orb2, &orb3, &orb4);
+						(*electronElectronIntegrals)[GetElectronElectronIndex(i, j, k, l)] = getElectronElectron(&orb1, &orb2, &orb3, &orb4);
 
 					if (++l > k) 
 					{
@@ -566,9 +565,19 @@ namespace GaussianIntegrals {
 		return static_cast<size_t>(pairs * (pairs + 1) / 2);
 	}
 
+	void IntegralsRepository::ShareElectronElectronIntegrals(const IntegralsRepository& source)
+	{
+		if (!source.m_Molecule || !source.electronElectronIntegrals ||
+			source.electronElectronIntegrals->size() != packedIntegralCount(source.m_Molecule->CountNumberOfContractedGaussians()))
+			throw std::invalid_argument("A completed AO integral table is required");
+		if (this == &source) return;
+		Reset(source.m_Molecule);
+		electronElectronIntegrals = source.electronElectronIntegrals;
+	}
+
 	void IntegralsRepository::CalculateElectronElectronIntegrals()
 	{
-		electronElectronIntegrals.resize(packedIntegralCount(m_Molecule->CountNumberOfContractedGaussians()));
+		electronElectronIntegrals = std::make_shared<std::valarray<double>>(packedIntegralCount(m_Molecule->CountNumberOfContractedGaussians()));
 
 		int i = 0;
 		for (const auto& atom1 : m_Molecule->atoms)
@@ -584,13 +593,27 @@ namespace GaussianIntegrals {
 			}
 	}
 
+	IntegralsRepository::SpatialIntegrals IntegralsRepository::GetSpatialIntegrals() const
+	{
+		if (!electronElectronIntegrals || !electronElectronIntegrals->size())
+			throw std::logic_error("A completed AO integral table is required");
+		return SpatialIntegrals({electronElectronIntegrals, &(*electronElectronIntegrals)[0]});
+	}
+
+	IntegralsRepository::SpatialIntegrals IntegralsRepository::TransformSpatialIntegrals(const Eigen::MatrixXd& transform) const
+	{
+		MolecularOrbitalsIntegralsRepository repo(*this);
+		repo.prepare(transform);
+		return SpatialIntegrals({repo.m_block, repo.m_block->values.data()});
+	}
+
 	void MolecularOrbitalsIntegralsRepository::prepare(const Eigen::MatrixXd& C)
 	{
 		const auto n = C.rows();
 		// Validate against the stored AO data even if the caller has since
 		// changed the molecule or its basis.
 		if (n <= 0 || n > (std::numeric_limits<int>::max)() || C.cols() != n || !C.allFinite() ||
-			m_repo.electronElectronIntegrals.size() != packedIntegralCount(static_cast<unsigned int>(n)))
+			!m_repo.electronElectronIntegrals || m_repo.electronElectronIntegrals->size() != packedIntegralCount(static_cast<unsigned int>(n)))
 			throw std::invalid_argument("Invalid AO integrals or MO coefficient matrix");
 		if (m_rightCoefficients && (m_rightCoefficients->rows() != n ||
 			m_rightCoefficients->cols() != n || !m_rightCoefficients->allFinite()))

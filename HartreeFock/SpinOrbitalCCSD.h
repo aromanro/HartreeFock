@@ -12,7 +12,10 @@ namespace HartreeFock {
         SpinOrbitalCCSD(const SpinOrbitalCCSD&) = delete;
         SpinOrbitalCCSD& operator=(const SpinOrbitalCCSD&) = delete;
 
+        // Correlation energies in Hartree. Call triplesCorrection only
+        // after solve succeeds and add its result to the CCSD energy.
         double solve();
+        double triplesCorrection() const;
         const EOM::Space& space() const { return basis; }
         const Eigen::VectorXd& amplitudes() const { return t; }
         double residualNorm() const { return norm; }
@@ -25,6 +28,7 @@ namespace HartreeFock {
         Eigen::VectorXd t;
         double norm = 0.;
         int iteration = 0;
+        bool converged = false;
     };
 
 }

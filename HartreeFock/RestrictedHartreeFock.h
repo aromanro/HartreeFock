@@ -1,5 +1,6 @@
 #pragma once
 #include "HartreeFockAlgorithm.h"
+#include "OccupationTracking.h"
 #include "DIIS.h"
 
 #include <list>
@@ -19,9 +20,7 @@ namespace HartreeFock {
 
 		unsigned int nrOccupiedLevels;
 
-		// for now in the program it will be filled up with true up to 'nrOccupiedLevels'
-		// could be used to compute excited levels, just enlarge it after init and set to true the occupied levels and false the ones that are not occupied
-		// adjust the nrOccupied value above then to get the proper homo energy
+		// After an overlap-tracked step the mask covers all orbitals, including holes.
 		std::vector<bool> occupied;
 
 		// results that might be needed in the end, after the last step
@@ -34,6 +33,10 @@ namespace HartreeFock {
 		
 		void Init(Systems::Molecule* molecule) override;
 
+		// Call after Init with S-orthonormal occupied columns. Each selected spatial orbital is doubly occupied.
+		void StartFromOccupied(const Eigen::MatrixXd& occ,
+			OccupationTracking method = OccupationTracking::IMOM);
+
 		bool DIISStep(int iter, Eigen::MatrixXd& FockMatrix);
 		double Step(int iter) override;
 
@@ -44,14 +47,22 @@ namespace HartreeFock {
         double VisitMp2Amplitudes(const std::function<void(int,int,int,int,double)>& emit,
             double minimumGap = 1e-8,
             const std::function<double(int,int,int,int)>& moIntegrals = {});
+        double VisitMp2Amplitudes(const std::function<void(int,int,int,int,double)>& emit,
+            double minimumGap = 1e-8,
+            const std::function<double(int,int,int,int)>& moIntegrals = {}) const;
 		double CalculateAtomicCharge(int atom) const override;
 		Vector3D<double> GetMoment() const override;
 
 	protected:
+		bool TracksOccupations() const override { return tracker.active(); }
+
 		DIIS<Eigen::MatrixXd> diis;
 
 		Eigen::MatrixXd convergedDensity; // the last one, in the orthonormal basis
+		Eigen::MatrixXd orthogonalDensity;
+		const Eigen::MatrixXd& SCFDensity() const { return scfBasis ? orthogonalDensity : DensityMatrix; }
 		bool startFromDensity;
+		OccupationTracker tracker;
 
 		void CalculateEnergy(const Eigen::VectorXd& eigenvals, const Eigen::MatrixXd& calcDensityMatrix/*, Eigen::MatrixXd& F*/);
 		void InitFockMatrix(int iter, Eigen::MatrixXd& FockMatrix) const;

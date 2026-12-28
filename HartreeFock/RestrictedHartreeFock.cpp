@@ -1,7 +1,9 @@
 #include "stdafx.h"
 #include "RestrictedHartreeFock.h"
 #include <cmath>
+#include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace HartreeFock {
 
@@ -20,9 +22,11 @@ namespace HartreeFock {
 	void RestrictedHartreeFock::Init(Systems::Molecule* molecule)
 	{
 		// must be done before the overlap changes
-		if (inited && converged) convergedDensity = OrthogonalizedDensity(DensityMatrix);
+		if (inited && converged && !tracker.active()) convergedDensity = OrthogonalizedDensity(DensityMatrix);
+		tracker = {};
 
 		HartreeFockAlgorithm::Init(molecule);
+		if (!inited) return;
 		diis.Clear();
 
 		DensityMatrix = Eigen::MatrixXd::Zero(h.rows(), h.cols());
@@ -38,24 +42,40 @@ namespace HartreeFock {
 		occupied.resize(nrOccupiedLevels, true);
 
 		startFromDensity = reuseDensity && RestoreDensity(convergedDensity, 2. * nrOccupiedLevels, DensityMatrix);
+		InitSCFDensity(DensityMatrix, orthogonalDensity);
+	}
+
+	void RestrictedHartreeFock::StartFromOccupied(const Eigen::MatrixXd& occ, OccupationTracking method)
+	{
+		if (!inited) throw std::logic_error("Initialize RHF before installing a target occupation");
+		const auto columns = SCFOccupied(occ);
+		tracker = OccupationTracker(columns, SCFMetric(), nrOccupiedLevels, method);
+		if (scfBasis) orthogonalDensity = 2. * columns * columns.transpose();
+		DensityMatrix = 2. * occ * occ.transpose();
+		startFromDensity = true;
+		diis.Clear();
+		converged = false;
+		totalEnergy = std::numeric_limits<double>::infinity();
+		HOMOEnergy = mp2Energy = lastErrorEst = 0.;
 	}
 
 	bool RestrictedHartreeFock::DIISStep(int iter, Eigen::MatrixXd& FockMatrix)
 	{
+		ProjectAtomicFock(iter, FockMatrix);
 		bool UsedDIIS = false;
 
 		if (UseDIIS && iter && iter < maxDIISiterations)
 		{
 			// the density matrix should commute with the Fock matrix. The difference is the error.
 			// another variant could be to subtract from the current Fock matrix the previous one to get an error estimate
-			const Eigen::MatrixXd errorMatrix = overlapMatrix.matrix * DensityMatrix * FockMatrix - FockMatrix * DensityMatrix * overlapMatrix.matrix;
+			const Eigen::MatrixXd errorMatrix = SCFError(SCFDensity(), FockMatrix);
 
 			// another choice: if reached the limit of kept matrices, replace the ones with the bigger error
 			
 			if (diis.AddValueAndError(FockMatrix, errorMatrix))
 			{
 				// use DIIS
-				lastErrorEst = diis.Estimate(FockMatrix);
+				lastErrorEst = diis.Estimate(FockMatrix, tracker.active());
 				
 				UsedDIIS = true;
 			}
@@ -81,59 +101,13 @@ namespace HartreeFock {
 
 		// ***************************************************************************************************************************
 
-		// solve the Roothaan-Hall equation
-
-		//diagonalize it - it can be done faster by diagonalizing the overlap matrix outside the loop but for tests this should be enough
-		//I leave it here just in case - if all that S, U, s, V seems confusing this should help :)
-		//Eigen::GeneralizedSelfAdjointEigenSolver<Eigen::MatrixXd> es(FockMatrix, overlapMatrix.matrix);
-		//const Eigen::MatrixXd& C = es.eigenvectors();
-
-		
-		// this hopefully :) is faster than the one commented above:
-		
-
-		// this is how it's working:
-
-		// the original generalized eigenvalue problem is:
-		// FockMatrix * C = S * C * eigenvalsDiag  
-		// where C is obviously the matrix with the eigenvectors as columns, S is the overlap matrix
-		
-		// insert S^-1/2 * S^1/2:
-		// FockMatrix * S^-1/2 * S^1/2 * C = S * S^-1/2 * S^1/2 * C * eigenvalsDiag
-		
-		// multiply to the left with S^1/2:
-		// S^1/2 * FockMatrix * S^-1/2 * S^1/2 * C = S^1/2 * S * S^-1/2 * S^1/2 * C * eigenvalsDiag
-		// but S^1/2 * FockMatrix * S^-1/2 = Vt * FockMatrix * V = FockTransformed and S^1/2 * S * S^-1/2 = I
-		
-		// so we have:
-		// FockTransformed * S^1/2 * C = S^1/2 * C * eigenvalsDiag
-		// call S^1/2 * C = Cprime
-		
-		// now we're left with the regular eigenvalue problem
-		// FockTransformed * Cprime = Cprime * eigenvalsDiag
-		// to get C in the original basis, that is, the AO one, just multiply Cprime to the left with S^-1/2 (called V in the code)
-		// S^-1/2 * Cprime = S^-1/2 * S^1/2 * C = I * C = C
-
-
-		// so, we end up with the rules:
-		
-		// transform an operator from the non-orthogonal AO basis into the orthonormal one:
-		// Otransformed = Vt * O * V
-		// transform a vector using:
-		// Xtransformed = Vt * X
-		
-		// obviously you can do the inverse transform, from the orthonormal MO basis back to the original AO basis easily:
-		// X = V * Xtransformed (just multiply the above one to the left with V)
-		// O = V * Otransformed * Vt (again, with multiplication to the left and right)
-
-		const Eigen::MatrixXd FockTransformed = Vt * FockMatrix * V; // orthogonalize
-		const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(FockTransformed);
-		
-		eigenvals = es.eigenvalues();
-		const Eigen::MatrixXd& Cprime = es.eigenvectors();
-		
-		
-		C = V * Cprime; // transform back the eigenvectors into the original non-orthogonalized AO basis
+		// Solve the Roothaan-Hall equation F C = S C e. Write C = X C'
+		// with X^T S X = I, so (X^T F X) C' = C' e.
+		// In the AO iteration we use X = S^-1/2 at diagonalization.
+		// In the Cholesky basis we already built X^T F X and can form
+		// the next density directly from C'. C always remains in AOs.
+		const auto columns = DiagonalizeSCF(FockMatrix, eigenvals, C);
+		if (tracker.active()) occupied = tracker.select(columns, SCFMetric());
 
 		// normalize it - in some rare cases it seems to help
 		//NormalizeC(C, occupied);
@@ -147,7 +121,7 @@ namespace HartreeFock {
 		for (int i = 0; i < h.rows(); ++i)
 			for (int j = 0; j < h.cols(); ++j)
 				for (unsigned int vec = 0; vec < occupied.size(); ++vec) // only eigenstates that are occupied 
-					if (occupied[vec]) newDensityMatrix(i, j) += 2. * C(i, vec) * C(j, vec); // 2 is for the number of electrons in the eigenstate, it's the restricted Hartree-Fock
+					if (occupied[vec]) newDensityMatrix(i, j) += 2. * columns(i, vec) * columns(j, vec); // 2 is for the number of electrons in the eigenstate, it's the restricted Hartree-Fock
 
 
 		//**************************************************************************************************************
@@ -156,59 +130,15 @@ namespace HartreeFock {
 
 		TRACE("Step: %d Energy: %f\n", iter, totalEnergy);
 
-		// Nearly dependent AOs can amplify roundoff in the raw density coefficients.
-		const double rmsD = OrthogonalizedDensity(newDensityMatrix - DensityMatrix).norm();
-
-		// ***************************************************************************************************
-		// go to the next density matrix
-
-		// The zero matrix is not a previous, correctly populated density.
-		if (iter == 0 || UsedDIIS)
-			DensityMatrix = newDensityMatrix;
-		else
-			DensityMatrix = alpha * newDensityMatrix + (1. - alpha) * DensityMatrix;  // use mixing if alpha is set less than 1
-
-		//LastMOFockMatrix = FockTransformed;
-
-		return rmsD;
+		// Never damp the first step against an empty density.
+		return std::sqrt(UpdateSCFDensity(newDensityMatrix, iter != 0 && !UsedDIIS,
+			DensityMatrix, orthogonalDensity));
 	}
 
 	void RestrictedHartreeFock::InitFockMatrix(int iter, Eigen::MatrixXd& FockMatrix) const
 	{
-		// this could be made faster knowing that the matrix should be symmetric
-		// but it would be less expressive so I'll let it as it is
-		// maybe I'll improve it later
-		// anyway, the slower part is dealing with electron-electron integrals
-
-		if (0 == iter && !startFromDensity)
-		{
-			if (initGuess > 0)
-			{
-				FockMatrix.resize(h.rows(), h.cols());
-
-				for (int i = 0; i < h.rows(); ++i)
-					for (int j = 0; j < h.rows(); ++j)
-						FockMatrix(i, j) = initGuess * overlapMatrix.matrix(i, j) * (h(i, i) + h(j, j)) * 0.5;
-			}
-			else FockMatrix = h;
-		}
-		else
-		{
-			Eigen::MatrixXd G = Eigen::MatrixXd::Zero(h.rows(), h.cols());
-
-			for (int i = 0; i < numberOfOrbitals; ++i)
-				for (int j = 0; j < numberOfOrbitals; ++j)
-					for (int k = 0; k < numberOfOrbitals; ++k)
-						for (int l = 0; l < numberOfOrbitals; ++l)
-						{
-							const double coulomb = integralsRepository.getElectronElectron(i, j, k, l);
-							const double exchange = integralsRepository.getElectronElectron(i, l, k, j); // you may see it in other forms, that is, other order for indexes, but don't forget about symmetries
-
-							G(i, j) += DensityMatrix(k, l) * (coulomb - 0.5 * exchange);
-						}
-
-			FockMatrix = h + G;
-		}
+		if (iter == 0 && !startFromDensity) FockMatrix = InitialSCFFock();
+		else BuildSCFFock(iter, SCFDensity(), FockMatrix);
 
 		// let's be sure it's symmetric
 		FockMatrix = ((FockMatrix + FockMatrix.transpose()) * 0.5).eval();
@@ -216,7 +146,7 @@ namespace HartreeFock {
 
 	void RestrictedHartreeFock::CalculateEnergy(const Eigen::VectorXd& eigenvalues, const Eigen::MatrixXd& calcDensityMatrix/*, Eigen::MatrixXd& F*/)
 	{
-		// one way of calculating the energy
+		const auto& core = SCFCore();
 
 		totalEnergy = 0;
 
@@ -224,23 +154,24 @@ namespace HartreeFock {
 
 		for (int i = 1; i < h.rows(); ++i)
 			for (int j = 0; j < i; ++j)
-				totalEnergy += calcDensityMatrix(i, j) * h(j, i);
+				totalEnergy += calcDensityMatrix(i, j) * core(j, i);
 
 		// only the values below the diagonal were added
 		// *2 to have the sum of all elements except those on diagonal
 		totalEnergy *= 2.;
 
 		// now add the diagonal elements, too
-		for (int i = 0; i < h.rows(); ++i) totalEnergy += calcDensityMatrix(i, i) * h(i, i);
+		for (int i = 0; i < h.rows(); ++i) totalEnergy += calcDensityMatrix(i, i) * core(i, i);
 
 		totalEnergy *= 0.5;
 
+		HOMOEnergy = -std::numeric_limits<double>::infinity();
 		for (unsigned int level = 0; level < occupied.size(); ++level)
-			if (occupied[level]) totalEnergy += eigenvalues(level);
-
-		HOMOEnergy = eigenvalues(nrOccupiedLevels - 1);
-
-
+			if (occupied[level])
+			{
+				totalEnergy += eigenvalues(level);
+				HOMOEnergy = (std::max)(HOMOEnergy, eigenvalues(level));
+			}
 
 		// the above is equivalent with this commented code, but since we already have eigenvalues for F calculated, we can get rid of the matrix addition to obtain H
 /*
@@ -268,6 +199,15 @@ namespace HartreeFock {
         if (!std::isfinite(minimumGap) || minimumGap < 0.)
             throw std::invalid_argument("Invalid MP2 minimum denominator");
         mp2Energy = 0.;
+        return mp2Energy = std::as_const(*this).VisitMp2Amplitudes(emit, minimumGap, moIntegrals);
+    }
+
+    double RestrictedHartreeFock::VisitMp2Amplitudes(
+        const std::function<void(int,int,int,int,double)>& emit, double minimumGap,
+        const std::function<double(int,int,int,int)>& moIntegrals) const
+    {
+        if (!std::isfinite(minimumGap) || minimumGap < 0.)
+            throw std::invalid_argument("Invalid MP2 minimum denominator");
         double energy = 0.;
 
 		GaussianIntegrals::MolecularOrbitalsIntegralsRepository MP2repo(integralsRepository);
@@ -305,7 +245,7 @@ namespace HartreeFock {
 
 		if (terminate) return 0.;
 		if (!std::isfinite(energy)) throw std::runtime_error("Non-finite RHF MP2 energy");
-		return mp2Energy = energy;
+		return energy;
 	}
 
 

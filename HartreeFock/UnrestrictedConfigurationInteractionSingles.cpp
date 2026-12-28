@@ -2,6 +2,7 @@
 #include "UnrestrictedConfigurationInteractionSingles.h"
 #include "RestrictedConfigurationIInteractionSingles.h"
 #include "CISAmplitudeMap.h"
+#include "CISRoots.h"
 #include "CISDCorrection.h"
 
 #include <optional>
@@ -270,20 +271,10 @@ namespace HartreeFock {
 
     static void appendUnrestrictedTransitions(Spectral::ElectronicSpectrum& spectrum, const Eigen::MatrixXd& ov,
         const Eigen::VectorXd& energies, const Eigen::MatrixXd& amplitudes, Spectral::ExcitationLimits limits,
-        double zeroTol = 0., Eigen::Index rootOffset = 0)
+        Eigen::Index first, Eigen::Index rootOffset = 0)
     {
         if (ov.cols() != 3 || ov.rows() != amplitudes.rows() || amplitudes.cols() != energies.size())
             throw std::logic_error("Inconsistent transition dimensions");
-
-        if (!energies.allFinite())
-            throw std::runtime_error("Non-finite transition data");
-        if (energies.size() && energies.minCoeff() < -zeroTol)
-            throw std::runtime_error("Negative excitation energy. Check the UHF reference.");
-
-        // Both solvers return sorted roots. Skip zero modes before counting states.
-        Eigen::Index first = 0;
-        while (first < energies.size() && energies(first) <= zeroTol)
-            ++first;
 
         Eigen::Index count = 0;
         while (first + count < energies.size() && limits.allows(count, energies(first + count)))
@@ -416,7 +407,15 @@ namespace HartreeFock {
         return buildUCISSpectrum(true, spinSquared, limits);
     }
 
-    Spectral::ElectronicSpectrum UnrestrictedConfigurationInteractionSingles::buildUCISSpectrum(bool withDoubles, Eigen::VectorXd* spinSquared, Spectral::ExcitationLimits limits) const
+    double UnrestrictedConfigurationInteractionSingles::getUCISDEnergy(int root) const
+    {
+        if (root <= 0) throw std::invalid_argument("CIS(D) root numbers start at 1");
+        const auto result = buildUCISSpectrum(true, nullptr, {root, 0.}, true);
+        if (result.transitions.empty()) throw std::runtime_error("Requested CIS parent root is unavailable. Try a lower root.");
+        return result.transitions.front().energy;
+    }
+
+    Spectral::ElectronicSpectrum UnrestrictedConfigurationInteractionSingles::buildUCISSpectrum(bool withDoubles, Eigen::VectorXd* spinSquared, Spectral::ExcitationLimits limits, bool lastParentOnly) const
     {
         limits.validate();
         Spectral::ElectronicSpectrum spectrum;
@@ -439,27 +438,27 @@ namespace HartreeFock {
             return spectrum;
         }
 
-        if (A.rows() != A.cols() || !A.allFinite() || !A.isApprox(A.transpose()))
-            throw std::runtime_error("Invalid UCIS matrix");
-
-        Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver(A, Eigen::ComputeEigenvectors);
-
-        if (solver.info() != Eigen::Success || !solver.eigenvalues().allFinite() || !solver.eigenvectors().allFinite())
-            throw std::runtime_error("UCIS diagonalization failed");
-
+        const CISRoots roots(A, CISRoots::Channel::Unrestricted);
+        const auto& solver = roots.solver;
         const auto& energies = solver.eigenvalues();
-
-        const double zeroTol = 1e-12 * (std::max)(1., energies.cwiseAbs().maxCoeff());
 
         const auto ov = getOccupiedVirtualPositionMatrix();
 
-        appendUnrestrictedTransitions(spectrum, ov, energies, solver.eigenvectors(), limits, zeroTol);
+        appendUnrestrictedTransitions(spectrum, ov, energies, solver.eigenvectors(), limits, roots.first);
 
         if (spinSquared)
             *spinSquared = buildUCISSpinSquared(spectrum.reference, solver.eigenvectors()); 
 
         if (!eri || spectrum.transitions.empty())
             return spectrum;
+
+        // A scan follows the requested positive parent, before the
+        // correction can reorder states. Only evaluate its denominators.
+        if (lastParentOnly) {
+            if (spectrum.transitions.size() != static_cast<size_t>(limits.maxStates))
+                throw std::runtime_error("Requested CIS parent root is unavailable. Try a lower root.");
+            spectrum.transitions.erase(spectrum.transitions.begin(), spectrum.transitions.end() - 1);
+        }
 
         SpinOrbitalMP2 mp2(m_HartreeFock, *eri);
 
@@ -569,7 +568,8 @@ namespace HartreeFock {
         if (m_HartreeFock.terminate)
             throw std::runtime_error("UTDHF spectrum calculation cancelled");
 
-        appendUnrestrictedTransitions(spectrum, ov, modes.energies, modes.xPlusY, limits, 0., skipped);
+        appendUnrestrictedTransitions(spectrum, ov, modes.energies, modes.xPlusY, limits,
+            FirstPositiveUnrestrictedRoot(modes.energies, 0.), skipped);
 
         return spectrum;
     }

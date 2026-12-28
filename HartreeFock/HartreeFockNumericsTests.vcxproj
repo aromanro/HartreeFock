@@ -55,6 +55,11 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="NumericsBoundaryTests.cpp" />
+    <ClInclude Include="BiorthogonalTransitionTests.h" />
+    <ClInclude Include="DeltaSCFTests.h" />
+    <ClInclude Include="OrthonormalSCFTests.h" />
+    <ClInclude Include="GroundTriplesTests.h" />
+    <ClInclude Include="PostHFScanTests.h" />
     <ProjectReference Include="HartreeFockNumerics.vcxproj">
       <Project>{BFFDA8B9-7786-4CA2-B01F-E26113F63388}</Project>
     </ProjectReference>

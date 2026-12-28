@@ -81,6 +81,31 @@
 #define IDC_SPECTRUM_EOMCCSD            1044
 #define IDC_SPECTRUM_EOMCCSD_TA_STAR    1045
 #define IDC_SPECTRUM_LIMIT_HINT         1046
+#define IDC_SPECTRUM_DELTA              1047
+#define IDC_SPECTRUM_LIMITS             1048
+#define IDC_SPECTRUM_STATES_LABEL       1049
+#define IDC_SPECTRUM_CUTOFF_LABEL       1050
+#define IDC_DELTA_SPIN_LABEL            1051
+#define IDC_DELTA_SPIN                  1052
+#define IDC_DELTA_HOLE_LABEL            1053
+#define IDC_DELTA_HOLE                  1054
+#define IDC_DELTA_PARTICLE_LABEL        1055
+#define IDC_DELTA_PARTICLE              1056
+#define IDC_DELTA_TRACK_LABEL           1057
+#define IDC_DELTA_TRACK                 1058
+#define IDC_DELTA_SINGLET               1059
+#define IDC_DELTA_GUIDED                1060
+#define IDC_DELTA_ROOT_LABEL            1061
+#define IDC_DELTA_ROOT                  1062
+#define IDC_DELTA_ROOT_HINT             1063
+#define IDC_DELTA_GUIDED_SPIN           1064
+#define IDC_ORTHONORMAL_BASIS           1065
+#define IDC_ATOMIC_SYMMETRY             1066
+#define IDC_POSTHF_METHOD_LABEL         1067
+#define IDC_POSTHF_METHOD               1068
+#define IDC_POSTHF_ROOT_LABEL           1069
+#define IDC_POSTHF_ROOT                 1070
+#define IDC_POSTHF_HINT                 1071
 
 // Next default values for new objects
 // 
@@ -88,7 +113,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        315
 #define _APS_NEXT_COMMAND_VALUE         32774
-#define _APS_NEXT_CONTROL_VALUE         1047
+#define _APS_NEXT_CONTROL_VALUE         1072
 #define _APS_NEXT_SYMED_VALUE           311
 #endif
 #endif

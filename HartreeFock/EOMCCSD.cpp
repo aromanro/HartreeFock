@@ -158,6 +158,19 @@ namespace HartreeFock {
 
     Spectral::ElectronicSpectrum EOMCCSD::spectrum(Spectral::ExcitationLimits limits, bool triples)
     {
+        return evaluate(limits, triples, false);
+    }
+
+    double EOMCCSD::excitationEnergy(int root, bool triples)
+    {
+        if (root <= 0) throw std::invalid_argument("EOM root numbers start at 1");
+        auto result = evaluate({root, 0.}, triples, true);
+        if (result.transitions.empty()) throw std::runtime_error("Requested EOM root is unavailable. Try a lower root.");
+        return result.transitions.front().energy;
+    }
+
+    Spectral::ElectronicSpectrum EOMCCSD::evaluate(Spectral::ExcitationLimits limits, bool triples, bool lastEnergyOnly)
+    {
         limits.validate();
         Spectral::ElectronicSpectrum result;
         result.reference = reference;
@@ -167,6 +180,7 @@ namespace HartreeFock {
         const Sector sector(s);
         const int dimension = int(sector.gaps.size());
         const int requested = limits.maxStates ? (std::min)(limits.maxStates, dimension) : dimension;
+        if (lastEnergyOnly && requested < limits.maxStates) return result;
         if (!limits.cutoffEV && requested > 1024)
             throw std::length_error("Too many EOM states. Specify a small excited-state count.");
 
@@ -199,6 +213,18 @@ namespace HartreeFock {
         int selected = 0;
         while (selected < count && limits.allows(selected, roots.energies[selected])) ++selected;
         if (!selected) return result;
+
+        // A bond scan needs only the requested energy, even for a dark
+        // state. Skip lambda, transition dipoles and all other star shifts.
+        if (lastEnergyOnly) {
+            const int k = selected - 1;
+            double w = roots.energies[k];
+            if (w <= 0.) throw std::runtime_error("Nonpositive EOM excitation. Check HF stability.");
+            if (correction) w += correction->shift(w, sector.lift(roots.left.col(k)), sector.lift(roots.right.col(k)));
+            if (!std::isfinite(w) || w <= 0.) throw std::runtime_error("Invalid corrected EOM excitation");
+            result.transitions.emplace_back().energy = w;
+            return result;
+        }
 
         // J^T lambda = -dE/dt. With (T)(a)* use the relaxed singles and
         // doubles vectors for both moments. No explicit triples dipole terms.

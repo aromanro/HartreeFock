@@ -49,6 +49,11 @@ add_library(hartreefock_numerics STATIC
   EOMCCSD.cpp
   EOMDavidson.cpp
   EOMTriples.cpp
+  BiorthogonalTransition.cpp
+  OccupationTracking.cpp
+  CISInitialGuess.cpp
+  DeltaSCF.cpp
+  PostHF.cpp
 )
 add_library(HartreeFock::Numerics ALIAS hartreefock_numerics)
 target_compile_features(hartreefock_numerics PUBLIC cxx_std_20)

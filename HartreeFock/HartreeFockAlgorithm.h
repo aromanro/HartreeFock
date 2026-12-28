@@ -11,6 +11,8 @@
 
 
 #include <atomic>
+#include <memory>
+#include <vector>
 
 namespace HartreeFock {
 
@@ -40,6 +42,16 @@ namespace HartreeFock {
 		Eigen::MatrixXd Vt;
 		Eigen::MatrixXd sqrtOverlap;
 
+		// The public Hamiltonian, orbitals, densities and repository stay in AOs.
+		// All fixed-geometry states share the optional Cholesky basis and ERIs.
+		struct OrthonormalBasis
+		{
+			Eigen::MatrixXd X, inverseX, core, identity;
+		};
+		std::shared_ptr<const OrthonormalBasis> scfBasis;
+		GaussianIntegrals::IntegralsRepository::SpatialIntegrals scfERI;
+		std::vector<unsigned char> atomicParity;
+
 		int maxIterations;
 
 		bool inited;
@@ -62,6 +74,14 @@ namespace HartreeFock {
 		double HOMOEnergy;
 
 		double lastErrorEst;
+
+		// Configure before Init. The traditional AO iteration remains available.
+		bool useOrthonormalBasis = false;
+		bool enforceAtomicSymmetry = false;
+		bool AtomicSymmetryActive() const
+		{
+			return inited && enforceAtomicSymmetry && UseDIIS && maxDIISiterations > 0 && !atomicParity.empty();
+		}
 
 		bool UseDIIS;
 		int maxDIISiterations;
@@ -129,6 +149,24 @@ namespace HartreeFock {
 		virtual Vector3D<double> GetMoment() const = 0;
 
 	protected:
+		virtual bool TracksOccupations() const { return false; }
+
+		// Initialize a fresh solver for another state of the same molecule.
+		void InitFromReference(const HartreeFockAlgorithm& reference);
+
+		const Eigen::MatrixXd& SCFCore() const { return scfBasis ? scfBasis->core : h; }
+		const Eigen::MatrixXd& SCFMetric() const { return scfBasis ? scfBasis->identity : overlapMatrix.matrix; }
+		void BuildSCFFock(int iter, const Eigen::MatrixXd& density, Eigen::MatrixXd& fock,
+			const Eigen::MatrixXd* beta = nullptr, Eigen::MatrixXd* betaFock = nullptr) const;
+		void ProjectAtomicFock(int iter, Eigen::MatrixXd& fock) const;
+		Eigen::MatrixXd InitialSCFFock(double perturbation = 0.) const;
+		Eigen::MatrixXd SCFOccupied(const Eigen::MatrixXd& ao) const;
+		Eigen::MatrixXd SCFError(const Eigen::MatrixXd& density, const Eigen::MatrixXd& fock) const;
+		Eigen::MatrixXd DiagonalizeSCF(const Eigen::MatrixXd& fock, Eigen::VectorXd& energies, Eigen::MatrixXd& ao) const;
+		void InitSCFDensity(const Eigen::MatrixXd& ao, Eigen::MatrixXd& orthogonal) const;
+		double UpdateSCFDensity(const Eigen::MatrixXd& next, bool mix,
+			Eigen::MatrixXd& ao, Eigen::MatrixXd& orthogonal) const;
+
 		// The density in the orthonormal basis, S^1/2 * P * S^1/2
 		Eigen::MatrixXd OrthogonalizedDensity(const Eigen::MatrixXd& density) const;
 		// Goes back to the AO basis using the current overlap, so the density stays idempotent

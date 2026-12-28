@@ -14,7 +14,11 @@ namespace HartreeFock {
         // (T)(a)* shifts apply after selection of the relaxed parent roots.
         Spectral::ElectronicSpectrum spectrum(Spectral::ExcitationLimits limits = {}, bool triples = false);
 
+        // For a scan, select the relaxed parent root before any star shift.
+        double excitationEnergy(int root, bool triples = false);
+
     private:
+        Spectral::ElectronicSpectrum evaluate(Spectral::ExcitationLimits limits, bool triples, bool lastEnergyOnly);
         Spectral::SpectrumReference reference;
         SpinOrbitalCCSD cc;
     };

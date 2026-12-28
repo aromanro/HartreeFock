@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "UnrestrictedHartreeFock.h"
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -21,13 +22,16 @@ namespace HartreeFock {
 	void UnrestrictedHartreeFock::Init(Systems::Molecule* molecule)
 	{
 		// must be done before the overlap changes
-		if (inited && converged)
+		if (inited && converged && !trackerPlus.active())
 		{
 			convergedDensityPlus = OrthogonalizedDensity(DensityMatrixPlus);
 			convergedDensityMinus = OrthogonalizedDensity(DensityMatrixMinus);
 		}
 
+		trackerPlus = {};
+		trackerMinus = {};
 		HartreeFockAlgorithm::Init(molecule);
+		if (!inited) return;
 		diisPlus.Clear();
 		diisMinus.Clear();
 
@@ -82,20 +86,65 @@ namespace HartreeFock {
 			DensityMatrixPlus = plus;
 			DensityMatrixMinus = minus;
 		}
+		InitSCFDensity(DensityMatrixPlus, orthogonalDensityPlus);
+		InitSCFDensity(DensityMatrixMinus, orthogonalDensityMinus);
 	}
 
 
+	void UnrestrictedHartreeFock::StartFromOccupied(const Eigen::MatrixXd& alphaOcc,
+		const Eigen::MatrixXd& betaOcc, OccupationTracking method)
+	{
+		if (!inited) throw std::logic_error("Initialize UHF before installing a target occupation");
+		// Validate both spin channels before committing either one.
+		const auto up = SCFOccupied(alphaOcc);
+		const auto down = SCFOccupied(betaOcc);
+		OccupationTracker plus(up, SCFMetric(), nrOccupiedLevelsPlus, method);
+		OccupationTracker minus(down, SCFMetric(), nrOccupiedLevelsMinus, method);
+		if (scfBasis)
+		{
+			orthogonalDensityPlus = up * up.transpose();
+			orthogonalDensityMinus = down * down.transpose();
+		}
+		trackerPlus = std::move(plus);
+		trackerMinus = std::move(minus);
+		DensityMatrixPlus = alphaOcc * alphaOcc.transpose();
+		DensityMatrixMinus = betaOcc * betaOcc.transpose();
+		startFromDensity = true;
+		diisPlus.Clear();
+		diisMinus.Clear();
+		converged = false;
+		totalEnergy = std::numeric_limits<double>::infinity();
+		HOMOEnergy = mp2Energy = lastErrorEst = 0.;
+	}
+
 	bool UnrestrictedHartreeFock::DIISStep(int iter, Eigen::MatrixXd& FockMatrixPlus, Eigen::MatrixXd& FockMatrixMinus)
 	{
+		ProjectAtomicFock(iter, FockMatrixPlus);
+		ProjectAtomicFock(iter, FockMatrixMinus);
 		bool UsedDIIS = false;
 
 		if (UseDIIS && iter && iter < maxDIISiterations)
 		{
-			const Eigen::MatrixXd errorMatrixPlus = overlapMatrix.matrix * DensityMatrixPlus * FockMatrixPlus - FockMatrixPlus * DensityMatrixPlus * overlapMatrix.matrix;
+			const Eigen::MatrixXd errorMatrixPlus = SCFError(SCFDensityPlus(), FockMatrixPlus);
+			const Eigen::MatrixXd errorMatrixMinus = SCFError(SCFDensityMinus(), FockMatrixMinus);
+
+			if (trackerPlus.active())
+			{
+				// Extrapolate both spins with the same coefficients. Independent
+				// DIIS fits can pair incompatible hole and particle densities.
+				const auto n = h.rows();
+				Eigen::MatrixXd fock(2 * n, n), error(2 * n, n);
+				fock << FockMatrixPlus, FockMatrixMinus;
+				if (scfBasis) error << errorMatrixPlus, errorMatrixMinus;
+				else error << Vt * errorMatrixPlus * V, Vt * errorMatrixMinus * V;
+				if (!diisPlus.AddValueAndError(fock, error)) return false;
+				lastErrorEst = diisPlus.Estimate(fock, true);
+				FockMatrixPlus = fock.topRows(n);
+				FockMatrixMinus = fock.bottomRows(n);
+				return true;
+			}
+
 			diisPlus.AddValueAndError(FockMatrixPlus, errorMatrixPlus);
-
-			const Eigen::MatrixXd errorMatrixMinus = overlapMatrix.matrix * DensityMatrixMinus * FockMatrixMinus - FockMatrixMinus * DensityMatrixMinus * overlapMatrix.matrix;
-
 			if (diisMinus.AddValueAndError(FockMatrixMinus, errorMatrixMinus))
 			{
 				// use DIIS
@@ -128,36 +177,12 @@ namespace HartreeFock {
 
 		// solve the Pople-Nesbet–Berthier equations
 
-		 // orthogonalize
-		const Eigen::MatrixXd FockMatrixPlusTransformed = Vt * FockMatrixPlus * V;
-		const Eigen::MatrixXd FockMatrixMinusTransformed = Vt * FockMatrixMinus * V;
-
-		if (FockMatrixPlusTransformed.rows() > 1)
+		const auto up = DiagonalizeSCF(FockMatrixPlus, eigenvalsplus, Cplus);
+		const auto down = DiagonalizeSCF(FockMatrixMinus, eigenvalsminus, Cminus);
+		if (trackerPlus.active())
 		{
-			Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> esplus(FockMatrixPlusTransformed);
-			eigenvalsplus = esplus.eigenvalues();
-			const Eigen::MatrixXd& Cplusprime = esplus.eigenvectors();
-
-			Cplus = V * Cplusprime; // transform back the eigenvectors into the original non-orthogonalized AO basis
-		}
-		else
-		{
-			eigenvalsplus = FockMatrixPlusTransformed(0, 0) * Eigen::VectorXd::Ones(1);
-			Cplus = V * Eigen::MatrixXd::Ones(1, 1);
-		}
-
-		if (FockMatrixMinusTransformed.rows() > 1)
-		{
-			Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> esminus(FockMatrixMinusTransformed);
-			eigenvalsminus = esminus.eigenvalues();
-			const Eigen::MatrixXd& Cminusprime = esminus.eigenvectors();
-
-			Cminus = V * Cminusprime; // transform back the eigenvectors into the original non-orthogonalized AO basis
-		}
-		else
-		{
-			eigenvalsminus = FockMatrixMinusTransformed(0, 0) * Eigen::VectorXd::Ones(1);
-			Cminus = V * Eigen::MatrixXd::Ones(1, 1);
+			occupiedPlus = trackerPlus.select(up, SCFMetric());
+			occupiedMinus = trackerMinus.select(down, SCFMetric());
 		}
 
 		// normalize them - in some rare cases it seems to help
@@ -175,10 +200,10 @@ namespace HartreeFock {
 			for (int j = 0; j < h.cols(); ++j)
 			{
 				for (unsigned int vec = 0; vec < occupiedPlus.size(); ++vec) // only eigenstates that are occupied 
-					if (occupiedPlus[vec]) newDensityMatrixPlus(i, j) += Cplus(i, vec) * Cplus(j, vec);
+					if (occupiedPlus[vec]) newDensityMatrixPlus(i, j) += up(i, vec) * up(j, vec);
 
 				for (unsigned int vec = 0; vec < occupiedMinus.size(); ++vec) // only eigenstates that are occupied 
-					if (occupiedMinus[vec]) newDensityMatrixMinus(i, j) += Cminus(i, vec) * Cminus(j, vec);
+					if (occupiedMinus[vec]) newDensityMatrixMinus(i, j) += down(i, vec) * down(j, vec);
 			}
 
 		//**************************************************************************************************************
@@ -188,84 +213,26 @@ namespace HartreeFock {
 		TRACE("Step: %d Energy: %f\n", iter, totalEnergy);
 
 		// Measure each spin separately so opposing changes cannot cancel.
-		const double rmsD = std::sqrt(
-			OrthogonalizedDensity(newDensityMatrixPlus - DensityMatrixPlus).squaredNorm() +
-			OrthogonalizedDensity(newDensityMatrixMinus - DensityMatrixMinus).squaredNorm());
-
-		// ***************************************************************************************************
-		// go to the next density matrices
-		// use mixing if alpha is set less then one
-		
-		// Never damp the initial densities against empty spin channels.
-		if (iter == 0 || UsedDIIS)
-		{
-			DensityMatrixPlus = newDensityMatrixPlus;
-			DensityMatrixMinus = newDensityMatrixMinus;
-		}
-		else
-		{
-			DensityMatrixPlus = alpha * newDensityMatrixPlus + (1. - alpha) * DensityMatrixPlus;
-			DensityMatrixMinus = alpha * newDensityMatrixMinus + (1. - alpha) * DensityMatrixMinus;
-		}
-
-		return rmsD;
+		const bool mix = iter != 0 && !UsedDIIS;
+		return std::sqrt(UpdateSCFDensity(newDensityMatrixPlus, mix, DensityMatrixPlus, orthogonalDensityPlus)
+			+ UpdateSCFDensity(newDensityMatrixMinus, mix, DensityMatrixMinus, orthogonalDensityMinus));
 	}
 
 	void UnrestrictedHartreeFock::InitFockMatrices(int iter, Eigen::MatrixXd& FockMatrixPlus, Eigen::MatrixXd& FockMatrixMinus) const
 	{
-		// this could be made faster knowing that the matrix should be symmetric
-		// but it would be less expressive so I'll let it as it is
-		// maybe I'll improve it later
-		// anyway, the slower part is dealing with electron-electron integrals
-
-		if (0 == iter && !startFromDensity)
+		if (iter == 0 && !startFromDensity)
 		{
-			if (initGuess > 0)
-			{
-				FockMatrixPlus.resize(h.rows(), h.cols());
-				FockMatrixMinus.resize(h.rows(), h.cols());
-
-				for (int i = 0; i < h.rows(); ++i)
-					for (int j = 0; j < h.rows(); ++j)
-						FockMatrixPlus(i, j) = FockMatrixMinus(i, j) = initGuess * overlapMatrix.matrix(i, j) * (h(i, i) + h(j, j)) * 0.5;
-			}
-			else
-			{
-				FockMatrixPlus = h;
-				FockMatrixMinus = h;
-			}
-
-			if (addAsymmetry && FockMatrixPlus.cols() > 1)
-			{
-				FockMatrixPlus(0, 1) += asymmetry;
-				FockMatrixPlus(1, 0) = FockMatrixPlus(0, 1);
-			}
+			FockMatrixMinus = InitialSCFFock();
+			FockMatrixPlus = addAsymmetry ? InitialSCFFock(asymmetry) : FockMatrixMinus;
 		}
 		else
-		{
-			Eigen::MatrixXd Gplus = Eigen::MatrixXd::Zero(h.rows(), h.cols());
-			Eigen::MatrixXd Gminus = Eigen::MatrixXd::Zero(h.rows(), h.cols());
-
-			for (int i = 0; i < numberOfOrbitals; ++i)
-				for (int j = 0; j < numberOfOrbitals; ++j)
-					for (int k = 0; k < numberOfOrbitals; ++k)
-						for (int l = 0; l < numberOfOrbitals; ++l)
-						{
-							double coulomb = integralsRepository.getElectronElectron(i, j, k, l);
-							double exchange = integralsRepository.getElectronElectron(i, l, k, j);
-
-							Gplus(i, j) += DensityMatrixPlus(k, l) * (coulomb - exchange) + DensityMatrixMinus(k, l) * coulomb; // the beta electrons interact with the alpha ones with coulomb interaction, too
-							Gminus(i, j) += DensityMatrixMinus(k, l) * (coulomb - exchange) + DensityMatrixPlus(k, l) * coulomb; // the alpha electrons interact with the beta ones with coulomb interaction, too
-						}
-
-			FockMatrixPlus = h + Gplus;
-			FockMatrixMinus = h + Gminus;
-		}
+			BuildSCFFock(iter, SCFDensityPlus(), FockMatrixPlus, &SCFDensityMinus(), &FockMatrixMinus);
 	}
 
 
 	void UnrestrictedHartreeFock::CalculateEnergy(const Eigen::VectorXd& eigenvalsPlus, const Eigen::VectorXd& eigenvalsMinus, const Eigen::MatrixXd& calcDensityMatrixPlus, const Eigen::MatrixXd& calcDensityMatrixMinus/*, const Eigen::MatrixXd& Fplus, const Eigen::MatrixXd& Fminus*/)
 	{
+		const auto& core = SCFCore();
 		totalEnergy = 0;
 
 		// simply adding energy levels does not work, because of over counting interaction		
@@ -275,30 +242,36 @@ namespace HartreeFock {
 
 		for (int i = 1; i < h.rows(); ++i)
 			for (int j = 0; j < i; ++j)
-				totalEnergy += (calcDensityMatrixPlus(i, j) + calcDensityMatrixMinus(i, j)) * h(j, i);
+				totalEnergy += (calcDensityMatrixPlus(i, j) + calcDensityMatrixMinus(i, j)) * core(j, i);
 
 		// only the values below the diagonal were added
 		// *2 to have the sum of all elements except those on diagonal
 		totalEnergy *= 2.;
 
 		// now add the diagonal elements, too
-		for (int i = 0; i < h.rows(); ++i) totalEnergy += (calcDensityMatrixPlus(i, i) + calcDensityMatrixMinus(i, i)) * h(i, i);
+		for (int i = 0; i < h.rows(); ++i) totalEnergy += (calcDensityMatrixPlus(i, i) + calcDensityMatrixMinus(i, i)) * core(i, i);
 
 
-		for (unsigned int level = 0; level < occupiedPlus.size(); ++level)
-			if (occupiedPlus[level]) totalEnergy += eigenvalsPlus(level);
-		for (unsigned int level = 0; level < occupiedMinus.size(); ++level)
-			if (occupiedMinus[level]) totalEnergy += eigenvalsMinus(level);
-
-
-		HOMOEnergy = std::max(nrOccupiedLevelsPlus ? eigenvalsPlus(nrOccupiedLevelsPlus - 1) : 0, nrOccupiedLevelsMinus ? eigenvalsMinus(nrOccupiedLevelsMinus - 1) : 0);
+		// Empty spin channels contribute neither energy nor a spurious zero HOMO.
+		HOMOEnergy = -std::numeric_limits<double>::infinity();
+		auto addOccupied = [&](const std::vector<bool>& mask, const Eigen::VectorXd& energies)
+		{
+			for (unsigned int level = 0; level < mask.size(); ++level)
+				if (mask[level])
+				{
+					totalEnergy += energies(level);
+					HOMOEnergy = (std::max)(HOMOEnergy, energies(level));
+				}
+		};
+		addOccupied(occupiedPlus, eigenvalsPlus);
+		addOccupied(occupiedMinus, eigenvalsMinus);
 
 		// ***************************************************************************************
 
 		/*
 		for (int i = 0; i < h.rows(); ++i)
 			for (int j = 0; j < h.cols(); ++j)
-				totalEnergy += (calcDensityMatrixPlus(i, j) + calcDensityMatrixMinus(i, j)) * h(j, i);
+				totalEnergy += (calcDensityMatrixPlus(i, j) + calcDensityMatrixMinus(i, j)) * core(j, i);
 
 
 		for (unsigned int i = 0; i < h.rows(); ++i)

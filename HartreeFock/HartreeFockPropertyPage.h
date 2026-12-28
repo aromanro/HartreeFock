@@ -30,6 +30,7 @@ private:
 	afx_msg void OnBnClickedCheck2();
 	afx_msg void OnEnChangeEdit4();
 	afx_msg void OnBnClickedCheck5();
+	afx_msg void OnSCFOptionChanged();
 	afx_msg void OnEnChangeEdit5();
 	afx_msg void OnEnChangeEdit6();
 
@@ -45,7 +46,9 @@ private:
 	int iterations;
 	double asymmetry;
 	int addAsymmetry;
+	int useOrthonormalBasis;
 	int useDIIS;
+	int enforceAtomicSymmetry;
 	int maxDIISiterations;
 	int normalIterAfterDIIS;
 };

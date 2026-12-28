@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "RestrictedConfigurationIInteractionSingles.h"
 #include "CISAmplitudeMap.h"
+#include "CISRoots.h"
 #include "CISDCorrection.h"
 
 #include <algorithm>
@@ -11,7 +12,7 @@
 
 namespace HartreeFock {
 
-	RestrictedConfigurationIInteractionSingles::RestrictedConfigurationIInteractionSingles(RestrictedHartreeFock* hf)
+	RestrictedConfigurationIInteractionSingles::RestrictedConfigurationIInteractionSingles(const RestrictedHartreeFock* hf)
 		: m_HartreeFock(hf), numberOfSpinOrbitals(0), numberOfOccupiedSpinOrbitals(0)
 	{		
 	}
@@ -168,7 +169,15 @@ namespace HartreeFock {
         return buildSingletCISSpectrum(true, limits);
     }
 
-    Spectral::ElectronicSpectrum RestrictedConfigurationIInteractionSingles::buildSingletCISSpectrum(bool withDoubles, Spectral::ExcitationLimits limits)
+    double RestrictedConfigurationIInteractionSingles::getSingletCISDEnergy(int root)
+    {
+        if (root <= 0) throw std::invalid_argument("CIS(D) root numbers start at 1");
+        const auto result = buildSingletCISSpectrum(true, {root, 0.}, true);
+        if (result.transitions.empty()) throw std::runtime_error("Requested CIS parent root is unavailable. Try a lower root.");
+        return result.transitions.front().energy;
+    }
+
+    Spectral::ElectronicSpectrum RestrictedConfigurationIInteractionSingles::buildSingletCISSpectrum(bool withDoubles, Spectral::ExcitationLimits limits, bool lastParentOnly)
     {
         limits.validate();
         if (!m_molecularEEintegrals || !m_spinOrbitalBasisIntegrals)
@@ -186,26 +195,23 @@ namespace HartreeFock {
         if (ov.rows() == 0)
             return spectrum;
 
-        const auto A = getSpinAdaptedCISSinglet();
-
-        if (A.rows() != ov.rows() || A.cols() != ov.rows() || !A.allFinite() || !A.isApprox(A.transpose()))
-            throw std::runtime_error("Invalid singlet CIS matrix");
-
-        Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver(A, Eigen::ComputeEigenvectors);
-
-        if (solver.info() != Eigen::Success || !solver.eigenvalues().allFinite() || !solver.eigenvectors().allFinite())
-            throw std::runtime_error("Singlet CIS diagonalization failed");
-
+        const CISRoots roots(getSpinAdaptedCISSinglet(), CISRoots::Channel::Singlet);
+        const auto& solver = roots.solver;
         const auto& energies = solver.eigenvalues();
-
-        if (energies.minCoeff() <= 0.)
-            throw std::runtime_error("Nonpositive CIS excitation energy");
 
         // Select before building MP2 intermediates or evaluating any doubles denominators.
         appendSingletTransitions(spectrum, ov, energies, solver.eigenvectors(), limits);
 
         if (!withDoubles || spectrum.transitions.empty())
             return spectrum;
+
+        // A scan follows the requested positive parent, before the
+        // correction can reorder states. Only evaluate its denominators.
+        if (lastParentOnly) {
+            if (spectrum.transitions.size() != static_cast<size_t>(limits.maxStates))
+                throw std::runtime_error("Requested CIS parent root is unavailable. Try a lower root.");
+            spectrum.transitions.erase(spectrum.transitions.begin(), spectrum.transitions.end() - 1);
+        }
 
         SpinOrbitalMP2 mp2(hf, m_molecularEEintegrals.get());
         const CISAmplitudeMap map(mp2.space(), *this);

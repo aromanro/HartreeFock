@@ -21,7 +21,9 @@ HartreeFockPropertyPage::HartreeFockPropertyPage()
 	asymmetry = theApp.options.asymmetry;
 	addAsymmetry = (theApp.options.addAsymmetry ? BST_CHECKED : BST_UNCHECKED);
 
+	useOrthonormalBasis = theApp.options.useOrthonormalBasis ? BST_CHECKED : BST_UNCHECKED;
 	useDIIS = (theApp.options.useDIIS ? BST_CHECKED : BST_UNCHECKED);
+	enforceAtomicSymmetry = theApp.options.enforceAtomicSymmetry ? BST_CHECKED : BST_UNCHECKED;
 	maxDIISiterations = theApp.options.maxDIISiterations;
 	normalIterAfterDIIS = theApp.options.normalIterAfterDIIS;
 }
@@ -34,7 +36,9 @@ BEGIN_MESSAGE_MAP(HartreeFockPropertyPage, CMFCPropertyPage)
 	ON_EN_CHANGE(IDC_EDIT3, &HartreeFockPropertyPage::OnEnChangeEdit3)
 	ON_BN_CLICKED(IDC_CHECK2, &HartreeFockPropertyPage::OnBnClickedCheck2)
 	ON_EN_CHANGE(IDC_EDIT4, &HartreeFockPropertyPage::OnEnChangeEdit4)
+	ON_BN_CLICKED(IDC_ORTHONORMAL_BASIS, &HartreeFockPropertyPage::OnSCFOptionChanged)
 	ON_BN_CLICKED(IDC_CHECK5, &HartreeFockPropertyPage::OnBnClickedCheck5)
+	ON_BN_CLICKED(IDC_ATOMIC_SYMMETRY, &HartreeFockPropertyPage::OnSCFOptionChanged)
 	ON_EN_CHANGE(IDC_EDIT5, &HartreeFockPropertyPage::OnEnChangeEdit5)
 	ON_EN_CHANGE(IDC_EDIT6, &HartreeFockPropertyPage::OnEnChangeEdit6)
 END_MESSAGE_MAP()
@@ -60,7 +64,9 @@ void HartreeFockPropertyPage::ApplyValues()
 	theApp.options.asymmetry = asymmetry;
 	theApp.options.addAsymmetry = addAsymmetry == BST_CHECKED;
 
+	theApp.options.useOrthonormalBasis = useOrthonormalBasis == BST_CHECKED;
 	theApp.options.useDIIS = useDIIS == BST_CHECKED;
+	theApp.options.enforceAtomicSymmetry = enforceAtomicSymmetry == BST_CHECKED;
 	theApp.options.maxDIISiterations = maxDIISiterations;
 	theApp.options.normalIterAfterDIIS = normalIterAfterDIIS;
 
@@ -76,6 +82,7 @@ BOOL HartreeFockPropertyPage::OnInitDialog()
 	m_AlphaEdit.allowNegative = false;
 	m_GuessEdit.allowNegative = false;
 	m_AsymmetryEdit.allowNegative = false;
+	GetDlgItem(IDC_ATOMIC_SYMMETRY)->EnableWindow(useDIIS == BST_CHECKED);
 
 	return TRUE;  // return TRUE unless you set the focus to a control
 				  // EXCEPTION: OCX Property Pages should return FALSE
@@ -123,7 +130,9 @@ void HartreeFockPropertyPage::DoDataExchange(CDataExchange* pDX)
 	DDX_Text(pDX, IDC_EDIT4, asymmetry);
 	DDX_Check(pDX, IDC_CHECK2, addAsymmetry);
 
+	DDX_Check(pDX, IDC_ORTHONORMAL_BASIS, useOrthonormalBasis);
 	DDX_Check(pDX, IDC_CHECK5, useDIIS);
+	DDX_Check(pDX, IDC_ATOMIC_SYMMETRY, enforceAtomicSymmetry);
 	DDX_Text(pDX, IDC_EDIT5, maxDIISiterations);
 	DDX_Text(pDX, IDC_EDIT6, normalIterAfterDIIS);
 
@@ -155,6 +164,13 @@ void HartreeFockPropertyPage::OnEnChangeEdit4()
 
 
 void HartreeFockPropertyPage::OnBnClickedCheck5()
+{
+	GetDlgItem(IDC_ATOMIC_SYMMETRY)->EnableWindow(IsDlgButtonChecked(IDC_CHECK5) == BST_CHECKED);
+	SetModified();
+}
+
+
+void HartreeFockPropertyPage::OnSCFOptionChanged()
 {
 	SetModified();
 }

@@ -364,12 +364,20 @@ namespace {
 			: CDialog(IDD_SPECTRUM), allowReplot(canReplot),
 			  unit(o.spectrumUnit), shape(o.spectrumLineShape), fwhmEV(o.spectrumFwhmEV),
 			  target(o.spectrumTarget),
-			  method(static_cast<int>(o.spectrumMethod)),
+			  method(static_cast<int>(o.spectrumMethod)), guidedSpin(o.spectrumGuidedSpin),
 			  extend(!o.diffuseLayers && o.spectrumDiffuseH ? BST_CHECKED : BST_UNCHECKED)
 		{
 			run.bondAngstrom = o.spectrumBondAngstrom > 0.
 				? o.spectrumBondAngstrom : o.XMinBondLength;
 			run.limits = { o.spectrumMaxStates, o.spectrumCutoffEV };
+			run.delta.holeOffset = o.spectrumHoleOffset;
+			run.delta.particleOffset = o.spectrumParticleOffset;
+			run.delta.alpha = o.spectrumDeltaAlpha;
+			run.delta.cisGuided = o.spectrumCISGuided;
+			run.delta.cisRoot = o.spectrumCISRoot;
+			run.delta.tracking = o.spectrumUseMOM
+				? HartreeFock::OccupationTracking::MOM : HartreeFock::OccupationTracking::IMOM;
+			preferSinglet = o.spectrumEstimateSinglet;
 			run.minEV = o.spectrumMinEV;
 			run.maxEV = o.spectrumMaxEV;
 		}
@@ -380,8 +388,28 @@ namespace {
 			{
 				o.spectrumTarget = target;
 				o.spectrumMethod = run.method;
-				o.spectrumMaxStates = run.limits.maxStates;
-				o.spectrumCutoffEV = run.limits.cutoffEV;
+				if (run.method == SpectrumMethod::DeltaSCF)
+				{
+					o.spectrumCISGuided = run.delta.cisGuided;
+					if (run.delta.cisGuided)
+					{
+						o.spectrumCISRoot = run.delta.cisRoot;
+						o.spectrumGuidedSpin = guidedSpin;
+					}
+					else
+					{
+						o.spectrumHoleOffset = run.delta.holeOffset;
+						o.spectrumParticleOffset = run.delta.particleOffset;
+						o.spectrumDeltaAlpha = run.delta.alpha;
+					}
+					o.spectrumUseMOM = run.delta.tracking == HartreeFock::OccupationTracking::MOM;
+					if (singletAllowed) o.spectrumEstimateSinglet = run.delta.estimateSinglet;
+				}
+				else
+				{
+					o.spectrumMaxStates = run.limits.maxStates;
+					o.spectrumCutoffEV = run.limits.cutoffEV;
+				}
 				if (!o.diffuseLayers) o.spectrumDiffuseH = extend == BST_CHECKED;
 				if (target == 0)
 					o.spectrumBondAngstrom = run.bondAngstrom;
@@ -401,7 +429,19 @@ namespace {
 		int unit;
 		int shape;
 		double fwhmEV;
-		int target, method, extend;
+		int target, method, guidedSpin, extend;
+		bool singletAllowed = false;
+		bool preferSinglet;
+
+		bool HasRestrictedParent(const Options& o)
+		{
+			if (!o.restricted) return false;
+			if (IsDlgButtonChecked(IDC_RADIO1)) return o.alphaElectrons == o.betaElectrons;
+
+			const CStringA atom(IsDlgButtonChecked(IDC_RADIO2) ? o.m_atom1 : o.m_atom2);
+			const auto z = Chemistry::ChemUtils::GetZForAtom(atom.GetString());
+			return z && Chemistry::ChemUtils::GetUnpairedElectronsForZ(z) == 0;
+		}
 
 		void UpdateFields()
 		{
@@ -414,6 +454,32 @@ namespace {
 			GetDlgItem(IDC_DIFFUSE_H)->EnableWindow(!o.diffuseLayers && o.basis == BasisSets::diffuseHIndex && hydrogen);
 			GetDlgItem(IDC_SPECTRUM_FWHM)->EnableWindow(!IsDlgButtonChecked(IDC_SHAPE_STICK));
 			GetDlgItem(IDC_SPECTRUM_REPLOT)->EnableWindow(allowReplot);
+
+			const bool delta = IsDlgButtonChecked(IDC_SPECTRUM_DELTA) == BST_CHECKED;
+			const bool guided = delta && IsDlgButtonChecked(IDC_DELTA_GUIDED) == BST_CHECKED;
+			const bool restricted = delta && HasRestrictedParent(o);
+			const wchar_t* title = L"Calculation limits (0 = no limit)";
+			if (guided)
+				title = restricted ? L"Singlet CIS target (1 = lowest positive root)"
+					: L"UCIS target (1 = lowest positive root)";
+			else if (delta) title = L"Single promotion (0 = frontier orbital)";
+			SetDlgItemText(IDC_SPECTRUM_LIMITS, title);
+			for (int id : { IDC_SPECTRUM_STATES_LABEL, IDC_SPECTRUM_MAX_STATES, IDC_SPECTRUM_CUTOFF_LABEL,
+				IDC_SPECTRUM_CUTOFF, IDC_SPECTRUM_LIMIT_HINT })
+				GetDlgItem(id)->ShowWindow(delta ? SW_HIDE : SW_SHOW);
+			for (int id : { IDC_DELTA_GUIDED, IDC_DELTA_SPIN_LABEL, IDC_DELTA_TRACK_LABEL, IDC_DELTA_TRACK, IDC_DELTA_SINGLET })
+				GetDlgItem(id)->ShowWindow(delta ? SW_SHOW : SW_HIDE);
+			for (int id : { IDC_DELTA_SPIN, IDC_DELTA_HOLE_LABEL, IDC_DELTA_HOLE, IDC_DELTA_PARTICLE_LABEL, IDC_DELTA_PARTICLE })
+				GetDlgItem(id)->ShowWindow(delta && !guided ? SW_SHOW : SW_HIDE);
+			for (int id : { IDC_DELTA_GUIDED_SPIN, IDC_DELTA_ROOT_LABEL, IDC_DELTA_ROOT, IDC_DELTA_ROOT_HINT })
+				GetDlgItem(id)->ShowWindow(guided ? SW_SHOW : SW_HIDE);
+
+			// Remember the preference when switching temporarily to an open-shell target.
+			if (singletAllowed) preferSinglet = IsDlgButtonChecked(IDC_DELTA_SINGLET) == BST_CHECKED;
+			singletAllowed = restricted;
+			GetDlgItem(IDC_DELTA_SINGLET)->EnableWindow(singletAllowed);
+			CheckDlgButton(IDC_DELTA_SINGLET, singletAllowed && preferSinglet ? BST_CHECKED : BST_UNCHECKED);
+			if (delta) return;
 
 			const wchar_t* hint = L"Dark states count toward the limit.";
 			if (IsDlgButtonChecked(IDC_SPECTRUM_CISD))
@@ -433,6 +499,17 @@ namespace {
 			for (const auto& labels : spectrumLabels)
 				SendDlgItemMessage(IDC_SPECTRUM_UNIT, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(labels.axis));
 			SendDlgItemMessage(IDC_SPECTRUM_UNIT, CB_SETCURSEL, unit);
+			CheckDlgButton(IDC_DELTA_GUIDED, run.delta.cisGuided ? BST_CHECKED : BST_UNCHECKED);
+			for (const wchar_t* spin : { L"Auto", L"Alpha", L"Beta" })
+				SendDlgItemMessage(IDC_DELTA_GUIDED_SPIN, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(spin));
+			SendDlgItemMessage(IDC_DELTA_GUIDED_SPIN, CB_SETCURSEL, guidedSpin);
+			for (const wchar_t* spin : { L"Alpha", L"Beta" })
+				SendDlgItemMessage(IDC_DELTA_SPIN, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(spin));
+			SendDlgItemMessage(IDC_DELTA_SPIN, CB_SETCURSEL, run.delta.alpha ? 0 : 1);
+			for (const wchar_t* track : { L"IMOM", L"MOM" })
+				SendDlgItemMessage(IDC_DELTA_TRACK, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(track));
+			SendDlgItemMessage(IDC_DELTA_TRACK, CB_SETCURSEL, run.delta.tracking == HartreeFock::OccupationTracking::MOM);
+
 			UpdateFields();
 			return result;
 		}
@@ -457,8 +534,8 @@ namespace {
 			{
 				if (id == IDC_RADIO1 || id == IDC_RADIO2 || id == IDC_RADIO3 ||
 					id == IDC_RADIO4 || id == IDC_RADIO5 || id == IDC_SPECTRUM_CISD ||
-					id == IDC_SPECTRUM_EOMCCSD || id == IDC_SPECTRUM_EOMCCSD_TA_STAR ||
-					id == IDC_SHAPE_STICK || id == IDC_SHAPE_GAUSSIAN || id == IDC_SHAPE_LORENTZIAN)
+					id == IDC_SPECTRUM_EOMCCSD || id == IDC_SPECTRUM_EOMCCSD_TA_STAR || id == IDC_SPECTRUM_DELTA ||
+					id == IDC_DELTA_GUIDED || id == IDC_SHAPE_STICK || id == IDC_SHAPE_GAUSSIAN || id == IDC_SHAPE_LORENTZIAN)
 					UpdateFields();
 
 				if (id == IDC_SPECTRUM_REPLOT && allowReplot)
@@ -473,29 +550,65 @@ namespace {
 			return CDialog::OnCommand(w, l);
 		}
 
-		void ExchangeLimits(CDataExchange* dx)
+		int ReadInteger(CDataExchange* dx, int id, const wchar_t* message, int minimum = 0)
+		{
+			// Reject partial numbers and overflow. An accidental zero removes a limit.
+			CString text;
+			wchar_t* end;
+			GetDlgItemText(id, text);
+			text.Trim();
+			errno = 0;
+			const long value = std::wcstol(text, &end, 10);
+			if (text.IsEmpty() || *end || errno == ERANGE || value < minimum)
+			{
+				AfxMessageBox(message);
+				dx->PrepareEditCtrl(id);
+				dx->Fail();
+			}
+			return static_cast<int>(value);
+		}
+
+		void ExchangeCalculation(CDataExchange* dx)
 		{
 			if (!dx->m_bSaveAndValidate)
 			{
 				DDX_Text(dx, IDC_SPECTRUM_MAX_STATES, run.limits.maxStates);
 				DDX_Text(dx, IDC_SPECTRUM_CUTOFF, run.limits.cutoffEV);
+				DDX_Text(dx, IDC_DELTA_HOLE, run.delta.holeOffset);
+				DDX_Text(dx, IDC_DELTA_PARTICLE, run.delta.particleOffset);
+				DDX_Text(dx, IDC_DELTA_ROOT, run.delta.cisRoot);
 				return;
 			}
 
-			// Reject partial numbers and overflow. An accidental zero removes a limit.
-			CString text;
-			wchar_t* end;
-			GetDlgItemText(IDC_SPECTRUM_MAX_STATES, text);
-			text.Trim();
-			errno = 0;
-			const long states = std::wcstol(text, &end, 10);
-			if (text.IsEmpty() || *end || errno == ERANGE || states < 0)
+			if (method == static_cast<int>(SpectrumMethod::DeltaSCF))
 			{
-				AfxMessageBox(L"Enter a positive whole number of states or 0 for no limit.");
-				dx->PrepareEditCtrl(IDC_SPECTRUM_MAX_STATES);
-				dx->Fail();
+				run.delta.cisGuided = IsDlgButtonChecked(IDC_DELTA_GUIDED) == BST_CHECKED;
+				if (run.delta.cisGuided)
+				{
+					run.delta.cisRoot = ReadInteger(dx, IDC_DELTA_ROOT,
+						L"Enter a positive whole number for the CIS or UCIS root.", 1);
+					guidedSpin = static_cast<int>(SendDlgItemMessage(IDC_DELTA_GUIDED_SPIN, CB_GETCURSEL));
+					run.delta.autoSpin = guidedSpin == 0;
+					run.delta.alpha = guidedSpin != 2;
+				}
+				else
+				{
+					run.delta.holeOffset = ReadInteger(dx, IDC_DELTA_HOLE,
+						L"Enter a whole number at or above 0 for the HOMO offset.");
+					run.delta.particleOffset = ReadInteger(dx, IDC_DELTA_PARTICLE,
+						L"Enter a whole number at or above 0 for the LUMO offset.");
+					run.delta.alpha = SendDlgItemMessage(IDC_DELTA_SPIN, CB_GETCURSEL) == 0;
+				}
+				run.delta.tracking = SendDlgItemMessage(IDC_DELTA_TRACK, CB_GETCURSEL) == 0
+					? HartreeFock::OccupationTracking::IMOM : HartreeFock::OccupationTracking::MOM;
+				run.delta.estimateSinglet = singletAllowed && IsDlgButtonChecked(IDC_DELTA_SINGLET) == BST_CHECKED;
+				return;
 			}
 
+			const int states = ReadInteger(dx, IDC_SPECTRUM_MAX_STATES,
+				L"Enter a positive whole number of states or 0 for no limit.");
+			CString text;
+			wchar_t* end;
 			GetDlgItemText(IDC_SPECTRUM_CUTOFF, text);
 			text.Trim();
 			errno = 0;
@@ -506,7 +619,7 @@ namespace {
 				dx->PrepareEditCtrl(IDC_SPECTRUM_CUTOFF);
 				dx->Fail();
 			}
-			run.limits = { static_cast<int>(states), cutoff };
+			run.limits = { states, cutoff };
 		}
 
 		void DoDataExchange(CDataExchange* dx) override
@@ -532,10 +645,10 @@ namespace {
 				run.maxEV = ev.upper;
 			}
 			if (rangeOnly) return;
-			if (!replot) ExchangeLimits(dx);
 
 			DDX_Radio(dx, IDC_RADIO1, target);
 			DDX_Radio(dx, IDC_RADIO4, method);
+			if (!replot) ExchangeCalculation(dx);
 			DDX_Check(dx, IDC_DIFFUSE_H, extend);
 			DDX_Radio(dx, IDC_SHAPE_STICK, shape);
 			if (!dx->m_bSaveAndValidate || shape != 0)
@@ -673,6 +786,7 @@ void CHartreeFockDoc::StartThreads(const SpectrumRun* request)
 	else
 	{
 		const auto scan = options.GetBondScan();
+		scanSpacing = scan.Step();
 		const int nrThreads = (std::min)(options.nrThreads, scan.Count());
 		runningThreads = nrThreads;
 
@@ -680,8 +794,8 @@ void CHartreeFockDoc::StartThreads(const SpectrumRun* request)
 		{
 			auto worker = std::make_unique<HartreeFockThread>(options, this,
 				scan.Boundary(i, nrThreads), scan.Boundary(i + 1, nrThreads));
-			worker->computeFirstAtom = i == 0;
-			worker->computeSecondAtom = i == nrThreads - 1;
+			worker->computeFirstAtom = !options.ExcitationScan() && i == 0;
+			worker->computeSecondAtom = !options.ExcitationScan() && i == nrThreads - 1;
 			threadsList.push_back(std::move(worker));
 			threadsList.back()->Start();
 		}
@@ -891,6 +1005,17 @@ void CHartreeFockDoc::SetSpectrumChart()
 		cutoffMethod = L"parent energy ";
 		color = RGB(157, 41, 98);
 		break;
+	case SpectrumMethod::DeltaSCF:
+		method.Format(L"\u0394SCF (%s, %s)   %s ",
+			uhf ? L"UHF" : L"RHF", run.delta.tracking == HartreeFock::OccupationTracking::MOM ? L"MOM" : L"IMOM",
+			run.delta.alpha ? L"\u03b1" : L"\u03b2");
+		if (run.delta.cisGuided)
+			method.AppendFormat(L"%s root %d (%.3f eV, NTO weight %.1f%%)", uhf ? L"UCIS" : L"CIS",
+				run.delta.cisRoot, run.cisEnergyHartree * Hartree, run.cisPairWeight * 100.);
+		else
+			method.AppendFormat(L"HOMO\u2212%d \u2192 LUMO+%d", run.delta.holeOffset, run.delta.particleOffset);
+		color = RGB(0, 105, 134);
+		break;
 	default:
 		method = uhf ? L"UCIS" : L"CIS";
 		color = RGB(26, 88, 161);
@@ -959,7 +1084,17 @@ void CHartreeFockDoc::SetSpectrumChart()
 			m_Chart.SetYLabels(labels);
 		}
 	}
-	if (lines.empty()) m_Chart.title += run.limits.cutoffEV > 0. ? L" (none below cutoff)" : L" (no excitations)";
+	if (run.method == SpectrumMethod::DeltaSCF && !lines.empty())
+	{
+		const auto& line = lines.front();
+		m_Chart.title.AppendFormat(L"\nDeterminant %.5f eV   f = %.4g%s   <S\u00b2> = %.3f   |overlap| = %.3g",
+			line.getEnergyEV(), line.getOscillatorStrength(),
+			run.IsDarkDelta() ? L" (dark)" : peak == 0. ? L" (outside range)" : L"",
+			run.spinSquared, std::abs(run.determinantOverlap));
+		if (run.singletEnergyHartree)
+			m_Chart.title.AppendFormat(L"   Singlet estimate %.5f eV", *run.singletEnergyHartree * Hartree);
+	}
+	else if (lines.empty()) m_Chart.title += run.limits.cutoffEV > 0. ? L" (none below cutoff)" : L" (no excitations)";
 	else if (peak == 0.) m_Chart.title += L" (no bright lines in range)";
 }
 
@@ -977,40 +1112,65 @@ void CHartreeFockDoc::SetChartData()
 
 		SetChartBoundsAndTicks();
 
-		std::vector<std::pair<double, double>> chartData;
-
-		const double convAtomsEnergy = options.displayHartrees ? atomsEnergy / Hartree : atomsEnergy;
-
-		for (auto val : results)
+		const bool excitation = options.ExcitationScan();
+		const bool binding = !excitation && options.DisplayHOMOEnergy == 2;
+		const bool homo = !excitation && options.DisplayHOMOEnergy == 1;
+		const double unit = options.displayHartrees ? Hartree : 1.;
+		std::vector<std::pair<double, double>> segment;
+		double previous = 0., low = DBL_MAX, high = -DBL_MAX;
+		for (const auto& [distance, energy, orbital] : results)
 		{
-			// without the atoms there is no binding energy
-			if (2 == options.DisplayHOMOEnergy && !std::isfinite(convAtomsEnergy)) break;
-
-			if (options.displayHartrees) 
+			if (binding && !std::isfinite(atomsEnergy)) break;
+			// Don't interpolate across points skipped by a failed solver.
+			if (!segment.empty() && scanSpacing > 0. && distance - previous > 1.5 * scanSpacing)
 			{
-				std::get<1>(val) /= Hartree;
-				std::get<2>(val) /= Hartree;
+				m_Chart.AddDataSet(&segment, 2, RGB(255, 0, 0));
+				segment.clear();
 			}
-
-			if (options.displayBohrs)
-				std::get<0>(val) /= Bohr;
-
-			if (2 == options.DisplayHOMOEnergy) chartData.emplace_back(std::make_pair(std::get<0>(val), convAtomsEnergy - std::get<1>(val)));
-			else chartData.emplace_back(std::make_pair(std::get<0>(val), 0 == options.DisplayHOMOEnergy ? std::get<1>(val) : std::get<2>(val)));
+			const double y = (binding ? atomsEnergy - energy : homo ? orbital : energy) / unit;
+			segment.emplace_back(options.displayBohrs ? distance / Bohr : distance, y);
+			previous = distance;
+			low = (std::min)(low, y);
+			high = (std::max)(high, y);
 		}
+		m_Chart.AddDataSet(&segment, 2, RGB(255, 0, 0));
 
-		if (options.displayHartrees)
-			m_Chart.YAxisLabel = L"Energy (Hartree)";
-		else
-			m_Chart.YAxisLabel = L"Energy (eV)";
+		if (excitation)
+		{
+			m_Chart.YAxisLabel = options.displayHartrees ? L"Excitation energy (Hartree)" : L"Excitation energy (eV)";
+			if (options.XMinBondLength < options.XMaxBondLength)
+				m_Chart.XAxisMin = options.displayBohrs ? options.XMinBondLength / Bohr : options.XMinBondLength;
+		}
+		else m_Chart.YAxisLabel = options.displayHartrees ? L"Energy (Hartree)" : L"Energy (eV)";
+
+		// Excitation gaps need a separate scale. For a corrected ground-state
+		// scan keep the requested range unless the whole curve is outside it.
+		const bool outside = high < m_Chart.YAxisMin || low > m_Chart.YAxisMax;
+		if (low <= high && (excitation || (options.computePostHF && !homo && outside)))
+		{
+			const double scale = (std::max)(std::abs(high), std::abs(low));
+			const double padding = (std::max)({0.08 * (high - low), (excitation ? .01 : 1.e-5) * scale, 1.e-8});
+			const double bottom = excitation ? (std::max)(0., low - padding) : low - padding;
+			const double top = high + padding;
+			m_Chart.YAxisMin = bottom;
+			m_Chart.YAxisMax = top;
+			const int ticks = std::clamp(static_cast<int>(options.YBigTicksEnergy), 1, 100);
+			m_Chart.SetNumBigTicksY(ticks);
+			std::list<CString> labels;
+			for (int i = 0; i <= ticks; ++i)
+			{
+				CString label;
+				label.Format(top - bottom < .01 * scale ? L"%.8g" : L"%.6g", bottom + (top - bottom) * i / ticks);
+				labels.push_back(label);
+			}
+			m_Chart.SetYLabels(labels);
+		}
 
 		if (options.displayBohrs)
 			m_Chart.XAxisLabel = L"Bond Length (Bohrs)";
 		else
 			m_Chart.XAxisLabel = L"Bond Length (Ångströms)";
 
-
-		m_Chart.AddDataSet(&chartData, 2, RGB(255, 0, 0));
 
 		SetChartTitle();
 	}
@@ -1042,14 +1202,20 @@ void CHartreeFockDoc::SetChartTitle()
 			title = options.m_atom1 + options.m_atom2;
 	}
 
-	if (0 == options.DisplayHOMOEnergy)
-		title += L" Molecule Energy";
-	else if (1 == options.DisplayHOMOEnergy)
-		title += L" HOMO Energy";
+	const bool excitation = options.ExcitationScan();
+	const auto reference = options.restricted && options.alphaElectrons == options.betaElectrons ? L"RHF" : L"UHF";
+	if (excitation)
+		title.AppendFormat(L"  %s (%s)  Excitation energy, root %d",
+			PostHFName(options.postHFmethod), reference, options.postHFRoot);
+	else if (options.DisplayHOMOEnergy == 1)
+		title.AppendFormat(L"  %s HOMO Energy", reference);
 	else
-		title += L" Binding Energy";
+	{
+		if (options.computePostHF) title.AppendFormat(L"  %s (%s)", PostHFName(options.postHFmethod), reference);
+		title += options.DisplayHOMOEnergy == 2 ? L" Binding Energy" : L" Molecule Energy";
+	}
 
-	if (2 == options.DisplayHOMOEnergy && !std::isfinite(atomsEnergy)) title += L" (atoms calculation failed)";
+	if (!excitation && options.DisplayHOMOEnergy == 2 && !std::isfinite(atomsEnergy)) title += L" (atoms calculation failed)";
 	else if (convergenceProblem) title += L" (convergence issues)";
 
 	m_Chart.title = title;
