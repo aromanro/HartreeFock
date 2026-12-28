@@ -34,11 +34,8 @@ HartreeFockThread::HartreeFockThread(const Options& options, CHartreeFockDoc* do
 	Chemistry::Basis* basisPtr = m_Doc->GetBasis(options);
 	if (basisPtr)
 	{
-		for (const auto& atom : basisPtr->atoms)
-		{
-			if (Z1 == atom.Z) atom1 = atom;
-			if (Z2 == atom.Z) atom2 = atom;
-		}
+		if (const auto* atom = basisPtr->FindAtomByZ(Z1)) atom1 = *atom;
+		if (const auto* atom = basisPtr->FindAtomByZ(Z2)) atom2 = *atom;
 	}
 }
 

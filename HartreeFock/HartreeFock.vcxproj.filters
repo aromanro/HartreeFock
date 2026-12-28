@@ -320,6 +320,15 @@
     <None Include="d-aug-cc-pvtz.0.nw">
       <Filter>Resource Files</Filter>
     </None>
+    <None Include="aug-cc-pvtz.1.nw">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="aug-cc-pcvdz.0.nw">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="aug-cc-pcvtz.0.nw">
+      <Filter>Resource Files</Filter>
+    </None>
     <None Include="Vector3D.inl">
       <Filter>Source Files</Filter>
     </None>

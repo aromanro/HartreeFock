@@ -12,7 +12,15 @@
 
 #include <cmath>
 #include <exception>
+#include <set>
 
+namespace {
+	unsigned selectedZ(const CComboBox& combo)
+	{
+		const int row = combo.GetCurSel();
+		return row == CB_ERR ? 0 : static_cast<unsigned>(combo.GetItemData(row));
+	}
+}
 
 // MoleculePropertyPage
 
@@ -92,8 +100,6 @@ BOOL MoleculePropertyPage::OnInitDialog()
 	minBondEdit.allowNegative = false;
 	maxBondEdit.allowNegative = false;
 
-	for (const auto& entry : BasisSets::catalog) basisCombo.AddString(entry.name);
-	basisCombo.SetCurSel(basis);
 	for (int n = 0; n <= Chemistry::Basis::maxDiffuseLayers; ++n)
 	{
 		CString label = L"Off";
@@ -102,6 +108,8 @@ BOOL MoleculePropertyPage::OnInitDialog()
 	}
 	SendDlgItemMessage(IDC_DIFFUSE_LAYERS, CB_SETCURSEL, diffuseLayers);
 	FillAtomLists();
+	FillBasisList();
+	if (basis != theApp.options.basis) SetModified();
 
 	bondAngleEdit.EnableWindow(twoAtom1 == BST_CHECKED);
 
@@ -135,15 +143,13 @@ void MoleculePropertyPage::DoDataExchange(CDataExchange* pDX)
 	}
 
 	DDX_Check(pDX, IDC_CHECK1, twoAtom1);
-	DDX_CBIndex(pDX, IDC_BASIS_SET, basis);
 	DDX_CBIndex(pDX, IDC_DIFFUSE_LAYERS, diffuseLayers);
-	if (pDX->m_bSaveAndValidate && (comboBox1.GetCurSel() == CB_ERR || comboBox2.GetCurSel() == CB_ERR))
+	if (pDX->m_bSaveAndValidate && !UpdateBasisInfo())
 	{
 		CString message;
 		GetDlgItemText(IDC_BASIS_INFO, message);
 		AfxMessageBox(message, MB_ICONWARNING);
-		pDX->PrepareCtrl(comboBox1.GetCount() == 0 ? IDC_BASIS_SET :
-			(comboBox1.GetCurSel() == CB_ERR ? IDC_COMBO1 : IDC_COMBO2));
+		pDX->PrepareCtrl(comboBox2.GetCurSel() == CB_ERR ? IDC_COMBO2 : IDC_COMBO1);
 		pDX->Fail();
 	}
 
@@ -162,8 +168,7 @@ void MoleculePropertyPage::DoDataExchange(CDataExchange* pDX)
 
 void MoleculePropertyPage::OnBasisChanged()
 {
-	basis = basisCombo.GetCurSel();
-	FillAtomLists();
+	UpdateBasisInfo();
 	SetModified();
 }
 
@@ -180,44 +185,68 @@ void MoleculePropertyPage::FillAtomLists()
 	comboBox1.ResetContent();
 	comboBox2.ResetContent();
 
-	auto* doc = static_cast<CMainFrame*>(theApp.m_pMainWnd)->GetDocument();
-	selectedBasis = doc->GetBasis(basis);
-	CString elements;
-	if (selectedBasis)
+	// Either atom can change independently of the current basis.
+	const auto* doc = static_cast<CMainFrame*>(theApp.m_pMainWnd)->GetDocument();
+	std::set<unsigned> elements;
+	for (const auto& loaded : doc->GetBases())
+		for (const auto& atom : loaded.atoms) elements.insert(atom.Z);
+	for (const unsigned z : elements)
 	{
-		for (const auto& atom : selectedBasis->atoms)
-		{
-			const CString name(Chemistry::ChemUtils::GetAtomNameForZ(atom.Z).c_str());
-			if (!elements.IsEmpty()) elements += L", ";
-			elements += name;
-			comboBox1.AddString(name);
-			comboBox2.AddString(name);
-		}
+		const CString name(Chemistry::ChemUtils::GetAtomNameForZ(z).c_str());
+		comboBox1.SetItemData(comboBox1.AddString(name), z);
+		comboBox2.SetItemData(comboBox2.AddString(name), z);
 	}
-	SetDlgItemText(IDC_BASIS_ELEMENTS, elements);
 
-	// Keep an unsupported atom pending until the user picks a replacement or
-	// switches back. Changing basis alone must preserve the charge and spin.
 	comboBox1.SetCurSel(comboBox1.FindStringExact(-1, m_atom1));
 	comboBox2.SetCurSel(comboBox2.FindStringExact(-1, m_atom2));
+}
+
+
+void MoleculePropertyPage::FillBasisList()
+{
+	const auto* doc = static_cast<CMainFrame*>(theApp.m_pMainWnd)->GetDocument();
+	const auto choices = BasisSets::compatible(doc->GetBases(), selectedZ(comboBox1), selectedZ(comboBox2));
+	const int preferred = BasisSets::select(choices, basis);
+	basisCombo.ResetContent();
+	for (int index : choices)
+	{
+		// Filtered row numbers must never be saved as catalog indices.
+		const int row = basisCombo.AddString(BasisSets::catalog[index].name);
+		basisCombo.SetItemData(row, index);
+		if (index == preferred) basisCombo.SetCurSel(row);
+	}
+	basisCombo.EnableWindow(!choices.empty());
 	UpdateBasisInfo();
 }
 
 
-void MoleculePropertyPage::UpdateBasisInfo()
+bool MoleculePropertyPage::UpdateBasisInfo()
 {
-	const int i = comboBox1.GetCurSel(), j = comboBox2.GetCurSel();
-	CString info, diffuseInfo;
+	const int row = basisCombo.GetCurSel();
+	basis = row == CB_ERR ? -1 : static_cast<int>(basisCombo.GetItemData(row));
+	auto* doc = static_cast<CMainFrame*>(theApp.m_pMainWnd)->GetDocument();
+	const auto* selectedBasis = doc->GetBasis(basis);
+	const auto z1 = selectedZ(comboBox1), z2 = selectedZ(comboBox2);
+	const auto* atom1 = selectedBasis ? selectedBasis->FindAtomByZ(z1) : nullptr;
+	const auto* atom2 = selectedBasis ? selectedBasis->FindAtomByZ(z2) : nullptr;
+	CString elements, info, diffuseInfo;
+	if (selectedBasis)
+		for (const auto& atom : selectedBasis->atoms)
+		{
+			if (!elements.IsEmpty()) elements += L", ";
+			elements += CString(Chemistry::ChemUtils::GetAtomNameForZ(atom.Z).c_str());
+		}
+	SetDlgItemText(IDC_BASIS_ELEMENTS, elements);
+
 	validDiffuseLayers = true;
-	if (!selectedBasis)
-		info = L"Basis file unavailable. Choose a different basis set.";
-	else if (i == CB_ERR || j == CB_ERR)
-		info.Format(L"%s is unavailable. Choose another element for atom %d.",
-			(i == CB_ERR ? m_atom1 : m_atom2).GetString(), i == CB_ERR ? 1 : 2);
+	if (!z1 || !z2)
+		info = comboBox1.GetCount() ? L"Select both elements." : L"No basis files available.";
+	else if (!atom1 || !atom2)
+		info = L"No basis covers both elements. Change an atom.";
 	else
 	{
-		const auto& first = selectedBasis->atoms[i];
-		const auto& second = selectedBasis->atoms[j];
+		const auto& first = *atom1;
+		const auto& second = *atom2;
 		const unsigned copies = twoAtom1 == BST_CHECKED ? 2 : 1;
 		unsigned count = copies * first.CountNumberOfContractedGaussians() +
 			second.CountNumberOfContractedGaussians();
@@ -231,12 +260,12 @@ void MoleculePropertyPage::UpdateBasisInfo()
 				auto added = [this](Systems::AtomWithShells atom) {
 					return Chemistry::Basis::AddDiffuseLayers(atom, diffuseLayers);
 				};
-				const auto a = added(first), b = i == j ? a : added(second);
+				const auto a = added(first), b = z1 == z2 ? a : added(second);
 				count += copies * a + b;
 				if (a || b)
 				{
 					diffuseInfo.Format(L"%s +%u", m_atom1.GetString(), a);
-					if (i != j) diffuseInfo.AppendFormat(L", %s +%u", m_atom2.GetString(), b);
+					if (z1 != z2) diffuseInfo.AppendFormat(L", %s +%u", m_atom2.GetString(), b);
 					diffuseInfo += L" functions per atom.";
 				}
 				else
@@ -265,6 +294,7 @@ void MoleculePropertyPage::UpdateBasisInfo()
 	}
 	SetDlgItemText(IDC_BASIS_INFO, info);
 	SetDlgItemText(IDC_DIFFUSE_INFO, diffuseInfo);
+	return atom1 && atom2;
 }
 
 
@@ -275,11 +305,9 @@ void MoleculePropertyPage::OnMoleculeChanged()
 	if (j != CB_ERR) comboBox2.GetLBText(j, m_atom2);
 	twoAtom1 = IsDlgButtonChecked(IDC_CHECK1);
 	bondAngleEdit.EnableWindow(twoAtom1 == BST_CHECKED);
-	UpdateBasisInfo();
+	FillBasisList();
 
-	// Either atom can still be pending while the user changes the other.
-	const auto z1 = Chemistry::ChemUtils::GetZForAtom(CStringA(m_atom1).GetString());
-	const auto z2 = Chemistry::ChemUtils::GetZForAtom(CStringA(m_atom2).GetString());
+	const auto z1 = selectedZ(comboBox1), z2 = selectedZ(comboBox2);
 	if (z1 && z2)
 	{
 		const unsigned int total = (twoAtom1 == BST_CHECKED ? 2 : 1) * z1 + z2;

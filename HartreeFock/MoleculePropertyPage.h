@@ -3,8 +3,6 @@
 
 #include "NumberEdit.h"
 
-namespace Chemistry { class Basis; }
-
 // MoleculePropertyPage
 
 class MoleculePropertyPage : public CMFCPropertyPage
@@ -28,7 +26,8 @@ private:
 
 
 	void FillAtomLists();
-	void UpdateBasisInfo();
+	void FillBasisList();
+	bool UpdateBasisInfo();
 
 	afx_msg void OnBasisChanged();
 	afx_msg void OnDiffuseLayersChanged();
@@ -41,7 +40,6 @@ private:
 	int basis;
 	int diffuseLayers;
 	bool validDiffuseLayers = true;
-	const Chemistry::Basis* selectedBasis = nullptr;
 	double bondAngle;
 
 	int alphaElectrons;

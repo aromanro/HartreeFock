@@ -116,9 +116,20 @@ Basis sets added:
 - Besides 'split valence', polarization on heavy atoms: 6-31G*
 - 'Split valence', polarization on heavy atoms and hydrogen and diffusion functions on heavy atoms: 6-31+G**
 
-Under **Computation > Options > Molecule > Basis set**, select a basis and check the available elements and Cartesian function count. **Apply** or **OK** saves the selection for bond scans and new spectrum calculations. **Replot last** keeps the original calculation.
+Under **Computation > Options > Molecule**, choose the atoms first. Both atom lists include all elements available in the loaded files. **Basis set** shows only sets that cover both selected elements, even for an isolated-atom spectrum. For example, choose Li and Na to make all three of the newer augmented sets available. The preview shows the selected basis's element coverage and Cartesian function count.
 
-The augmented basis sets come from the [Basis Set Exchange](https://www.basissetexchange.org/). [aug-cc-pVDZ, version 1](https://www.basissetexchange.org/api/basis/aug-cc-pvdz/format/nwchem/?version=1) covers H through Ar and Sc through Kr. The following choices cover H, He and B through Ne.
+Changing an atom keeps the current basis when possible. If a core–valence or doubly augmented set becomes incompatible, the dialog first tries the corresponding aug-cc-pVDZ or aug-cc-pVTZ. Otherwise it prefers STO-6G and then the first compatible set. If none covers the pair, change an atom before applying. **Apply** or **OK** saves the selection for bond scans and new spectrum calculations. **Replot last** keeps the original calculation.
+
+The augmented basis sets come from the [Basis Set Exchange](https://www.basissetexchange.org/). The core–valence sets start at lithium, so they are unavailable for molecules containing hydrogen.
+
+| Basis set | Elements | Cartesian functions per Li | Per Na | H2O total |
+| --- | --- | ---: | ---: | ---: |
+| [aug-cc-pVDZ, version 1](https://www.basissetexchange.org/api/basis/aug-cc-pvdz/format/nwchem/?version=1) | H–Ar, Sc–Kr | 25 | 29 | 43 |
+| [aug-cc-pVTZ, version 1](https://www.basissetexchange.org/api/basis/aug-cc-pvtz/format/nwchem/?version=1) | H–Ar, Sc–Kr | 55 | 59 | 105 |
+| [aug-cc-pCVDZ, version 0](https://www.basissetexchange.org/api/basis/aug-cc-pcvdz/format/nwchem/?version=0) | Li–Ar | 29 | 39 | — |
+| [aug-cc-pCVTZ, version 0](https://www.basissetexchange.org/api/basis/aug-cc-pcvtz/format/nwchem/?version=0) | Li–Ar | 69 | 89 | — |
+
+The following choices cover H, He and B through Ne.
 
 | Basis set | Cartesian functions per H or He | Per B through Ne | H2O total |
 | --- | ---: | ---: | ---: |

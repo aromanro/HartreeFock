@@ -28,7 +28,7 @@ protected: // create from serialization only
 	DECLARE_DYNCREATE(CHartreeFockDoc)
 
 private:
-	std::array<Chemistry::Basis, std::size(BasisSets::catalog)> bases;
+	BasisSets::Library bases;
 
 // Attributes
 public:
@@ -88,6 +88,7 @@ public:
 	afx_msg void OnUpdateComputationStart(CCmdUI *pCmdUI);
 	void SetChartBoundsAndTicks();
 	void ApplyChartOptions();
+	const BasisSets::Library& GetBases() const { return bases; }
 	Chemistry::Basis* GetBasis(int index);
 	Chemistry::Basis* GetBasis(const Options& options) { return GetBasis(options.basis); }
 

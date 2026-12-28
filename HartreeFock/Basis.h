@@ -13,6 +13,9 @@ namespace Chemistry {
 	public:
 		std::vector<Systems::AtomWithShells> atoms;
 
+		const Systems::AtomWithShells* FindAtomByZ(unsigned z) const;
+		bool Supports(unsigned first, unsigned second) const { return FindAtomByZ(first) && FindAtomByZ(second); }
+
 		void Load(const std::string& fileName);
 		void Load(std::istream& input);
 		void Save(const std::string& fileName);

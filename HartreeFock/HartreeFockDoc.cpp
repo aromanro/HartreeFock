@@ -17,6 +17,7 @@
 #include "UnrestrictedHartreeFock.h"
 
 #include "Constants.h"
+#include "ChemUtils.h"
 
 
 // SHARED_HANDLERS can be defined in an ATL project implementing preview, thumbnail
@@ -605,13 +606,18 @@ bool CHartreeFockDoc::isFinished()
 
 void CHartreeFockDoc::StartThreads(const SpectrumRun* request)
 {
-	if ((!request || !request->HasReference()) && !GetBasis(theApp.options))
-	{
-		AfxMessageBox(L"The selected basis file is unavailable. Check the files or select a different basis in Options.", MB_ICONWARNING);
-		return;
-	}
-
 	// Validate saved settings too, before replacing the current chart or starting a worker.
+	if (!request || !request->HasReference())
+	{
+		const auto& saved = theApp.options;
+		const auto* basis = GetBasis(saved);
+		if (!basis || !basis->Supports(Chemistry::ChemUtils::GetZForAtom(CStringA(saved.m_atom1).GetString()),
+			Chemistry::ChemUtils::GetZForAtom(CStringA(saved.m_atom2).GetString())))
+		{
+			AfxMessageBox(L"Choose a basis set that covers both elements in Options > Molecule.", MB_ICONWARNING);
+			return;
+		}
+	}
 	if (!request)
 	{
 		const auto& saved = theApp.options;

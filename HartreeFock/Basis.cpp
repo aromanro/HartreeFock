@@ -75,6 +75,13 @@ namespace Chemistry {
 		}
 	}
 
+	const Systems::AtomWithShells* Basis::FindAtomByZ(unsigned z) const
+	{
+		for (const auto& atom : atoms)
+			if (atom.Z == z) return &atom;
+		return nullptr;
+	}
+
 	unsigned Basis::AddDiffuseLayers(Systems::AtomWithShells& atom, int layers)
 	{
 		if (layers < 0 || layers > maxDiffuseLayers)

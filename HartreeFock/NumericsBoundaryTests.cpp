@@ -1,5 +1,6 @@
 // Regression for Eigen allocations crossing the numerical-library boundary.
 #include "Basis.h"
+#include "BasisSets.h"
 #include "BondLengthScan.h"
 #include "ChemUtils.h"
 #include "Constants.h"
@@ -1455,13 +1456,8 @@ namespace {
 			throw std::runtime_error("Incorrect two-center (dzz dzz | dzz dzz) integral");
 	}
 
-	void checkAugmentedBasis(const std::filesystem::path& file, const std::vector<unsigned>& expectedAOs,
-		double expectedEV, double expectedStrength)
+	void checkBasisCounts(const Chemistry::Basis& basis, const std::string& name, const std::vector<unsigned>& expectedAOs)
 	{
-		Chemistry::Basis basis;
-		basis.Load(file.string());
-		const auto name = file.filename().string();
-
 		// Indexed by Z - 1. Count six Cartesian components per D and ten per F.
 		std::vector<unsigned> counts(expectedAOs.size(), 0);
 		for (const auto& atom : basis.atoms)
@@ -1472,6 +1468,51 @@ namespace {
 		}
 		if (counts != expectedAOs)
 			throw std::runtime_error(name + " element coverage or AO counts changed");
+	}
+
+	void checkBasisSelection(const std::filesystem::path& directory)
+	{
+		BasisSets::Library loaded;
+		for (size_t i = 0; i < loaded.size(); ++i)
+		{
+			const auto file = directory / BasisSets::catalog[i].file;
+			loaded[i].Load(file.string());
+			if (loaded[i].atoms.empty()) throw std::runtime_error("Missing basis data: " + file.string());
+		}
+
+		// Profile IDs stay fixed even when the list skips unsupported sets.
+		checkBasisCounts(loaded[29], "aug-cc-pCVDZ",
+			{ 0, 0, 29, 29, 29, 29, 29, 29, 29, 29, 39, 39, 39, 39, 39, 39, 39, 39 });
+		checkBasisCounts(loaded[30], "aug-cc-pCVTZ",
+			{ 0, 0, 69, 69, 69, 69, 69, 69, 69, 69, 89, 89, 89, 89, 89, 89, 89, 89 });
+
+		const auto liNa = BasisSets::compatible(loaded, 3, 11);
+		const auto water = BasisSets::compatible(loaded, 1, 8);
+		for (int index : { 28, 29, 30 })
+			if (BasisSets::select(liNa, index) != index)
+				throw std::runtime_error("Compatible Li/Na basis changed");
+		if (BasisSets::select(water, 29) != 23 || BasisSets::select(water, 30) != 28 ||
+			BasisSets::select(liNa, 24) != 23 || BasisSets::select(liNa, 27) != 28 ||
+			BasisSets::select(water, 27) != 27)
+			throw std::runtime_error("Incorrect augmented basis selection after atom change");
+
+		// Missing files, unsupported pairs and stale saved indices.
+		loaded[28].atoms.clear();
+		const auto hydrogen = BasisSets::compatible(loaded, 1, 1);
+		if (BasisSets::select(hydrogen, 30) != BasisSets::defaultIndex ||
+			BasisSets::select(hydrogen, -1) != BasisSets::defaultIndex ||
+			BasisSets::select({ 23 }, 30) != 23 ||
+			BasisSets::select(BasisSets::compatible(loaded, 3, 0), 29) != -1)
+			throw std::runtime_error("Incorrect fallback for unavailable basis data");
+	}
+
+	void checkAugmentedBasis(const std::filesystem::path& file, const std::vector<unsigned>& expectedAOs,
+		double expectedEV, double expectedStrength)
+	{
+		Chemistry::Basis basis;
+		basis.Load(file.string());
+		const auto name = file.filename().string();
+		checkBasisCounts(basis, name, expectedAOs);
 
 		auto mol = neutralAtom(basis, 1);
 		HartreeFock::UnrestrictedHartreeFock u;
@@ -2351,6 +2392,7 @@ int main(int argc, char** argv)
 		checkAtomicScf(basis);
 		checkGeneralContractions();
 		checkTwoCenterDIntegral();
+		checkBasisSelection(sto.parent_path());
 		checkAugmentedBasis(sto.parent_path() / "aug-cc-pvdz.1.nw",
 			{ 9, 9, 25, 25, 25, 25, 25, 25, 25, 25, 29, 29, 29, 29, 29, 29, 29, 29,
 			  0, 0, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 39, 39, 39, 39, 39, 39 },
@@ -2363,6 +2405,10 @@ int main(int argc, char** argv)
 			{ 21, 21, 0, 0, 55, 55, 55, 55, 55, 55 }, 10.23982548, 0.39031826);
 		checkAugmentedBasis(sto.parent_path() / "d-aug-cc-pvtz.0.nw",
 			{ 35, 35, 0, 0, 75, 75, 75, 75, 75, 75 }, 10.21046155, 0.41552381);
+		checkAugmentedBasis(sto.parent_path() / "aug-cc-pvtz.1.nw",
+			{ 25, 25, 55, 55, 55, 55, 55, 55, 55, 55, 59, 59, 59, 59, 59, 59, 59, 59,
+			  0, 0, 119, 119, 119, 119, 119, 119, 119, 119, 119, 119, 69, 69, 69, 69, 69, 69 },
+			11.23611524, 0.71932856);
 		checkDiffuseLayers(sto.parent_path());
 		checkAtomicSpectra(sto.parent_path() / "6-311++g_st__st_.0.nw");
 		checkDensityReuse(basis);

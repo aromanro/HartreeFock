@@ -319,6 +319,9 @@
     <None Include="d-aug-cc-pvdz-extra1.nw" />
     <None Include="d-aug-cc-pvdz-extra2.nw" />
     <None Include="d-aug-cc-pvtz.0.nw" />
+    <None Include="aug-cc-pvtz.1.nw" />
+    <None Include="aug-cc-pcvdz.0.nw" />
+    <None Include="aug-cc-pcvtz.0.nw" />
     <None Include="Vector3D.inl" />
   </ItemGroup>
   <ItemGroup>
