@@ -186,16 +186,10 @@ namespace HartreeFock {
 
 		TRACE("Step: %d Energy: %f\n", iter, totalEnergy);
 
-		// calculate rms for differences between new and old density matrices, it can be used to check for convergence, too
-		Eigen::MatrixXd rmsDensityMatricesDif = newDensityMatrixPlus - DensityMatrixPlus;
-		rmsDensityMatricesDif = rmsDensityMatricesDif.cwiseProduct(rmsDensityMatricesDif);
-		double rmsD = rmsDensityMatricesDif.sum();
-
-		rmsDensityMatricesDif = newDensityMatrixMinus - DensityMatrixMinus;
-		rmsDensityMatricesDif = rmsDensityMatricesDif.cwiseProduct(rmsDensityMatricesDif);
-		rmsD += rmsDensityMatricesDif.sum();
-
-		rmsD = sqrt(rmsD);
+		// Measure each spin separately so opposing changes cannot cancel.
+		const double rmsD = std::sqrt(
+			OrthogonalizedDensity(newDensityMatrixPlus - DensityMatrixPlus).squaredNorm() +
+			OrthogonalizedDensity(newDensityMatrixMinus - DensityMatrixMinus).squaredNorm());
 
 		// ***************************************************************************************************
 		// go to the next density matrices

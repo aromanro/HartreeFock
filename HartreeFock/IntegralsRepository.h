@@ -9,6 +9,9 @@
 #include "BoysFunctions.h"
 
 #include <map>
+#include <memory>
+#include <stdexcept>
+#include <vector>
 #include <unordered_map>
 #include <tuple>
 #include <valarray>
@@ -39,9 +42,6 @@ namespace GaussianIntegrals {
 
 	using ThreeOrbitalIndicesTuple = std::tuple<unsigned int, unsigned int, unsigned int>;
 	using ThreeOrbitalIndicesTupleHash = TupleHash<unsigned int, unsigned int, unsigned int>;
-	using FourOrbitalIndicesTuple = std::tuple<unsigned int, unsigned int, unsigned int, unsigned int>;
-	using FourOrbitalIndicesTupleHash = TupleHash<unsigned int, unsigned int, unsigned int, unsigned int>;
-
 
 	class IntegralsRepository
 	{
@@ -122,8 +122,6 @@ namespace GaussianIntegrals {
 		void ClearElectronElectronMaps()
 		{
 			ClearElectronElectronIntermediaries();
-
-			electronElectronIntegralsContractedMap.clear();
 		}
 
 		void ClearAllMaps()
@@ -143,6 +141,7 @@ namespace GaussianIntegrals {
 		void SetUseLotsOfMemory(bool useLots) { useLotsOfMemory = useLots; }
 
 	private:
+		friend class MolecularOrbitalsIntegralsRepository;
 		const GaussianNuclear& getNuclearVertical(const Systems::Atom& atom, const Orbitals::GaussianOrbital& gaussian1, const Orbitals::GaussianOrbital& gaussian2);
 
 		inline void CalculateElectronElectronIntegrals23(int i, const Orbitals::ContractedGaussianOrbital& orb1);
@@ -178,125 +177,65 @@ namespace GaussianIntegrals {
 		std::unordered_map<ThreeOrbitalIndicesTuple, GaussianNuclear, ThreeOrbitalIndicesTupleHash> nuclearIntegralsContractedMap;
 
 		std::map<std::tuple<unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, double, double, double, double>, GaussianTwoElectrons> electronElectronIntegralsVerticalAndTransferMap;
-		std::unordered_map<FourOrbitalIndicesTuple, GaussianTwoElectrons, FourOrbitalIndicesTupleHash> electronElectronIntegralsContractedMap;
 		std::valarray<double> electronElectronIntegrals;
 
 		bool useLotsOfMemory = true;
 	};
 
 
-	// this class transforms the integrals that are needed for MP2 from AO basis into MO basis
-	// so the used coefficients are those in MO basis, not the transformed ones into the AO basis which are used to obtain the density matrix
+	// Transform one fixed pair of coefficient sets on first use. Copies of
+	// a prepared repository share the immutable spatial integrals.
 	class MolecularOrbitalsIntegralsRepository
 	{
 	public:
-		MolecularOrbitalsIntegralsRepository(const IntegralsRepository& repository) 
-			: m_repo(repository)
+		explicit MolecularOrbitalsIntegralsRepository(const IntegralsRepository& repository)
+			: m_repo(repository) {}
+
+		// In (pq|rs), the optional second matrix transforms r and s only.
+		// Keep a snapshot since the transform is deferred until the first lookup.
+		MolecularOrbitalsIntegralsRepository(const IntegralsRepository& repository,
+			const Eigen::MatrixXd& rightCoefficients)
+			: m_repo(repository), m_rightCoefficients(std::make_shared<const Eigen::MatrixXd>(rightCoefficients)) {}
+
+		double getElectronElectron(unsigned int p, unsigned int q, unsigned int r, unsigned int s, const Eigen::MatrixXd& C)
 		{
+			if (!m_block) prepare(C);
+			if (p >= m_block->n || q >= m_block->n || r >= m_block->n || s >= m_block->n)
+				throw std::out_of_range("Invalid molecular orbital index");
+			return (*m_block)(p, q, r, s);
 		}
 
-        // Optional coefficients for the second Coulomb pair, (pq|rs).
-        // Each instance caches one fixed pair of orbital sets; the referenced
-        // matrix must outlive this repository and remain unchanged.
-        MolecularOrbitalsIntegralsRepository(const IntegralsRepository& repository,
-            const Eigen::MatrixXd& rightCoefficients)
-            : m_repo(repository), m_rightCoefficients(&rightCoefficients) {}
-
-		inline double getElectronElectron(unsigned int orbital1, unsigned int orbital2, unsigned int orbital3, unsigned int orbital4, const Eigen::MatrixXd& C)
+		bool matchesRestricted(const IntegralsRepository& repository, const Eigen::MatrixXd& C) const
 		{
-			const FourOrbitalIndicesTuple indTuple = std::make_tuple(orbital1, orbital2, orbital3, orbital4);
-			if (m_fourthLevelIntegrals.find(indTuple) != m_fourthLevelIntegrals.end())
-				return m_fourthLevelIntegrals.at(indTuple);
-
-			// don't have it yet, compute it
-			double result = 0;
-
-			// The very slow method, gets the same results as the faster one
-			/*
-			for (int i = 0; i < C.cols(); ++i)
-			{
-				double res1 = 0;
-				for (int j = 0; j < C.cols(); ++j)
-				{
-					double res2 = 0;
-					for (int k = 0; k < C.cols(); ++k)
-					{
-						double res3 = 0;
-						for (int l = 0; l < C.cols(); ++l)
-							res3 += C(l, orbital4) * m_repo.getElectronElectron(i, j, k, l);
-						res2 += C(k, orbital3) * res3;
-					}
-					res1 += C(j, orbital2) * res2;
-				}
-				result += C(i, orbital1) * res1;
-			}
-			*/
-			
-			for (unsigned int mu = 0; mu < C.cols(); ++mu)
-				result += C(mu, orbital1) * getElectronElectronThirdLevel(mu, orbital2, orbital3, orbital4, C);
-
-			m_fourthLevelIntegrals[indTuple] = result;
-
-			return result;
+			return &m_repo == &repository && !m_rightCoefficients && m_block &&
+				C.rows() == m_block->n && C.cols() == m_block->n && m_block->coefficients == C;
 		}
 
 	private:
-		inline double getElectronElectronFirstLevel(unsigned int orbital1, unsigned int orbital2, unsigned int orbital3, unsigned int orbital4, const Eigen::MatrixXd& C)
+		friend class SpinOrbitalsElectronElectronIntegralsRepository;
+		struct Block
 		{
-			const FourOrbitalIndicesTuple indTuple = std::make_tuple(orbital1, orbital2, orbital3, orbital4);
-			if (m_firstLevelIntegrals.find(indTuple) != m_firstLevelIntegrals.end())
-				return m_firstLevelIntegrals.at(indTuple);
+			Block(const IntegralsRepository& ao, const Eigen::MatrixXd& left, const Eigen::MatrixXd* right);
 
-			// don't have it yet, compute it
-			double result = 0;
-			for (unsigned int s = 0; s < C.cols(); ++s)
-				result += (m_rightCoefficients ? *m_rightCoefficients : C)(s, orbital4) * m_repo.getElectronElectron(orbital1, orbital2, orbital3, s);
-			
-			m_firstLevelIntegrals[indTuple] = result;
-			
-			return result;
-		}
+			double operator()(unsigned int p, unsigned int q, unsigned int r, unsigned int s) const
+			{
+				const auto pq = IntegralsRepository::GetTwoIndex(p, q);
+				const auto rs = IntegralsRepository::GetTwoIndex(r, s);
+				// For alpha/beta integrals exchanging whole pairs changes the spin block.
+				return values[mixed ? pq * pairs + rs : IntegralsRepository::GetTwoIndex(pq, rs)];
+			}
 
-		inline double getElectronElectronSecondLevel(unsigned int orbital1, unsigned int orbital2, unsigned int orbital3, unsigned int orbital4, const Eigen::MatrixXd& C)
-		{
-			const FourOrbitalIndicesTuple indTuple = std::make_tuple(orbital1, orbital2, orbital3, orbital4);
-			if (m_secondLevelIntegrals.find(indTuple) != m_secondLevelIntegrals.end())
-				return m_secondLevelIntegrals.at(indTuple);
+			const Eigen::MatrixXd coefficients;
+			const unsigned int n;
+			const size_t pairs;
+			const bool mixed;
+			std::vector<double> values;
+		};
 
-			// don't have it yet, compute it
-			double result = 0;
-
-			for (unsigned int l = 0; l < C.cols(); ++l)
-				result += (m_rightCoefficients ? *m_rightCoefficients : C)(l, orbital3) * getElectronElectronFirstLevel(orbital1, orbital2, l, orbital4, C);
-			
-			m_secondLevelIntegrals[indTuple] = result;
-
-			return result;
-		}
-
-		inline double getElectronElectronThirdLevel(unsigned int orbital1, unsigned int orbital2, unsigned int orbital3, unsigned int orbital4, const Eigen::MatrixXd& C)
-		{
-			const FourOrbitalIndicesTuple indTuple = std::make_tuple(orbital1, orbital2, orbital3, orbital4);
-			if (m_thirdLevelIntegrals.find(indTuple) != m_thirdLevelIntegrals.end())
-				return m_thirdLevelIntegrals.at(indTuple);
-
-			// don't have it yet, compute it
-			double result = 0;
-			for (unsigned int nu = 0; nu < C.cols(); ++nu)
-				result += C(nu, orbital2) * getElectronElectronSecondLevel(orbital1, nu, orbital3, orbital4, C);
-
-			m_thirdLevelIntegrals[indTuple] = result;
-
-			return result;
-		}
-
+		void prepare(const Eigen::MatrixXd& C);
 		const IntegralsRepository& m_repo;
-        const Eigen::MatrixXd* m_rightCoefficients = nullptr;
-		std::unordered_map<FourOrbitalIndicesTuple, double, FourOrbitalIndicesTupleHash> m_firstLevelIntegrals;
-		std::unordered_map<FourOrbitalIndicesTuple, double, FourOrbitalIndicesTupleHash> m_secondLevelIntegrals;
-		std::unordered_map<FourOrbitalIndicesTuple, double, FourOrbitalIndicesTupleHash> m_thirdLevelIntegrals;
-		std::unordered_map<FourOrbitalIndicesTuple, double, FourOrbitalIndicesTupleHash> m_fourthLevelIntegrals;
+		std::shared_ptr<const Eigen::MatrixXd> m_rightCoefficients;
+		std::shared_ptr<const Block> m_block;
 	};
 
 }
-

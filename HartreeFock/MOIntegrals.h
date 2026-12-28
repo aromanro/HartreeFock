@@ -13,14 +13,18 @@ namespace HartreeFock {
 
     class MOIntegrals
     {
+        using Repository = GaussianIntegrals::MolecularOrbitalsIntegralsRepository;
+
     public:
 
-        explicit MOIntegrals(const RestrictedHartreeFock& hf)
-            : alpha(hf.C), beta(hf.C), aa(hf.integralsRepository)
+        explicit MOIntegrals(const RestrictedHartreeFock& hf, const Repository* spatial = nullptr)
+            : alpha(hf.C), beta(hf.C), aa(spatial ? *spatial : Repository(hf.integralsRepository))
         {
             Spectral::ElectronicSpectrum::captureReference(hf);
 
             validateCoefficients(alpha, hf.numberOfOrbitals);
+            if (spatial && !aa.matchesRestricted(hf.integralsRepository, hf.C))
+                throw std::invalid_argument("Molecular integrals do not match the restricted reference");
         }
 
         explicit MOIntegrals(const UnrestrictedHartreeFock& hf)
@@ -63,7 +67,6 @@ namespace HartreeFock {
         }
 
     private:
-        using Repository = GaussianIntegrals::MolecularOrbitalsIntegralsRepository;
 
         static void validateCoefficients(const Eigen::MatrixXd& C, int n)
         {

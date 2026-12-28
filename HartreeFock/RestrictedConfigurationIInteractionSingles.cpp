@@ -26,8 +26,13 @@ namespace HartreeFock {
 		auto spin = std::make_unique<GaussianIntegrals::SpinOrbitalsElectronElectronIntegralsRepository>(
 			m_HartreeFock->numberOfOrbitals);
 		spin->Compute(*molecular, m_HartreeFock->C);
+		// Diffuse basis functions can amplify roundoff in C^T h C. Check its
+		// relative skew before restoring symmetry, leaving the CIS and TDHF
+		// checks on the assembled matrices unchanged.
 		const Eigen::MatrixXd core = m_HartreeFock->C.transpose() * m_HartreeFock->h * m_HartreeFock->C;
-		auto fock = getSpinOrbitalFockMatrix(core, *spin);
+		if (!core.allFinite() || !core.isApprox(core.transpose(), 1e-9))
+			throw std::runtime_error("Invalid or asymmetric MO core Hamiltonian");
+		auto fock = getSpinOrbitalFockMatrix((core + core.transpose()) * 0.5, *spin);
 
 		numberOfSpinOrbitals = 2 * m_HartreeFock->numberOfOrbitals;
 		numberOfOccupiedSpinOrbitals = 2 * m_HartreeFock->nrOccupiedLevels;
@@ -202,7 +207,7 @@ namespace HartreeFock {
         if (!withDoubles || spectrum.transitions.empty())
             return spectrum;
 
-        SpinOrbitalMP2 mp2(hf);
+        SpinOrbitalMP2 mp2(hf, m_molecularEEintegrals.get());
         const CISAmplitudeMap map(mp2.space(), *this);
         const CISDCorrection correction(mp2);
 

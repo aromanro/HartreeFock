@@ -475,7 +475,12 @@ namespace HartreeFock {
         const auto Q = es.eigenvectors().rightCols(keep);
 
         A = d.tail(keep).asDiagonal();
-        B = (Q.transpose() * B * Q).eval();
+        // The orthogonal projection can introduce roundoff even though buildB
+        // mirrors its two triangles. Check skew against the unprojected scale.
+        const Eigen::MatrixXd projectedB = Q.transpose() * B * Q;
+        if (!projectedB.allFinite() || (projectedB - projectedB.transpose()).norm() > 1e-9 * B.norm())
+            throw std::runtime_error("Invalid or asymmetric projected UTDHF B matrix");
+        B = (projectedB + projectedB.transpose()) * 0.5;
         ov = (Q.transpose() * ov).eval();
 
         return k;

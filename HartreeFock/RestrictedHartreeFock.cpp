@@ -156,9 +156,8 @@ namespace HartreeFock {
 
 		TRACE("Step: %d Energy: %f\n", iter, totalEnergy);
 
-		// calculate rms for differences between new and old density matrices, it can be used to check for convergence, too
-		const Eigen::MatrixXd rmsDensityMatricesDif = newDensityMatrix - DensityMatrix;
-		const double rmsD = sqrt(rmsDensityMatricesDif.cwiseProduct(rmsDensityMatricesDif).sum());
+		// Nearly dependent AOs can amplify roundoff in the raw density coefficients.
+		const double rmsD = OrthogonalizedDensity(newDensityMatrix - DensityMatrix).norm();
 
 		// ***************************************************************************************************
 		// go to the next density matrix

@@ -24,3 +24,16 @@ build has no dependency on the DMRG project.
 
 The MFC GUI remains built through `HartreeFock.sln`; this CMake build covers the
 numerical library and its allocation/computation boundary regression.
+
+## Diffuse water regression
+
+After the Release build, the following optional test exercises the 97-function
+water case with two additional diffuse layers on d-aug-cc-pVDZ. It checks RHF
+convergence and the first two bright bands in CIS, TDHF and CIS(D). Allow a
+few minutes for the two-electron integrals.
+
+```powershell
+./build-cmake/HartreeFock/Release/hartreefock_boundary_tests.exe ./HartreeFock/sto3g.txt --diffuse-water
+```
+
+The native `HartreeFockNumericsTests.exe` accepts the same arguments.

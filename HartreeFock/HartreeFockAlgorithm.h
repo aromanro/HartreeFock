@@ -38,6 +38,7 @@ namespace HartreeFock {
 		Eigen::MatrixXd s;
 		Eigen::MatrixXd V;
 		Eigen::MatrixXd Vt;
+		Eigen::MatrixXd sqrtOverlap;
 
 		int maxIterations;
 
@@ -80,6 +81,8 @@ namespace HartreeFock {
 		// A cancelled calculation returns its last HF estimate, never a partial MP2 result.
 		double CalculateWithOptionalMp2(bool includeMp2);
 		
+		// Return the Frobenius norm of the unmixed density change in the
+		// orthonormal basis, combining spin channels in quadrature for UHF.
 		virtual double Step(int iter) = 0;
 		
 		double GetTotalEnergy() const

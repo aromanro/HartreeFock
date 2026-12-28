@@ -11,8 +11,9 @@ namespace HartreeFock {
     class SpinOrbitalMP2
     {
     public:
-        explicit SpinOrbitalMP2(RestrictedHartreeFock& hf)
-            : m_space(hf), m_eri(hf)
+        explicit SpinOrbitalMP2(RestrictedHartreeFock& hf,
+            const GaussianIntegrals::MolecularOrbitalsIntegralsRepository* spatial = nullptr)
+            : m_space(hf), m_eri(hf, spatial)
         {
             initialize();
 

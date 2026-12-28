@@ -61,6 +61,9 @@ namespace HartreeFock {
 		integralsRepository.ClearAllMaps();
 
 		U = solver.eigenvectors();
+		// Cache S^1/2 for density changes and geometry scans. Form it directly
+		// to avoid multiplying by large inverse roots for diffuse functions.
+		sqrtOverlap = U * solver.eigenvalues().cwiseSqrt().asDiagonal() * U.transpose();
 		s = solver.eigenvalues().cwiseInverse().cwiseSqrt().asDiagonal();
 
 		//V = U * s;
@@ -208,9 +211,7 @@ namespace HartreeFock {
 
 	Eigen::MatrixXd HartreeFockAlgorithm::OrthogonalizedDensity(const Eigen::MatrixXd& density) const
 	{
-		const Eigen::MatrixXd sqrtS = V * overlapMatrix.matrix; // S^-1/2 * S
-
-		return sqrtS * density * sqrtS.transpose();
+		return sqrtOverlap * density * sqrtOverlap.transpose();
 	}
 
 	bool HartreeFockAlgorithm::RestoreDensity(const Eigen::MatrixXd& orthogonalized, double electrons, Eigen::MatrixXd& density) const

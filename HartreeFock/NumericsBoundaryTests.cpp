@@ -237,7 +237,7 @@ namespace {
 		}
 	}
 
-	void checkRestrictedMOIntegrals(const HartreeFock::RestrictedHartreeFock& hf)
+	void checkRestrictedMOIntegrals(HartreeFock::RestrictedHartreeFock& hf)
 	{
 		using namespace HartreeFock;
 
@@ -245,9 +245,34 @@ namespace {
 
 		GaussianIntegrals::MolecularOrbitalsIntegralsRepository reference(hf.integralsRepository);
 
+		// Independent AO contraction for the small H2 and water fixtures.
+		auto direct = [&](int p, int q, int r, int s) {
+			double value = 0.;
+			const int n = hf.numberOfOrbitals;
+			for (int i = 0; i < n; ++i)
+				for (int j = 0; j < n; ++j)
+					for (int k = 0; k < n; ++k)
+						for (int l = 0; l < n; ++l)
+							value += hf.C(i, p) * hf.C(j, q) * hf.C(k, r) * hf.C(l, s)
+								* hf.integralsRepository.getElectronElectron(i, j, k, l);
+			return value;
+		};
+
 		auto checkIntegral = [&](int p, int q, int r, int s)
 			{
-				const double expected = reference.getElectronElectron(p, q, r, s, hf.C);
+				const double expected = direct(p, q, r, s);
+				const double value = reference.getElectronElectron(p, q, r, s, hf.C);
+				if (!(std::abs(value - expected) < 1e-12))
+					throw std::runtime_error("Restricted MO integral differs from direct AO contraction");
+
+				for (int swap = 0; swap < 8; ++swap) {
+					const int i = swap & 1 ? q : p, j = swap & 1 ? p : q;
+					const int k = swap & 2 ? s : r, l = swap & 2 ? r : s;
+					const double permuted = swap & 4 ? reference.getElectronElectron(k, l, i, j, hf.C)
+						: reference.getElectronElectron(i, j, k, l, hf.C);
+					if (permuted != value)
+						throw std::runtime_error("Restricted MO permutations must agree exactly");
+				}
 
 				for (Spin left : { Spin::Alpha, Spin::Beta })
 				{
@@ -266,6 +291,7 @@ namespace {
 		checkIntegral(0, 0, 1, 1);
 		checkIntegral(0, 1, 0, 1);
 		checkIntegral(1, 1, 1, 1);
+		if (hf.numberOfOrbitals >= 6) checkIntegral(0, 1, 3, 5);
 
 		// Repeat to exercise the cached result.
 		checkIntegral(0, 0, 1, 1);
@@ -294,6 +320,34 @@ namespace {
 				}
 			}
 		}
+
+		// Lazy mixed-spin transforms must retain their right-hand coefficients
+		// and keep (alpha alpha | beta beta) distinct from its pair reversal.
+		Eigen::MatrixXd right = hf.C;
+		right.col(0).swap(right.col(1));
+		GaussianIntegrals::MolecularOrbitalsIntegralsRepository mixed(hf.integralsRepository, right);
+		right.setZero();
+		if (!(std::abs(mixed.getElectronElectron(0, 0, 1, 1, hf.C) - direct(0, 0, 0, 0)) < 1e-12 &&
+			std::abs(mixed.getElectronElectron(1, 1, 0, 0, hf.C) - direct(1, 1, 1, 1)) < 1e-12))
+			throw std::runtime_error("Incorrect mixed-spin integral packing");
+
+		GaussianIntegrals::MolecularOrbitalsIntegralsRepository invalid(hf.integralsRepository);
+		const auto nWrong = hf.C.rows() + 1;
+		try {
+			invalid.getElectronElectron(0, 0, 0, 0, Eigen::MatrixXd::Identity(nWrong, nWrong));
+			throw std::runtime_error("Accepted an MO transform larger than the stored AO data");
+		}
+		catch (const std::invalid_argument&) {}
+
+		// The AO overload creates a temporary MO repository. Computing a second
+		// basis must replace the first and survive destruction of the coefficients.
+		{
+			Eigen::MatrixXd swapped = hf.C;
+			swapped.col(0).swap(swapped.col(1));
+			spinReference.Compute(hf.integralsRepository, swapped);
+		}
+		if (!(std::abs(spinReference(0, 1, 0, 1) - direct(1, 1, 1, 1)) < 1e-12))
+			throw std::runtime_error("Recomputed spin integral lost its transformed data");
 	}
 
 	Systems::Molecule neutralAtom(const Chemistry::Basis& basis, unsigned int z)
@@ -480,6 +534,54 @@ namespace {
 			throw std::runtime_error("A density with another electron count was reused");
 		if (!(std::abs(u.Calculate() + 0.521885562) < 1e-7) || !u.converged)
 			throw std::runtime_error("Incorrect H2+ energy after a scan");
+	}
+
+	void checkDensityMetric(Systems::Molecule& hydrogen)
+	{
+		// For initially empty densities, the norm is the quadrature sum of
+		// orbital occupations, even in the nonorthogonal H2 AO basis.
+		HartreeFock::RestrictedHartreeFock r;
+		HartreeFock::UnrestrictedHartreeFock u;
+		r.Init(&hydrogen);
+		u.Init(&hydrogen);
+		if (!(std::abs(r.Step(0) - 2.) < 1e-12 && std::abs(u.Step(0) - std::sqrt(2.)) < 1e-12))
+			throw std::runtime_error("Incorrect initial SCF density norm");
+
+		// Break H2 symmetry to force a nonzero update, then independently
+		// measure its undamped norm using Tr(dP S dP S) for each density.
+		r.alpha = u.alpha = 0.25;
+		r.h(0, 0) += 0.2;
+		u.h(0, 0) += 0.2;
+		const Eigen::MatrixXd old = r.DensityMatrix;
+		const Eigen::MatrixXd plus = u.DensityMatrixPlus, minus = u.DensityMatrixMinus;
+		const double rhf = r.Step(1), uhf = u.Step(1);
+		auto squared = [&](const Eigen::MatrixXd& mixedChange) {
+			const Eigen::MatrixXd ds = mixedChange * r.GetOverlapMatrix().matrix;
+			return (ds * ds).trace();
+		};
+		const double expectedR = std::sqrt(squared(r.DensityMatrix - old)) / r.alpha;
+		const double expectedU = std::sqrt(squared(u.DensityMatrixPlus - plus)
+			+ squared(u.DensityMatrixMinus - minus)) / u.alpha;
+		if (!(rhf > 1e-4 && uhf > 1e-4 && std::abs(rhf - expectedR) < 1e-12 && std::abs(uhf - expectedU) < 1e-12))
+			throw std::runtime_error("SCF must check the unmixed orthonormal density change");
+	}
+
+	void checkCoreSymmetry(Systems::Molecule& hydrogen)
+	{
+		HartreeFock::RestrictedHartreeFock hf;
+		hf.normalIterAfterDIIS = 0;
+		hf.Init(&hydrogen);
+		hf.Calculate();
+		if (!hf.converged) throw std::runtime_error("H2 symmetry test failed to converge");
+
+		HartreeFock::RestrictedConfigurationIInteractionSingles cis(&hf);
+		hf.h(0, 1) += 1e-11;
+		if (!cis.Init()) throw std::runtime_error("CIS rejected a roundoff-sized core asymmetry");
+
+		hf.h(0, 1) += 0.1;
+		try { cis.Init(); }
+		catch (const std::runtime_error&) { return; }
+		throw std::runtime_error("CIS silently symmetrized a corrupted core Hamiltonian");
 	}
 
 	void checkPostHF(Systems::Molecule& molecule)
@@ -849,6 +951,58 @@ namespace {
 		water.Init();
 
 		return water;
+	}
+
+	// Opt-in integration regression. The 97-function diffuse water case takes
+	// much longer than the small boundary fixtures. Values are from the
+	// independent dense, four-pass MO transformation used for the benchmark.
+	void checkDiffuseWater(const std::filesystem::path& directory)
+	{
+		Chemistry::Basis basis;
+		basis.Load((directory / "d-aug-cc-pvdz.0.nw").string());
+		const auto h = neutralAtom(basis, 1).atoms.front();
+		Systems::Molecule water;
+		water.atoms = { h, neutralAtom(basis, 8).atoms.front(), h };
+		for (auto& atom : water.atoms)
+			Chemistry::Basis::AddDiffuseLayers(atom, 2);
+
+		const double angle = 104.508 * std::acos(-1.) / 360.;
+		const double x = 0.95784 * std::cos(angle) / Bohr;
+		const double y = 0.95784 * std::sin(angle) / Bohr;
+		water.atoms[0].SetPosition({ x, y, 0. });
+		water.atoms[2].SetPosition({ x, -y, 0. });
+		water.alphaElectrons = water.betaElectrons = 5;
+		water.Init();
+
+		HartreeFock::RestrictedHartreeFock hf(160);
+		hf.integralsRepository.SetUseLotsOfMemory(false);
+		hf.alpha = 0.3;
+		hf.initGuess = 1.75;
+		hf.normalIterAfterDIIS = 0;
+		hf.Init(&water);
+		const double E = hf.Calculate();
+		if (!(hf.numberOfOrbitals == 97 && hf.converged && std::abs(E + 76.042373344119) < 1e-8))
+			throw std::runtime_error("Diffuse water RHF failed");
+
+		HartreeFock::RestrictedConfigurationIInteractionSingles cis(&hf);
+		if (!cis.Init()) throw std::runtime_error("Diffuse water CIS initialization failed");
+		const Spectral::ExcitationLimits limits{ 5, 0. };
+		auto check = [](const Spectral::ElectronicSpectrum& spectrum, double a, double b) {
+			if (spectrum.transitions.size() != 5)
+				throw std::runtime_error("Unexpected diffuse water state count");
+			// The CIS(D) correction reorders the lines. Match by parent ID.
+			for (unsigned id : { 1u, 3u }) {
+				const auto& lines = spectrum.transitions;
+				const auto it = std::find_if(lines.begin(), lines.end(),
+					[id](const auto& t) { return t.upperState == id; });
+				if (it == lines.end() || !(it->getOscillatorStrength() > 0.03 &&
+					std::abs(it->getEnergyEV() - (id == 1 ? a : b)) < 1e-6))
+					throw std::runtime_error("Incorrect diffuse water excitation");
+			}
+		};
+		check(cis.getSingletCISSpectrum(limits), 8.64927172, 10.89033854);
+		check(cis.getSingletTDHFSpectrum(limits), 8.60571777, 10.86956666);
+		check(cis.getSingletCISDSpectrum(limits), 6.94248337, 9.18727499);
 	}
 
 	// Compare the spatial B blocks with the original spin-orbital TDHF matrix.
@@ -2102,6 +2256,11 @@ int main(int argc, char** argv)
 		}
 
 		const std::filesystem::path sto = argc > 1 ? argv[1] : "sto3g.txt";
+		if (argc == 3 && std::string(argv[2]) == "--diffuse-water") {
+			checkDiffuseWater(sto.parent_path());
+			std::cout << "Diffuse water RHF, CIS, TDHF and CIS(D) passed\n";
+			return 0;
+		}
 
 		Chemistry::Basis basis;
 		basis.Load(sto.string());
@@ -2143,6 +2302,8 @@ int main(int argc, char** argv)
 		checkDiffuseLayers(sto.parent_path());
 		checkAtomicSpectra(sto.parent_path() / "6-311++g_st__st_.0.nw");
 		checkDensityReuse(basis);
+		checkDensityMetric(molecule);
+		checkCoreSymmetry(molecule);
 		checkPostHF(molecule);
 
 		auto run = [&](auto& hf) {
