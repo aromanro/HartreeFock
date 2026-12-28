@@ -5,6 +5,7 @@
 #include "BasisSets.h"
 #include "ElectronicSpectrum.h"
 
+#include <climits>
 #include <cmath>
 
 Options::Options()
@@ -110,7 +111,15 @@ void Options::Load()
 	// Absorption spectrum
 	const UINT target = theApp.GetProfileInt(L"options", L"SpectrumTarget", 0);
 	spectrumTarget = target <= 2 ? static_cast<int>(target) : 0;
-	spectrumTDHF = theApp.GetProfileInt(L"options", L"SpectrumTDHF", 0) == 1;
+	const int legacy = theApp.GetProfileInt(L"options", L"SpectrumTDHF", 0) == 1 ? 1 : 0;
+	const UINT method = theApp.GetProfileInt(L"options", L"SpectrumMethod", legacy);
+	spectrumMethod = method <= static_cast<UINT>(SpectrumMethod::CISD)
+		? static_cast<SpectrumMethod>(method) : SpectrumMethod::CIS;
+	const UINT states = theApp.GetProfileInt(L"options", L"SpectrumMaxStates", 0);
+	spectrumMaxStates = states <= INT_MAX ? static_cast<int>(states) : 0;
+	spectrumCutoffEV = GetDouble(L"SpectrumCutoffEV", 0.);
+	if (!std::isfinite(spectrumCutoffEV) || spectrumCutoffEV < 0.)
+		spectrumCutoffEV = 0.;
 	spectrumDiffuseH = theApp.GetProfileInt(L"options", L"SpectrumDiffuseH", 0) == 1;
 	spectrumBondAngstrom = GetDouble(L"SpectrumBondAngstrom", 0.);
 	const UINT unit = theApp.GetProfileInt(L"options", L"SpectrumUnit", 0);
@@ -180,7 +189,10 @@ void Options::Save()
 
 	// Absorption spectrum
 	theApp.WriteProfileInt(L"options", L"SpectrumTarget", spectrumTarget);
-	theApp.WriteProfileInt(L"options", L"SpectrumTDHF", spectrumTDHF);
+	theApp.WriteProfileInt(L"options", L"SpectrumMethod", static_cast<int>(spectrumMethod));
+	theApp.WriteProfileInt(L"options", L"SpectrumMaxStates", spectrumMaxStates);
+	theApp.WriteProfileBinary(L"options", L"SpectrumCutoffEV",
+		reinterpret_cast<LPBYTE>(&spectrumCutoffEV), sizeof(spectrumCutoffEV));
 	theApp.WriteProfileInt(L"options", L"SpectrumDiffuseH", spectrumDiffuseH);
 	theApp.WriteProfileBinary(L"options", L"SpectrumBondAngstrom",
 		reinterpret_cast<LPBYTE>(&spectrumBondAngstrom), sizeof(spectrumBondAngstrom));

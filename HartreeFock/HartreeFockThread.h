@@ -23,7 +23,8 @@ struct SpectrumRun
 {
 	enum class Target { Molecule, Atom1, Atom2 };
 	Target target = Target::Molecule;
-	bool tdhf = false;
+	SpectrumMethod method = SpectrumMethod::CIS;
+	Spectral::ExcitationLimits limits;
 	bool diffuseH = false;
 	double bondAngstrom = 0.;
 	double minEV = 0.;

@@ -15,6 +15,7 @@
 #include "SpinOrbitalsElectronElectronIntegralsRepository.h"
 #include "SpinOrbitalMP2.h"
 #include "CISAmplitudeMap.h"
+#include "CISDCorrection.h"
 
 #include <cmath>
 #include <iostream>
@@ -49,6 +50,49 @@ namespace {
 		HartreeFock::SpinOrbital{ HartreeFock::Spin::Alpha, 2 } !=
 		HartreeFock::SpinOrbital{ HartreeFock::Spin::Beta, 2 });
 
+	void checkCISDV(HartreeFock::SpinOrbitalMP2& mp2, const HartreeFock::CISDCorrection& correction)
+	{
+		const auto& space = mp2.space();
+		const auto& t = mp2.amplitudes();
+
+		auto& eri = mp2.integrals();
+
+		const int no = space.numberOfOccupied();
+		const int nv = space.numberOfVirtual();
+
+		Eigen::MatrixXd x =
+			Eigen::MatrixXd::Zero(no, nv);
+
+		for (int i = 0; i < no; ++i)
+			for (int a = 0; a < nv; ++a)
+				if (space.occupied(i).spin == space.virtualOrbital(a).spin)
+					x(i, a) = 1. + i * nv + a;
+
+		if (x.squaredNorm() == 0.)
+			return;
+
+		x.normalize();
+
+		Eigen::MatrixXd expected = Eigen::MatrixXd::Zero(no, nv);
+
+		// Literal six-index expression for small regression cases.
+		for (int j = 0; j < no; ++j)
+			for (int k = 0; k < no; ++k)
+				for (int b = 0; b < nv; ++b)
+					for (int c = 0; c < nv; ++c)
+					{
+						const double g = eri.antisymmetrized(space.occupied(j), space.occupied(k), space.virtualOrbital(b), space.virtualOrbital(c));
+
+						for (int i = 0; i < no; ++i)
+							for (int a = 0; a < nv; ++a)
+								expected(i, a) += 0.5 * g * (x(i, b) * t(j, k, c, a) + x(j, a) * t(i, k, c, b) + 2. * x(j, b) * t(i, k, a, c));
+					}
+
+		const auto V = correction.computeV(x);
+
+		if (V.rows() != no || V.cols() != nv || !((V - expected).norm() < 1e-10))
+			throw std::runtime_error("Incorrect CIS(D) intermediate V");
+	}
 
 	template<class HF> void checkSpinOrbitalMP2(HF& hf)
 	{
@@ -65,6 +109,8 @@ namespace {
 		const int nv = space.numberOfVirtual();
 
 		double energy = 0.;
+		Eigen::MatrixXd expectedA = Eigen::MatrixXd::Zero(nv, nv);
+		Eigen::MatrixXd expectedB = Eigen::MatrixXd::Zero(no, no);
 
 		for (int i = 0; i < no; ++i)
 			for (int j = 0; j < no; ++j)
@@ -84,10 +130,31 @@ namespace {
 							throw std::runtime_error("Incorrect spin MP2 amplitude");
 
 						energy += 0.25 * g * x;
+						if (i < j)
+							for (int c = 0; c < nv; ++c)
+								expectedA(c, a) -= g * t(i, j, c, b);
+
+						if (a < b)
+							for (int k = 0; k < no; ++k)
+								expectedB(k, i) -= g * t(k, j, a, b);
 					}
 
 		if (!(std::abs(energy - reference) < 1e-10))
 			throw std::runtime_error("Incorrect spin MP2 energy");
+
+		const HartreeFock::CISDCorrection correction(mp2);
+
+		const auto& A = correction.intermediateA();
+		const auto& B = correction.intermediateB();
+
+		if (A.rows() != nv || A.cols() != nv || B.rows() != no || B.cols() != no ||
+			!((A - expectedA).norm() < 1e-10 && (B - expectedB).norm() < 1e-10))
+			throw std::runtime_error("Incorrect CIS(D) intermediates");
+
+		if (!(std::abs(A.trace() + 2. * reference) < 1e-10 && std::abs(B.trace() + 2. * reference) < 1e-10))
+			throw std::runtime_error("Incorrect CIS(D) intermediate traces");
+
+		checkCISDV(mp2, correction);
 	}
 
 	void checkSpinOrbitalSpace()
@@ -482,31 +549,31 @@ namespace {
 	void checkBondLengthScan()
 	{
 		auto check = [](const BondLengthScan& scan, int workers, int count, double first)
-		{
-			if (!scan.IsValid() || scan.Count() != count ||
-				std::abs(scan.Distance(scan.FirstIndex()) - first) > 1e-14)
-				throw std::runtime_error("Incorrect first bond length or point count");
-
-			double previous = 0.;
-			int seen = 0;
-			for (int worker = 0; worker < workers; ++worker)
 			{
-				const int begin = scan.Boundary(worker, workers);
-				const int end = scan.Boundary(worker + 1, workers);
-				if (begin >= end) throw std::runtime_error("Empty scan partition");
-				for (int i = begin; i < end; ++i)
+				if (!scan.IsValid() || scan.Count() != count ||
+					std::abs(scan.Distance(scan.FirstIndex()) - first) > 1e-14)
+					throw std::runtime_error("Incorrect first bond length or point count");
+
+				double previous = 0.;
+				int seen = 0;
+				for (int worker = 0; worker < workers; ++worker)
 				{
-					const double r = scan.Distance(i);
-					if (!(r > previous && r <= scan.maximum) ||
-						std::abs(r - (first + seen * scan.Step())) > 1e-14)
-						throw std::runtime_error("Missing or repeated scan point");
-					previous = r;
-					++seen;
+					const int begin = scan.Boundary(worker, workers);
+					const int end = scan.Boundary(worker + 1, workers);
+					if (begin >= end) throw std::runtime_error("Empty scan partition");
+					for (int i = begin; i < end; ++i)
+					{
+						const double r = scan.Distance(i);
+						if (!(r > previous && r <= scan.maximum) ||
+							std::abs(r - (first + seen * scan.Step())) > 1e-14)
+							throw std::runtime_error("Missing or repeated scan point");
+						previous = r;
+						++seen;
+					}
 				}
-			}
-			if (seen != count || previous != scan.maximum)
-				throw std::runtime_error("Incorrect final bond length");
-		};
+				if (seen != count || previous != scan.maximum)
+					throw std::runtime_error("Incorrect final bond length");
+			};
 
 		for (int workers : { 1, 3, 20 })
 		{
@@ -593,8 +660,8 @@ namespace {
 		const auto close = [](double a, double b) { return std::abs(a - b) < 1e-10 * (1. + std::abs(b)); };
 
 		for (auto [unit, center] : std::vector<std::pair<Unit, double>>{
-			{ Unit::ElectronVolt, 4.08170793689715 }, { Unit::Nanometer, 303.75568352753 },
-			{ Unit::InverseCentimeter, 32921.194704471 }, { Unit::Terahertz, 986.952588074995 },
+			{ Unit::ElectronVolt, 4.08170793689715 },{ Unit::Nanometer, 303.75568352753 },
+			{ Unit::InverseCentimeter, 32921.194704471 },{ Unit::Terahertz, 986.952588074995 },
 			{ Unit::HartreeEnergy, 0.15 } })
 		{
 			const auto axis = window.fromEV(unit);
@@ -853,6 +920,25 @@ namespace {
 	}
 
 
+	void checkSpectrumPrefix(const Spectral::ElectronicSpectrum& full,
+		const Spectral::ElectronicSpectrum& limited, std::size_t count)
+	{
+		if (limited.transitions.size() != count || count > full.transitions.size() ||
+			limited.reference.type != full.reference.type ||
+			limited.reference.energyHartree != full.reference.energyHartree)
+			throw std::runtime_error("Incorrect limited spectrum size or reference");
+
+		for (std::size_t k = 0; k < count; ++k)
+		{
+			const auto& a = full.transitions[k];
+			const auto& b = limited.transitions[k];
+			if (a.lowerState != b.lowerState || a.upperState != b.upperState ||
+				!(std::abs(a.energy - b.energy) < 1e-10 &&
+					std::abs(a.getOscillatorStrength() - b.getOscillatorStrength()) < 1e-10))
+				throw std::runtime_error("Excitation limit changed a retained state");
+		}
+	}
+
 	void checkSingletTDHF(HartreeFock::RestrictedConfigurationIInteractionSingles& cis,
 		const Spectral::ElectronicSpectrum& cisSpectrum,
 		double firstEnergy, double firstStrength)
@@ -886,6 +972,9 @@ namespace {
 		if (!(std::abs(first.energy - firstEnergy) < 1e-7 &&
 			std::abs(first.getOscillatorStrength() - firstStrength) < 1e-7))
 			throw std::runtime_error("Incorrect first singlet TDHF transition");
+
+		checkSpectrumPrefix(spectrum, cis.getSingletTDHFSpectrum({ 1, 0. }), 1);
+		checkSpectrumPrefix(spectrum, cis.getSingletTDHFSpectrum({ 0, first.getEnergyEV() }), 1);
 
 		// B = 0 recovers CIS. These two fixtures have isolated singlet roots.
 		const auto limit = CIS::solveSymmetricTDHF(A, Eigen::MatrixXd::Zero(m, m));
@@ -1178,7 +1267,7 @@ namespace {
 			"H SP\n  1.0  0.8  0.3  0.2\n",             // extra SP coefficient
 			"H P\n  1.0  0.7x\n",                       // invalid number
 			"1.0 0.8\n"                                 // missing header
-		})
+			})
 		{
 			std::istringstream invalid(bad);
 			try { basis.Load(invalid); }
@@ -1499,6 +1588,35 @@ namespace {
 				throw std::runtime_error("CIS amplitude maps disagree");
 		}
 
+		Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> esR(Ar), esU(Au);
+
+		if (esR.info() != Eigen::Success || esU.info() != Eigen::Success)
+			throw std::runtime_error("Water CIS diagonalization failed");
+
+		const Eigen::MatrixXd overlaps = esU.eigenvectors().transpose() * P * esR.eigenvectors();
+
+		const CISDCorrection cr(rm), cu(um);
+
+		for (Eigen::Index k = 0; k < m; ++k)
+		{
+			Eigen::Index j;
+
+			const double overlap = overlaps.col(k).cwiseAbs().maxCoeff(&j);
+
+			if (!(overlap > 1. - 1e-8))
+				throw std::runtime_error("No matching water UCIS singlet");
+
+			const auto rr = cr.compute(esR.eigenvalues()(k), mapR.expand(esR.eigenvectors().col(k)));
+
+			const auto ru = cu.compute(esU.eigenvalues()(j), mapU.expand(esU.eigenvectors().col(j)));
+
+			if (!(std::abs(rr.cisEnergy - ru.cisEnergy) < 1e-8 &&
+				std::abs(rr.direct - ru.direct) < 1e-8 &&
+				std::abs(rr.indirect - ru.indirect) < 1e-8 &&
+				std::abs(rr.correctedEnergy() - ru.correctedEnergy()) < 1e-8))
+				throw std::runtime_error("Restricted and unrestricted CIS(D) disagree");
+		}
+
 		const auto dr = cis.getOccupiedVirtualPositionMatrix();
 		const auto du = ucis.getOccupiedVirtualPositionMatrix();
 
@@ -1506,6 +1624,187 @@ namespace {
 			dr.cols() != 3 || du.cols() != 3 ||
 			!((du - std::sqrt(2.) * P * dr).norm() < 1e-7))
 			throw std::runtime_error("CIS transition dipoles disagree");
+	}
+
+
+	void checkWaterU(const Eigen::Tensor<double, 4>& u, Eigen::Index root)
+	{
+		if (u.dimension(0) != 10 || u.dimension(1) != 10 ||
+			u.dimension(2) != 4 || u.dimension(3) != 4)
+			throw std::runtime_error("Unexpected water CIS(D) dimensions");
+
+		double norm2 = 0.;
+
+		for (int i = 0; i < 10; ++i)
+			for (int j = 0; j < 10; ++j)
+				for (int a = 0; a < 4; ++a)
+					for (int b = 0; b < 4; ++b)
+					{
+						const double v = u(i, j, a, b);
+
+						if (!(std::abs(v + u(j, i, a, b)) < 1e-12 &&
+							std::abs(v + u(i, j, b, a)) < 1e-12))
+							throw std::runtime_error("Incorrect CIS(D) antisymmetry");
+
+						norm2 += v * v;
+					}
+
+		// Full ordered sum from an independent determinant calculation.
+		constexpr double expected[] = {
+			0.24753410723514,
+			0.18530719034990,
+			0.25114026099677
+		};
+
+		if (root < 3 && !(std::abs(norm2 - expected[root]) < 1e-8))
+			throw std::runtime_error("Incorrect water CIS(D) coupling norm");
+	}
+
+	void checkDirectDenominator(const HartreeFock::CISDCorrection& correction, const HartreeFock::SpinOrbitalSpace& space)
+	{
+		const int no = space.numberOfOccupied();
+		const int nv = space.numberOfVirtual();
+
+		Eigen::Tensor<double, 4> u(no, no, nv, nv);
+		u.setZero();
+
+		const double gap = space.virtualEnergy(0) + space.virtualEnergy(1) - space.occupiedEnergy(0) - space.occupiedEnergy(1);
+
+		if (correction.computeDirect(gap, u) != 0.)
+			throw std::runtime_error("Nonzero correction for zero coupling");
+
+		u(0, 1, 0, 1) = u(1, 0, 1, 0) = 1.;
+		u(1, 0, 0, 1) = u(0, 1, 1, 0) = -1.;
+
+		if (!(std::abs(correction.computeDirect(gap - 0.25, u) + 4.) < 1e-10 &&
+			std::abs(correction.computeDirect(gap + 0.25, u) - 4.) < 1e-10))
+			throw std::runtime_error("Incorrect CIS(D) sign or prefactor");
+
+		for (double offset : { -5e-9, 0., 5e-9 })
+		{
+			try
+			{
+				correction.computeDirect(gap + offset, u);
+			}
+			catch (const std::domain_error&)
+			{
+				continue;
+			}
+
+			throw std::runtime_error("CIS(D) accepted a near-zero denominator");
+		}
+	}
+
+
+	template<class Error, class F> void expectCISDError(F run)
+	{
+		try
+		{
+			run();
+		}
+		catch (const Error&)
+		{
+			return;
+		}
+
+		throw std::runtime_error("CIS(D) accepted an invalid input or result");
+	}
+
+	void checkWaterCISDGuards(const HartreeFock::CISDCorrection& correction, double omega, const Eigen::MatrixXd& b)
+	{
+		const double nan = std::numeric_limits<double>::quiet_NaN();
+
+		auto invalid = [&](double w, const Eigen::MatrixXd& x,
+			double gap = HartreeFock::CISDCorrection::defaultMinimumGap)
+			{
+				expectCISDError<std::invalid_argument>(
+					[&] { correction.compute(w, x, gap); });
+			};
+
+		invalid(0., b);
+		invalid(-1., b);
+		invalid(nan, b);
+
+		invalid(omega, b, -1.);
+		invalid(omega, b, nan);
+
+		invalid(omega, 2. * b);
+		invalid(omega, b.transpose());
+		invalid(omega, nan * b);
+
+		// Every coupled double for this fixture lies
+		// inside this large gap.
+		expectCISDError<std::domain_error>([&] { correction.compute(omega, b, 100.); });
+
+		// Synthetic energy with the first water singlet's
+		// amplitudes. The corrected energy becomes negative.
+		expectCISDError<std::domain_error>([&] { correction.compute(0.001, b); });
+	}
+
+	void checkSingletCISDSpectrum(const Spectral::ElectronicSpectrum& cis, const Spectral::ElectronicSpectrum& corrected, const Eigen::VectorXd& expected)
+	{
+		const auto n = cis.transitions.size();
+
+		if (corrected.transitions.size() != n ||
+			expected.size() != static_cast<Eigen::Index>(n) ||
+			corrected.reference.type != Spectral::SpectrumReference::Type::RHF ||
+			corrected.reference.energyHartree != cis.reference.energyHartree)
+			throw std::runtime_error("Incorrect CIS(D) spectrum or reference");
+
+		std::vector<bool> seen(n, false);
+		double previous = 0.;
+
+		for (const auto& tr : corrected.transitions)
+		{
+			if (tr.lowerState != 0 ||
+				tr.upperState == 0 ||
+				tr.upperState > n ||
+				!(tr.energy > 0. && tr.energy >= previous))
+				throw std::runtime_error("Incorrect CIS(D) state or energy order");
+
+			const auto k = tr.upperState - 1;
+
+			if (seen[k])
+				throw std::runtime_error("Duplicate CIS(D) state");
+
+			seen[k] = true;
+			previous = tr.energy;
+
+			const auto& base = cis.transitions[k];
+			const auto& mu = base.transitionDipole;
+
+			const double f =
+				base.getOscillatorStrength() * expected(k) / base.energy;
+
+			if (!(std::abs(tr.energy - expected(k)) < 1e-8 &&
+				((tr.transitionDipole - mu).Length() < 1e-10 ||
+					(tr.transitionDipole + mu).Length() < 1e-10) &&
+				std::abs(tr.getOscillatorStrength() - f) < 1e-8))
+				throw std::runtime_error("Incorrect CIS(D) transition");
+		}
+	}
+
+	void checkWaterExcitationLimits(HartreeFock::RestrictedConfigurationIInteractionSingles& cis,
+		const Spectral::ElectronicSpectrum& full, const Eigen::VectorXd& expectedCorrected)
+	{
+		// The dark second singlet counts as a state and lies exactly on this cutoff.
+		const double cutoff = full.transitions[1].getEnergyEV();
+		const auto firstTwo = cis.getSingletCISSpectrum({ 2, 0. });
+		checkSpectrumPrefix(full, firstTwo, 2);
+		checkSpectrumPrefix(full, cis.getSingletCISSpectrum({ 0, cutoff }), 2);
+		checkSpectrumPrefix(full, cis.getSingletCISSpectrum({ 3, cutoff }), 2);
+		checkSpectrumPrefix(full, cis.getSingletCISSpectrum({ 1, cutoff }), 1);
+		checkSpectrumPrefix(full, cis.getSingletCISSpectrum({ 100, 0. }), full.transitions.size());
+
+		// A cutoff between the first corrected and uncorrected energies must exclude it.
+		const double belowFirst = 0.5 * (full.transitions.front().energy + expectedCorrected(0)) * Hartree;
+		checkSpectrumPrefix(full, cis.getSingletCISDSpectrum({ 0, belowFirst }), 0);
+		checkSingletCISDSpectrum(firstTwo, cis.getSingletCISDSpectrum({ 2, 0. }), expectedCorrected.head(2));
+		checkSingletCISDSpectrum(firstTwo, cis.getSingletCISDSpectrum({ 0, cutoff }), expectedCorrected.head(2));
+
+		expectCISDError<std::invalid_argument>([&] { cis.getSingletCISDSpectrum({ -1, 0. }); });
+		for (double bad : { -1., std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity() })
+			expectCISDError<std::invalid_argument>([&] { cis.getSingletCISDSpectrum({ 1, bad }); });
 	}
 
 	void checkWaterCIS(const Chemistry::Basis& basis)
@@ -1548,19 +1847,86 @@ namespace {
 					throw std::runtime_error("Water CIS eigensolver failed");
 
 				const auto& X = es.eigenvectors();
-				if (X.rows() != 10 || X.cols() != 10 ||
-					!((X.transpose() * X - Eigen::MatrixXd::Identity(10, 10)).norm() < 1e-10))
+				if (X.rows() != 10 || X.cols() != 10 || !((X.transpose() * X - Eigen::MatrixXd::Identity(10, 10)).norm() < 1e-10))
 					throw std::runtime_error("Water CIS eigenvector normalization");
 
-				{
-					const HartreeFock::SpinOrbitalSpace space(hf);
-					const HartreeFock::CISAmplitudeMap map(space, cis);
+				Eigen::VectorXd expectedCorrected(X.cols());
 
-					const auto full = cis.getSpinOrbitalCISMatrix();
+				{
+					HartreeFock::SpinOrbitalMP2 mp2(hf);
+					const HartreeFock::CISAmplitudeMap map(mp2.space(), cis);
+					const HartreeFock::CISDCorrection correction(mp2);
+
+					checkDirectDenominator(correction, mp2.space());
+
+					// Independent determinant calculation, in Hartree.
+					constexpr double expectedDirect[10] = {
+						-0.03693075844919,
+						-0.02750537715354,
+						-0.03640369868009,
+						-0.02817504280427,
+						-0.01619157219783,
+						-0.02600327504088,
+						-0.05577598899757,
+						-0.06559948895399,
+						-0.14507209743327,
+						-0.12047568928206
+					};
+
+					constexpr double expectedIndirect[10] = {
+						0.02410633628062,
+						0.02605659592686,
+						0.03626137837734,
+						0.04135731001816,
+						0.04289484104881,
+						0.01643666327290,
+						0.01776133163321,
+						0.03150724396531,
+						0.02381207451189,
+						0.02538537865441
+					};
+
+					const auto tdhf = cis.getTDHFMatrix();
+
+					const Eigen::Index m = tdhf.rows() / 2;
+
+					const auto full = tdhf.topLeftCorner(m, m);
+					const auto tdhfB = tdhf.topRightCorner(m, m);
 
 					for (Eigen::Index k = 0; k < X.cols(); ++k)
 					{
 						const auto b = map.expand(X.col(k));
+
+						checkWaterU(correction.computeU(b), k);
+
+						const double omega = es.eigenvalues()(k);
+
+						const auto result = correction.compute(omega, b);
+
+						if (!(std::abs(result.direct - expectedDirect[k]) < 1e-8))
+							throw std::runtime_error("Incorrect direct CIS(D) energy");
+
+						if (!(std::abs(result.indirect - expectedIndirect[k]) < 1e-8))
+							throw std::runtime_error("Incorrect indirect CIS(D) energy");
+
+						const double delta = expectedDirect[k] + expectedIndirect[k];
+
+						expectedCorrected(k) = omega + delta;
+
+						if (!(result.cisEnergy == omega &&
+							std::abs(result.correction() - delta) < 1e-8 &&
+							std::abs(result.correctedEnergy() - (omega + delta)) < 1e-8))
+							throw std::runtime_error("Incorrect combined CIS(D) result");
+
+						const auto flipped = correction.compute(omega, -b);
+
+						if (!(std::abs(flipped.direct - result.direct) < 1e-12 &&
+							std::abs(flipped.indirect - result.indirect) < 1e-12 &&
+							std::abs(flipped.correctedEnergy() - result.correctedEnergy()) < 1e-12))
+							throw std::runtime_error("CIS(D) depends on eigenvector sign");
+
+						if (k == 0)
+							checkWaterCISDGuards(correction, omega, b);
 
 						Eigen::VectorXd v(b.size());
 
@@ -1571,12 +1937,27 @@ namespace {
 						if (!(std::abs(v.squaredNorm() - 1.) < 1e-10 &&
 							(full * v - es.eigenvalues()(k) * v).norm() < 1e-9))
 							throw std::runtime_error("Incorrect RHF CIS expansion");
+
+						const auto C = correction.computeC(b);
+
+						const Eigen::VectorXd expectedC = tdhfB * v;
+
+						if (C.rows() != b.rows() || C.cols() != b.cols())
+							throw std::runtime_error("Incorrect CIS(D) C dimensions");
+
+						for (Eigen::Index i = 0; i < b.rows(); ++i)
+							for (Eigen::Index a = 0; a < b.cols(); ++a)
+								if (!(std::abs(C(i, a) - expectedC(i * b.cols() + a)) < 1e-10))
+									throw std::runtime_error("Incorrect CIS(D) intermediate C");
 					}
 				}
 
 				const auto s = cis.getSingletCISSpectrum();
 				if (s.transitions.size() != 10)
 					throw std::runtime_error("Expected ten water singlets");
+
+				checkSingletCISDSpectrum(s, cis.getSingletCISDSpectrum(), expectedCorrected);
+				checkWaterExcitationLimits(cis, s, expectedCorrected);
 
 				checkSingletTDHF(cis, s, 0.35477825, 0.00211400);
 				checkTDHFPaths(cis, 5, 2);
@@ -1650,13 +2031,13 @@ int main(int argc, char** argv)
 
 		const std::filesystem::path sto = argc > 1 ? argv[1] : "sto3g.txt";
 
-		Chemistry::Basis basis; 
+		Chemistry::Basis basis;
 		basis.Load(sto.string());
 
 		Systems::Molecule molecule;
-		for (const auto& atom : basis.atoms) 
+		for (const auto& atom : basis.atoms)
 			if (atom.Z == 1) {
-				molecule.atoms = { atom,atom }; 
+				molecule.atoms = { atom,atom };
 				break;
 			}
 		if (molecule.atoms.size() != 2) throw std::runtime_error("Hydrogen basis not found");
@@ -1684,7 +2065,7 @@ int main(int argc, char** argv)
 		checkAtomicSpectra(sto.parent_path() / "6-311++g_st__st_.0.nw");
 		checkDensityReuse(basis);
 		checkPostHF(molecule);
-		
+
 		auto run = [&](auto& hf) {
 			hf.Init(&molecule);
 			const double energy = hf.Calculate();
@@ -2118,6 +2499,18 @@ int main(int argc, char** argv)
 				if (td.transitions.size() != static_cast<std::size_t>(m - skipped))
 					throw std::runtime_error("Incorrect UTDHF line count");
 
+				if (skipped)
+				{
+					// Boron has two zero modes. The first retained state still has ID 3.
+					Eigen::VectorXd limitedSpin;
+					checkSpectrumPrefix(uSpec, ucis.getUCISSpectrum(&limitedSpin, { 1, 0. }), 1);
+					if (limitedSpin.size() != m || !limitedSpin.isApprox(spinSquared, 1e-10))
+						throw std::runtime_error("UCIS limits changed spin indexing");
+					checkSpectrumPrefix(td, ucis.getUTDHFSpectrum({ 1, 0. }), 1);
+					checkSpectrumPrefix(uSpec, ucis.getUCISSpectrum(nullptr, { 0, 0.5 * uSpec.transitions.front().getEnergyEV() }), 0);
+					checkSpectrumPrefix(td, ucis.getUTDHFSpectrum({ 0, 0.5 * td.transitions.front().getEnergyEV() }), 0);
+				}
+
 				double sumF = 0.;
 				unsigned int root = skipped + 1;
 
@@ -2229,8 +2622,8 @@ int main(int argc, char** argv)
 			};
 		checkOpenShell(3, 2, 1); checkOpenShell(5, 3, 2); checkOpenShell(1, 3, 2);
 		molecule.alphaElectrons = 1; molecule.betaElectrons = 0; molecule.Init();
-		HartreeFock::UnrestrictedHartreeFock one; 
-		one.Init(&molecule); 
+		HartreeFock::UnrestrictedHartreeFock one;
+		one.Init(&molecule);
 		one.Calculate();
 		int emitted = 0;
 		if (!one.converged || one.VisitMp2Amplitudes([&](bool, bool, int, int, int, int, double) {++emitted; }) != 0. || emitted)
@@ -2267,19 +2660,6 @@ int main(int argc, char** argv)
 			using UCIS = HartreeFock::UnrestrictedConfigurationInteractionSingles;
 
 			UCIS ucis(one);
-
-			{
-				const HartreeFock::SpinOrbitalSpace space(one);
-				const HartreeFock::CISAmplitudeMap map(space, ucis);
-
-				const auto b = map.expand(Eigen::VectorXd::Ones(1));
-
-				if (b.rows() != 1 || b.cols() != 3 ||
-					b(0, 0) != 0. ||
-					b(0, 1) != 0. ||
-					b(0, 2) != 1.)
-					throw std::runtime_error("Incorrect H2+ CIS expansion");
-			}
 
 			const double s2 = ucis.getGroundStateSpinSquared();
 
@@ -2319,12 +2699,10 @@ int main(int argc, char** argv)
 
 			const auto& tr = uSpec.transitions.front();
 
-			if (!(std::abs(tr.energy - A(0, 0)) < 1e-10 &&
-				std::abs(tr.getDipoleStrength() - uov.squaredNorm()) < 1e-10))
+			if (!(std::abs(tr.energy - A(0, 0)) < 1e-10 && std::abs(tr.getDipoleStrength() - uov.squaredNorm()) < 1e-10))
 				throw std::runtime_error("Incorrect H2+ UCIS line");
 
-			if (spinSquared.size() != 1 ||
-				!(std::abs(spinSquared(0) - 0.75) < 1e-10))
+			if (spinSquared.size() != 1 || !(std::abs(spinSquared(0) - 0.75) < 1e-10))
 				throw std::runtime_error("Incorrect H2+ UCIS spin");
 
 			const auto td = ucis.getUTDHFSpectrum();
@@ -2341,9 +2719,26 @@ int main(int argc, char** argv)
 
 			const auto& ex = excitations.front();
 
-			if (ex.spin != UCIS::Spin::Alpha ||
-				ex.i != 0 || ex.a != 1)
+			if (ex.spin != UCIS::Spin::Alpha || ex.i != 0 || ex.a != 1)
 				throw std::runtime_error("Incorrect H2+ excitation");
+
+			{
+				HartreeFock::SpinOrbitalMP2 mp2(one);
+
+				const HartreeFock::CISAmplitudeMap map(mp2.space(), ucis);
+
+				const auto b = map.expand(Eigen::VectorXd::Ones(1));
+
+				if (b.rows() != 1 || b.cols() != 3 || b(0, 0) != 0. || b(0, 1) != 0. || b(0, 2) != 1.)
+					throw std::runtime_error("Incorrect H2+ CIS expansion");
+
+				const HartreeFock::CISDCorrection correction(mp2);
+
+				const auto result = correction.compute(A(0, 0), b);
+
+				if (result.direct != 0. || result.indirect != 0. || result.correctedEnergy() != A(0, 0))
+					throw std::runtime_error("H2+ CIS(D) correction must vanish");
+			}
 		}
 
 		molecule.alphaElectrons = molecule.betaElectrons = 1;

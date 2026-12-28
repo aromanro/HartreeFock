@@ -1,8 +1,12 @@
 #include "stdafx.h"
 #include "RestrictedConfigurationIInteractionSingles.h"
+#include "CISAmplitudeMap.h"
+#include "CISDCorrection.h"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <string>
 #include <Eigen/Eigenvalues>
 
 namespace HartreeFock {
@@ -119,18 +123,25 @@ namespace HartreeFock {
     }
 
     // CIS uses X. TDHF uses the metric-normalized X + Y.
-    static void appendSingletTransitions(Spectral::ElectronicSpectrum& spectrum, const Eigen::MatrixXd& ov, const Eigen::VectorXd& energies, const Eigen::MatrixXd& amplitudes)
+    static void appendSingletTransitions(Spectral::ElectronicSpectrum& spectrum, const Eigen::MatrixXd& ov,
+        const Eigen::VectorXd& energies, const Eigen::MatrixXd& amplitudes, Spectral::ExcitationLimits limits)
     {
         if (ov.cols() != 3 || ov.rows() != amplitudes.rows() ||
             amplitudes.cols() != energies.size())
             throw std::logic_error("Inconsistent singlet transition dimensions");
 
-        const Eigen::MatrixXd mu = -std::sqrt(2.) * (ov.transpose() * amplitudes);
+        Eigen::Index count = 0;
+        while (count < energies.size() && limits.allows(count, energies(count)))
+            ++count;
+        if (count == 0)
+            return;
+
+        const Eigen::MatrixXd mu = -std::sqrt(2.) * (ov.transpose() * amplitudes.leftCols(count));
         if (!mu.allFinite())
             throw std::runtime_error("Invalid singlet transition dipoles");
 
-        spectrum.transitions.reserve(energies.size());
-        for (Eigen::Index n = 0; n < energies.size(); ++n)
+        spectrum.transitions.reserve(count);
+        for (Eigen::Index n = 0; n < count; ++n)
         {
             Spectral::ElectronicTransition tr;
             tr.lowerState = 0;
@@ -142,13 +153,24 @@ namespace HartreeFock {
     }
 
 
-    Spectral::ElectronicSpectrum RestrictedConfigurationIInteractionSingles::getSingletCISSpectrum()
+    Spectral::ElectronicSpectrum RestrictedConfigurationIInteractionSingles::getSingletCISSpectrum(Spectral::ExcitationLimits limits)
     {
+        return buildSingletCISSpectrum(false, limits);
+    }
+
+    Spectral::ElectronicSpectrum RestrictedConfigurationIInteractionSingles::getSingletCISDSpectrum(Spectral::ExcitationLimits limits)
+    {
+        return buildSingletCISSpectrum(true, limits);
+    }
+
+    Spectral::ElectronicSpectrum RestrictedConfigurationIInteractionSingles::buildSingletCISSpectrum(bool withDoubles, Spectral::ExcitationLimits limits)
+    {
+        limits.validate();
         if (!m_molecularEEintegrals || !m_spinOrbitalBasisIntegrals)
             throw std::logic_error("Call cis.Init() first");
 
         const auto ov = getOccupiedVirtualPositionMatrix();
-        const auto& hf = *m_HartreeFock;
+        auto& hf = *m_HartreeFock;
 
         if (numberOfSpinOrbitals != 2 * hf.numberOfOrbitals || numberOfOccupiedSpinOrbitals != 2 * static_cast<int>(hf.nrOccupiedLevels))
             throw std::logic_error("RHF dimensions changed. Repeat cis.Init()");
@@ -166,7 +188,7 @@ namespace HartreeFock {
 
         Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver(A, Eigen::ComputeEigenvectors);
 
-        if (solver.info() != Eigen::Success || !solver.eigenvalues().allFinite())
+        if (solver.info() != Eigen::Success || !solver.eigenvalues().allFinite() || !solver.eigenvectors().allFinite())
             throw std::runtime_error("Singlet CIS diagonalization failed");
 
         const auto& energies = solver.eigenvalues();
@@ -174,7 +196,48 @@ namespace HartreeFock {
         if (energies.minCoeff() <= 0.)
             throw std::runtime_error("Nonpositive CIS excitation energy");
 
-        appendSingletTransitions(spectrum, ov, energies, solver.eigenvectors());
+        // Select before building MP2 intermediates or evaluating any doubles denominators.
+        appendSingletTransitions(spectrum, ov, energies, solver.eigenvectors(), limits);
+
+        if (!withDoubles || spectrum.transitions.empty())
+            return spectrum;
+
+        SpinOrbitalMP2 mp2(hf);
+        const CISAmplitudeMap map(mp2.space(), *this);
+        const CISDCorrection correction(mp2);
+
+        for (auto& tr : spectrum.transitions)
+        {
+            if (hf.terminate)
+                throw std::runtime_error("CIS(D) calculation cancelled");
+
+            const Eigen::Index k =
+                static_cast<Eigen::Index>(tr.upperState) - 1;
+
+            const auto b = map.expand(solver.eigenvectors().col(k));
+
+            // Keep the CIS transition dipole and original state number.
+            try
+            {
+                tr.energy = correction.compute(energies(k), b).correctedEnergy();
+            }
+            catch (const std::domain_error& error)
+            {
+                throw std::domain_error(std::string(error.what()) + " for CIS state " +
+                    std::to_string(tr.upperState) + " (" + std::to_string(tr.getEnergyEV()) + " eV).");
+            }
+        }
+
+        if (hf.terminate)
+            throw std::runtime_error("CIS(D) calculation cancelled");
+
+        std::stable_sort(
+            spectrum.transitions.begin(),
+            spectrum.transitions.end(),
+            [](const auto& a, const auto& b)
+            {
+                return a.energy < b.energy;
+            });
 
         return spectrum;
     }
@@ -292,8 +355,9 @@ namespace HartreeFock {
     }
 
 
-    Spectral::ElectronicSpectrum RestrictedConfigurationIInteractionSingles::getSingletTDHFSpectrum()
+    Spectral::ElectronicSpectrum RestrictedConfigurationIInteractionSingles::getSingletTDHFSpectrum(Spectral::ExcitationLimits limits)
     {
+        limits.validate();
         // The B builder checks Init(), RHF convergence, dimensions and occupations.
         const auto B = getSpinAdaptedSingletB();
         const auto A = getSpinAdaptedCISSinglet();
@@ -305,7 +369,7 @@ namespace HartreeFock {
             return spectrum;
 
         const auto ov = getOccupiedVirtualPositionMatrix();
-        appendSingletTransitions(spectrum, ov, modes.energies, modes.xPlusY);
+        appendSingletTransitions(spectrum, ov, modes.energies, modes.xPlusY, limits);
 
         return spectrum;
     }

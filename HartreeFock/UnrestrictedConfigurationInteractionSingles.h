@@ -41,11 +41,12 @@ namespace HartreeFock {
 
         Eigen::MatrixXd getOccupiedVirtualPositionMatrix() const;
 
-        // Optional spinSquared contains all UCIS roots, including
-        // skipped zero modes. Index using transition.upperState - 1.
-        Spectral::ElectronicSpectrum getUCISSpectrum(Eigen::VectorXd* spinSquared = nullptr) const;
+        // Limits count positive roots, including dark states. Optional spinSquared
+        // still covers all UCIS roots, including zero modes, indexed by upperState - 1.
+        Spectral::ElectronicSpectrum getUCISSpectrum(Eigen::VectorXd* spinSquared = nullptr,
+            Spectral::ExcitationLimits limits = {}) const;
 
-        Spectral::ElectronicSpectrum getUTDHFSpectrum() const;
+        Spectral::ElectronicSpectrum getUTDHFSpectrum(Spectral::ExcitationLimits limits = {}) const;
 
     private:
         Eigen::MatrixXd getAlphaBetaOverlap() const;

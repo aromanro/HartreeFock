@@ -264,6 +264,7 @@ double HartreeFockThread::ComputeAtom(const Systems::AtomWithShells& atom)
 void HartreeFockThread::CalculateSpectrum()
 {
 	auto& run = *spectrumRun;
+	run.limits.validate();
 	using Target = SpectrumRun::Target;
 
 	if (run.target == Target::Molecule)
@@ -309,6 +310,10 @@ void HartreeFockThread::CalculateSpectrum()
 		throw std::invalid_argument("Electron counts exceed the basis capacity.");
 
 	if (!SetAlgorithm(molecule.alphaElectrons == molecule.betaElectrons)) return;
+	auto* rhf = dynamic_cast<HartreeFock::RestrictedHartreeFock*>(algorithm.get());
+	if (run.method == SpectrumMethod::CISD && !rhf)
+		throw std::invalid_argument("CIS(D) requires a restricted HF reference.");
+
 	algorithm->Init(&molecule);
 	if (terminate) return;
 	const double energy = algorithm->Calculate();
@@ -316,18 +321,35 @@ void HartreeFockThread::CalculateSpectrum()
 	if (!algorithm->converged || !std::isfinite(energy))
 		throw std::runtime_error("Spectrum requires a converged HF solution.");
 
-	if (auto* rhf = dynamic_cast<HartreeFock::RestrictedHartreeFock*>(algorithm.get()))
+	if (rhf)
 	{
 		HartreeFock::RestrictedConfigurationIInteractionSingles cis(rhf);
 		if (!cis.Init()) throw std::runtime_error("RHF CIS setup failed.");
 		if (terminate) return;
-		run.spectrum = run.tdhf ? cis.getSingletTDHFSpectrum()
-			: cis.getSingletCISSpectrum();
+		switch (run.method)
+		{
+		case SpectrumMethod::CIS:
+			run.spectrum = cis.getSingletCISSpectrum(run.limits);
+			break;
+		case SpectrumMethod::TDHF:
+			run.spectrum = cis.getSingletTDHFSpectrum(run.limits);
+			break;
+		case SpectrumMethod::CISD:
+			run.spectrum = cis.getSingletCISDSpectrum(run.limits);
+			break;
+		default:
+			throw std::invalid_argument("Unknown spectrum method.");
+		}
 	}
 	else if (auto* uhf = dynamic_cast<HartreeFock::UnrestrictedHartreeFock*>(algorithm.get()))
 	{
 		HartreeFock::UnrestrictedConfigurationInteractionSingles cis(*uhf);
-		run.spectrum = run.tdhf ? cis.getUTDHFSpectrum() : cis.getUCISSpectrum();
+		if (run.method == SpectrumMethod::CIS)
+			run.spectrum = cis.getUCISSpectrum(nullptr, run.limits);
+		else if (run.method == SpectrumMethod::TDHF)
+			run.spectrum = cis.getUTDHFSpectrum(run.limits);
+		else
+			throw std::invalid_argument("Unsupported unrestricted spectrum method.");
 	}
 	else
 		throw std::logic_error("Unknown HF solver.");

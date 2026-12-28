@@ -264,33 +264,40 @@ namespace HartreeFock {
         return ov;
     }
 
-    static void appendUnrestrictedTransitions(Spectral::ElectronicSpectrum& spectrum, const Eigen::MatrixXd& ov, const Eigen::VectorXd& energies, const Eigen::MatrixXd& amplitudes, double zeroTol = 0., Eigen::Index rootOffset = 0)
+    static void appendUnrestrictedTransitions(Spectral::ElectronicSpectrum& spectrum, const Eigen::MatrixXd& ov,
+        const Eigen::VectorXd& energies, const Eigen::MatrixXd& amplitudes, Spectral::ExcitationLimits limits,
+        double zeroTol = 0., Eigen::Index rootOffset = 0)
     {
         if (ov.cols() != 3 || ov.rows() != amplitudes.rows() || amplitudes.cols() != energies.size())
             throw std::logic_error("Inconsistent transition dimensions");
 
-        const Eigen::MatrixXd mu = -(ov.transpose() * amplitudes);
+        if (!energies.allFinite())
+            throw std::runtime_error("Non-finite transition data");
+        if (energies.size() && energies.minCoeff() < -zeroTol)
+            throw std::runtime_error("Negative excitation energy. Check the UHF reference.");
 
-        if (!energies.allFinite() || !mu.allFinite())
+        // Both solvers return sorted roots. Skip zero modes before counting states.
+        Eigen::Index first = 0;
+        while (first < energies.size() && energies(first) <= zeroTol)
+            ++first;
+
+        Eigen::Index count = 0;
+        while (first + count < energies.size() && limits.allows(count, energies(first + count)))
+            ++count;
+        if (count == 0)
+            return;
+
+        const Eigen::MatrixXd mu = -(ov.transpose() * amplitudes.middleCols(first, count));
+        if (!mu.allFinite())
             throw std::runtime_error("Non-finite transition data");
 
-        spectrum.transitions.reserve(energies.size());
-
-        for (Eigen::Index k = 0; k < energies.size(); ++k)
+        spectrum.transitions.reserve(count);
+        for (Eigen::Index k = 0; k < count; ++k)
         {
-            if (energies(k) < -zeroTol)
-                throw std::runtime_error("Negative excitation energy. Check the UHF reference.");
-
-            if (energies(k) <= zeroTol)
-                continue;
-
             Spectral::ElectronicTransition tr;
-
             tr.lowerState = 0;
-            tr.upperState = static_cast<unsigned int>(rootOffset + k + 1);
-
-            tr.energy = energies(k);
-
+            tr.upperState = static_cast<unsigned int>(rootOffset + first + k + 1);
+            tr.energy = energies(first + k);
             tr.transitionDipole = Vector3D<double>(mu(0, k), mu(1, k), mu(2, k));
 
             spectrum.transitions.push_back(tr);
@@ -395,8 +402,10 @@ namespace HartreeFock {
         return s2;
     }
 
-    Spectral::ElectronicSpectrum UnrestrictedConfigurationInteractionSingles::getUCISSpectrum(Eigen::VectorXd* spinSquared) const
+    Spectral::ElectronicSpectrum UnrestrictedConfigurationInteractionSingles::getUCISSpectrum(
+        Eigen::VectorXd* spinSquared, Spectral::ExcitationLimits limits) const
     {
+        limits.validate();
         Spectral::ElectronicSpectrum spectrum;
 
         spectrum.reference = Spectral::ElectronicSpectrum::captureReference(m_HartreeFock);
@@ -425,7 +434,7 @@ namespace HartreeFock {
 
         const auto ov = getOccupiedVirtualPositionMatrix();
 
-        appendUnrestrictedTransitions(spectrum, ov, energies, solver.eigenvectors(), zeroTol);
+        appendUnrestrictedTransitions(spectrum, ov, energies, solver.eigenvectors(), limits, zeroTol);
 
         if (spinSquared)
             *spinSquared = buildUCISSpinSquared(spectrum.reference, solver.eigenvectors()); 
@@ -472,8 +481,10 @@ namespace HartreeFock {
         return k;
     }
 
-    Spectral::ElectronicSpectrum UnrestrictedConfigurationInteractionSingles::getUTDHFSpectrum() const
+    Spectral::ElectronicSpectrum UnrestrictedConfigurationInteractionSingles::getUTDHFSpectrum(
+        Spectral::ExcitationLimits limits) const
     {
+        limits.validate();
         Spectral::ElectronicSpectrum spectrum;
 
         spectrum.reference = Spectral::ElectronicSpectrum::captureReference(m_HartreeFock);
@@ -497,7 +508,7 @@ namespace HartreeFock {
         if (m_HartreeFock.terminate)
             throw std::runtime_error("UTDHF spectrum calculation cancelled");
 
-        appendUnrestrictedTransitions(spectrum, ov, modes.energies, modes.xPlusY, 0., skipped);
+        appendUnrestrictedTransitions(spectrum, ov, modes.energies, modes.xPlusY, limits, 0., skipped);
 
         return spectrum;
     }

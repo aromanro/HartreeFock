@@ -31,7 +31,8 @@ namespace HartreeFock {
 
 		Eigen::MatrixXd getOccupiedVirtualPositionMatrix() const;
 
-		Spectral::ElectronicSpectrum getSingletCISSpectrum();
+		Spectral::ElectronicSpectrum getSingletCISSpectrum(Spectral::ExcitationLimits limits = {});
+		Spectral::ElectronicSpectrum getSingletCISDSpectrum(Spectral::ExcitationLimits limits = {}); // CIS(D) energies, CIS dipoles
 
 		Eigen::MatrixXd getSpinAdaptedSingletB();
 		Eigen::MatrixXd getSpinAdaptedTripletB();
@@ -45,7 +46,7 @@ namespace HartreeFock {
 
 		static TDHFModes solveSymmetricTDHF(const Eigen::MatrixXd& A, const Eigen::MatrixXd& B);
 
-		Spectral::ElectronicSpectrum getSingletTDHFSpectrum();
+		Spectral::ElectronicSpectrum getSingletTDHFSpectrum(Spectral::ExcitationLimits limits = {});
 
 		inline Eigen::MatrixXd getSpinOrbitalCISMatrix() const
 		{
@@ -263,6 +264,7 @@ namespace HartreeFock {
 		// there is some common functionality with coupled cluster - move it in a common base class or member?
 		enum class SpinChannel { Singlet, Triplet };
 
+		Spectral::ElectronicSpectrum buildSingletCISSpectrum(bool withDoubles, Spectral::ExcitationLimits limits);
 		Eigen::MatrixXd getSpinAdaptedB(SpinChannel channel);
 
 		static inline int delta(int i, int j)

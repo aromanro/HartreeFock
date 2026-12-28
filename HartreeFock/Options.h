@@ -4,6 +4,9 @@
 
 #include <cfloat>
 
+// Values match the dialog's radio order and the saved SpectrumMethod setting.
+enum class SpectrumMethod { CIS = 0, TDHF = 1, CISD = 2 }; // CISD means CIS(D) here.
+
 class Options
 {
 public:
@@ -77,7 +80,9 @@ public:
 
 	// Absorption spectrum
 	int spectrumTarget = 0;          // 0 molecule, 1 atom 1, 2 atom 2
-	bool spectrumTDHF = false;
+	SpectrumMethod spectrumMethod = SpectrumMethod::CIS;
+	int spectrumMaxStates = 0;        // 0 selects all states
+	double spectrumCutoffEV = 0.;    // 0 disables the excitation cutoff
 	bool spectrumDiffuseH = false;
 	double spectrumBondAngstrom = 0.; // 0 uses the scan minimum
 	int spectrumUnit = 0;            // Spectral::SpectrumUnit, defaults to eV

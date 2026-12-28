@@ -25,13 +25,17 @@ Eigen 5 is also used. It worked with an older version as well, but I recommend u
 
 ### Absorption spectra
 
-Open **Computation > Absorption spectrum** to calculate CIS or TDHF for the chosen molecule or either atom. The reference determines whether the restricted or unrestricted solver runs.
+Open **Computation > Absorption spectrum** for the chosen molecule or either atom. CIS and TDHF use the restricted or unrestricted solver selected by the HF settings and electron counts. CIS(D) requires a restricted reference and uses corrected energies with CIS transition dipoles.
+
+Under **Calculation limits**, set **Max states** to keep the lowest positive excitation energies, including dark states. **Cutoff (eV)** includes states at or below the given energy, regardless of the display unit. Each field defaults to 0 (unlimited). If both are set, only states meeting both limits are kept.
+
+For CIS(D), both limits apply to the original CIS states **before** the doubles correction. This skips expensive or unstable corrections for excluded states. The corrected states can change order or move across the cutoff. The solver still diagonalizes the full CIS or TDHF matrix. For example, with water at 0.95784 angstroms and 104.508 degrees using 6-311++G**, a 16 eV cutoff selects 15 parent CIS states. A three-state limit includes the first two bright transitions and the dark state between them.
 
 Under **Horizontal axis unit**, choose photon energy (eV or Hartree), vacuum wavelength (nm), wavenumber (cm^-1) or frequency (THz). Enter increasing limits in that unit, using 0 for either automatic limit. Switching units converts the limits and reverses them for wavelength. The automatic wavelength window stays finite around the calculated lines.
 
 **Sticks** display the discrete oscillator strengths. **Gaussian** and **Lorentzian** display oscillator-strength density per selected axis unit. Broadening uses a fixed energy width (FWHM in eV, default 0.20 eV). The density conversion preserves the area over matching intervals. In wavelength coordinates a broadened line can be asymmetric and its maximum can shift slightly from the stick. A narrower window clips the curve without renormalizing it.
 
-Use **Replot last** to change the axis unit, range, line shape or width of the last spectrum. **Calculate** runs a new calculation with the current geometry and method.
+Use **Replot last** to change the axis unit, range, line shape or width while retaining the previously calculated states. Use **Calculate** to apply and save new calculation limits, geometry or method.
 
 ### Bond length scans
 
@@ -128,7 +132,7 @@ https://github.com/CrawfordGroup/ProgrammingProjects
 
 Projects for MP2, DIIS, CCSD(T), CIS and TDHF/RPA are implemented.
 DIIS, MP2, CIS and TDHF are implemented for both the restricted and unrestricted methods.
-At this point CIS and TDHF also allow computing the spectrum (both the restricted and the unrestricted ones).
+The absorption spectrum supports CIS and TDHF for both references and CIS(D) for restricted references.
 
 Projects 1 and 2 are not implemented here, maybe I'll add a python workbook for those in the python repository, 3 was already implemented obviously before finding this.
 Project 7 is also not implemented, also 9 and 13.

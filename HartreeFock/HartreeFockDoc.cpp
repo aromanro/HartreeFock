@@ -17,6 +17,7 @@
 #include "UnrestrictedHartreeFock.h"
 
 #include "Constants.h"
+#include "ChemUtils.h"
 
 
 // SHARED_HANDLERS can be defined in an ATL project implementing preview, thumbnail
@@ -29,7 +30,9 @@
 #include "HartreeFockView.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
+#include <cwchar>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -352,6 +355,30 @@ namespace {
 	};
 	static_assert(_countof(spectrumLabels) == static_cast<int>(Spectral::SpectrumUnit::Count));
 
+	bool canUseCISD(const Options& o, SpectrumRun::Target target)
+	{
+		if (!o.restricted) return false;
+
+		using Chemistry::ChemUtils;
+		const auto atomicNumber = [](const CString& symbol) {
+			return ChemUtils::GetZForAtom(std::string(CT2CA(symbol)));
+		};
+
+		if (target == SpectrumRun::Target::Molecule)
+		{
+			if (o.alphaElectrons != 0 || o.betaElectrons != 0)
+				return o.alphaElectrons == o.betaElectrons;
+
+			// With both counts at zero, Molecule::Init splits the neutral electron total.
+			const auto z1 = atomicNumber(o.m_atom1);
+			const auto z2 = atomicNumber(o.m_atom2);
+			return z1 && z2 && ((o.twoAtom1 ? 2 : 1) * z1 + z2) % 2 == 0;
+		}
+
+		const auto z = atomicNumber(target == SpectrumRun::Target::Atom1 ? o.m_atom1 : o.m_atom2);
+		return z && ChemUtils::GetUnpairedElectronsForZ(z) == 0;
+	}
+
 	class SpectrumDialog final : public CDialog
 	{
 	public:
@@ -361,11 +388,12 @@ namespace {
 			: CDialog(IDD_SPECTRUM), allowReplot(canReplot),
 			  unit(o.spectrumUnit), shape(o.spectrumLineShape), fwhmEV(o.spectrumFwhmEV),
 			  target(o.spectrumTarget),
-			  method(o.spectrumTDHF ? 1 : 0),
+			  method(static_cast<int>(o.spectrumMethod)),
 			  extend(o.spectrumDiffuseH ? BST_CHECKED : BST_UNCHECKED)
 		{
 			run.bondAngstrom = o.spectrumBondAngstrom > 0.
 				? o.spectrumBondAngstrom : o.XMinBondLength;
+			run.limits = { o.spectrumMaxStates, o.spectrumCutoffEV };
 			run.minEV = o.spectrumMinEV;
 			run.maxEV = o.spectrumMaxEV;
 		}
@@ -375,7 +403,9 @@ namespace {
 			if (!replot)
 			{
 				o.spectrumTarget = target;
-				o.spectrumTDHF = run.tdhf;
+				o.spectrumMethod = run.method;
+				o.spectrumMaxStates = run.limits.maxStates;
+				o.spectrumCutoffEV = run.limits.cutoffEV;
 				o.spectrumDiffuseH = extend == BST_CHECKED;
 				if (target == 0)
 					o.spectrumBondAngstrom = run.bondAngstrom;
@@ -454,6 +484,42 @@ namespace {
 			return CDialog::OnCommand(w, l);
 		}
 
+		void ExchangeLimits(CDataExchange* dx)
+		{
+			if (!dx->m_bSaveAndValidate)
+			{
+				DDX_Text(dx, IDC_SPECTRUM_MAX_STATES, run.limits.maxStates);
+				DDX_Text(dx, IDC_SPECTRUM_CUTOFF, run.limits.cutoffEV);
+				return;
+			}
+
+			// Reject partial numbers and overflow. An accidental zero removes a limit.
+			CString text;
+			wchar_t* end;
+			GetDlgItemText(IDC_SPECTRUM_MAX_STATES, text);
+			text.Trim();
+			errno = 0;
+			const long states = std::wcstol(text, &end, 10);
+			if (text.IsEmpty() || *end || errno == ERANGE || states < 0)
+			{
+				AfxMessageBox(L"Enter a positive whole number of states or 0 for no limit.");
+				dx->PrepareEditCtrl(IDC_SPECTRUM_MAX_STATES);
+				dx->Fail();
+			}
+
+			GetDlgItemText(IDC_SPECTRUM_CUTOFF, text);
+			text.Trim();
+			errno = 0;
+			const double cutoff = std::wcstod(text, &end);
+			if (text.IsEmpty() || *end || errno == ERANGE || !std::isfinite(cutoff) || cutoff < 0.)
+			{
+				AfxMessageBox(L"Enter a positive, finite energy cutoff in eV or 0 for no limit.");
+				dx->PrepareEditCtrl(IDC_SPECTRUM_CUTOFF);
+				dx->Fail();
+			}
+			run.limits = { static_cast<int>(states), cutoff };
+		}
+
 		void DoDataExchange(CDataExchange* dx) override
 		{
 			CDialog::DoDataExchange(dx);
@@ -477,6 +543,7 @@ namespace {
 				run.maxEV = ev.upper;
 			}
 			if (rangeOnly) return;
+			if (!replot) ExchangeLimits(dx);
 
 			DDX_Radio(dx, IDC_RADIO1, target);
 			DDX_Radio(dx, IDC_RADIO4, method);
@@ -502,7 +569,16 @@ namespace {
 				dx->Fail();
 			}
 			run.target = static_cast<SpectrumRun::Target>(target);
-			run.tdhf = method == 1;
+			run.method = static_cast<SpectrumMethod>(method);
+			if (!replot && run.method == SpectrumMethod::CISD &&
+				!canUseCISD(theApp.options, run.target))
+			{
+				AfxMessageBox(L"CIS(D) requires Restricted Hartree-Fock and equal alpha and beta "
+					L"electron counts for the selected system. Check Options or choose CIS or TDHF.",
+					MB_ICONWARNING);
+				dx->PrepareCtrl(IDC_SPECTRUM_CISD);
+				dx->Fail();
+			}
 			run.diffuseH = extend == BST_CHECKED &&
 				GetDlgItem(IDC_DIFFUSE_H)->IsWindowEnabled();
 		}
@@ -807,8 +883,23 @@ void CHartreeFockDoc::SetSpectrumChart()
 	m_Chart.SetNumTicksY(25);
 
 	const bool uhf = s.reference.type == Spectral::SpectrumReference::Type::UHF;
-	CString method = run.tdhf ? (uhf ? L"UTDHF" : L"TDHF")
-		: (uhf ? L"UCIS" : L"CIS");
+	CString method;
+	COLORREF color;
+	switch (run.method)
+	{
+	case SpectrumMethod::TDHF:
+		method = uhf ? L"UTDHF" : L"TDHF";
+		color = RGB(175, 74, 24);
+		break;
+	case SpectrumMethod::CISD:
+		method = L"CIS(D) (CIS dipoles)";
+		color = RGB(0, 115, 93);
+		break;
+	default:
+		method = uhf ? L"UCIS" : L"CIS";
+		color = RGB(26, 88, 161);
+		break;
+	}
 	CString subject;
 	if (run.target == SpectrumRun::Target::Molecule)
 	{
@@ -824,9 +915,15 @@ void CHartreeFockDoc::SetSpectrumChart()
 		if (run.diffuseH) subject += L" (+3 diffuse p shells)";
 	}
 	m_Chart.title = subject + L"   " + method + L" absorption";
+	if (run.limits.maxStates || run.limits.cutoffEV > 0.)
+	{
+		m_Chart.title.AppendFormat(L"  |  %zu %s", lines.size(), lines.size() == 1 ? L"state" : L"states");
+		if (run.limits.cutoffEV > 0.)
+			m_Chart.title.AppendFormat(L", %s\u2264 %.6g eV",
+				run.method == SpectrumMethod::CISD ? L"CIS " : L"", run.limits.cutoffEV);
+	}
 
 	double peak = 0.;
-	const COLORREF color = run.tdhf ? RGB(175, 74, 24) : RGB(26, 88, 161);
 	for (const auto& [position, value] : plot.points)
 	{
 		peak = (std::max)(peak, value);
@@ -864,7 +961,7 @@ void CHartreeFockDoc::SetSpectrumChart()
 			m_Chart.SetYLabels(labels);
 		}
 	}
-	if (lines.empty()) m_Chart.title += L" (no excitations)";
+	if (lines.empty()) m_Chart.title += run.limits.cutoffEV > 0. ? L" (none below cutoff)" : L" (no excitations)";
 	else if (peak == 0.) m_Chart.title += L" (no bright lines in range)";
 }
 

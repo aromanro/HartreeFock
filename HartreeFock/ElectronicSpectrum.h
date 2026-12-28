@@ -4,6 +4,7 @@
 #include "ElectronicTransition.h"
 
 #include <atomic>
+#include <cstddef>
 #include <utility>
 #include <vector>
 #define _USE_MATH_DEFINES
@@ -18,6 +19,25 @@ namespace Spectral {
 
     // Values are stored in the user's spectrum preferences.
     enum class SpectrumUnit { ElectronVolt, Nanometer, InverseCentimeter, Terahertz, HartreeEnergy, Count };
+
+    // Select positive roots in ascending energy order, including dark states.
+    // Zero disables each limit independently. CIS(D) selects the parent CIS roots.
+    struct ExcitationLimits {
+        int maxStates = 0;
+        double cutoffEV = 0.;
+
+        void validate() const
+        {
+            if (maxStates < 0 || !std::isfinite(cutoffEV) || cutoffEV < 0.)
+                throw std::invalid_argument("Excitation limits must be finite and nonnegative");
+        }
+
+        bool allows(std::size_t alreadySelected, double energyHartree) const
+        {
+            return (maxStates == 0 || alreadySelected < static_cast<std::size_t>(maxStates)) &&
+                (cutoffEV == 0. || energyHartree * Hartree <= cutoffEV);
+        }
+    };
 
     struct SpectrumRange {
         double lower = 0.;

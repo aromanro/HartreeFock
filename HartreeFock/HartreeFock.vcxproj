@@ -220,6 +220,7 @@
     <ClInclude Include="ChartPropertyPage.h" />
     <ClInclude Include="ChemUtils.h" />
     <ClInclude Include="CISAmplitudeMap.h" />
+    <ClInclude Include="CISDCorrection.h" />
     <ClInclude Include="Coefficients.h" />
     <ClInclude Include="ComputationPropertyPage.h" />
     <ClInclude Include="ComputationThread.h" />
