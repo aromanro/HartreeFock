@@ -21,6 +21,7 @@
 #include "EOMCCSD.h"
 #include "EOMTriples.h"
 #include "BiorthogonalTransitionTests.h"
+#include "SpinProjectedTransitionTests.h"
 #include "DeltaSCFTests.h"
 #include "OrthonormalSCFTests.h"
 #include "GroundTriplesTests.h"
@@ -2678,7 +2679,7 @@ int main(int argc, char** argv)
 			auto water = diffuseWater(sto.parent_path(), 0);
 			checkGuidedDeltaSCFWater(water, false);
 			checkGuidedDeltaSCFWater(water, true);
-			std::cout << "CIS-guided water Delta-SCF and matched singlet estimates passed in both SCF bases\n";
+			std::cout << "Water Delta-SCF, spin-adapted dipoles and matched singlet estimates passed in both SCF bases\n";
 			return 0;
 		}
 
@@ -2704,6 +2705,7 @@ int main(int argc, char** argv)
 		checkTDHFStability();
 		checkEOMDavidson();
 		checkBiorthogonalTransitions();
+		checkSpinProjectedTransitions();
 		checkOccupationTracking();
 		checkDeltaSCFRelaxation(basis);
 		checkEOMWater(basis);

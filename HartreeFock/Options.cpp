@@ -139,6 +139,7 @@ void Options::Load()
 	if (spectrumGuidedSpin > 2) spectrumGuidedSpin = 0;
 	spectrumUseMOM = theApp.GetProfileInt(L"options", L"SpectrumUseMOM", 0) == 1;
 	spectrumEstimateSinglet = theApp.GetProfileInt(L"options", L"SpectrumEstimateSinglet", 0) == 1;
+	spectrumSpinAdaptDipole = theApp.GetProfileInt(L"options", L"SpectrumSpinAdaptDipole", 0) == 1;
 	spectrumCutoffEV = GetDouble(L"SpectrumCutoffEV", 0.);
 	if (!std::isfinite(spectrumCutoffEV) || spectrumCutoffEV < 0.)
 		spectrumCutoffEV = 0.;
@@ -225,6 +226,7 @@ void Options::Save()
 	theApp.WriteProfileInt(L"options", L"SpectrumGuidedSpin", spectrumGuidedSpin);
 	theApp.WriteProfileInt(L"options", L"SpectrumUseMOM", spectrumUseMOM);
 	theApp.WriteProfileInt(L"options", L"SpectrumEstimateSinglet", spectrumEstimateSinglet);
+	theApp.WriteProfileInt(L"options", L"SpectrumSpinAdaptDipole", spectrumSpinAdaptDipole);
 	theApp.WriteProfileBinary(L"options", L"SpectrumCutoffEV",
 		reinterpret_cast<LPBYTE>(&spectrumCutoffEV), sizeof(spectrumCutoffEV));
 	theApp.WriteProfileInt(L"options", L"SpectrumDiffuseH", spectrumDiffuseH);

@@ -50,6 +50,7 @@ add_library(hartreefock_numerics STATIC
   EOMDavidson.cpp
   EOMTriples.cpp
   BiorthogonalTransition.cpp
+  SpinProjectedTransition.cpp
   OccupationTracking.cpp
   CISInitialGuess.cpp
   DeltaSCF.cpp

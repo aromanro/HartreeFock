@@ -2,6 +2,7 @@
 
 #include "ElectronicSpectrum.h"
 #include "OccupationTracking.h"
+#include "SpinProjectedTransition.h"
 
 #include <optional>
 
@@ -22,15 +23,18 @@ namespace HartreeFock {
         bool cisGuided = false;
         int cisRoot = 1;
         bool autoSpin = true;
+
+        // Project both states onto S = |M_S| for intensities only.
+        bool spinAdaptDipole = false;
     };
 
     struct DeltaSCFResult {
-        // One spin-conserving determinant transition at the parent geometry.
+        // One spin-conserving transition at the relaxed determinant gap.
         Spectral::ElectronicSpectrum spectrum;
         // Zero-based parent MOs. For guided runs these are the largest
         // components of the two orbitals, which may be linear combinations.
         int hole = -1, particle = -1;
-        double spinSquared = 0.;
+        double spinSquared = 0.; // primary relaxed determinant
         double overlap = 0.; // signed determinant overlap with the ground state
         double holeWeight = 0., particleWeight = 0.;
         Spectral::SpectrumReference excitedReference;
@@ -44,6 +48,9 @@ namespace HartreeFock {
         bool alpha = true; // spin actually promoted
         double cisPairWeight = 0.; // fraction of the root represented by the pair
         double cisEnergyHartree = 0.; // unrelaxed CIS/UCIS gap, zero for manual
+
+        std::optional<SpinProjectionInfo> spinProjection;
+        Vector3D<double> determinantDipole; // original moment, also when spin projection is enabled
     };
 
     // The parent must remain converged and unchanged throughout the run.

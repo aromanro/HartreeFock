@@ -30,6 +30,7 @@ struct SpectrumRun
 	double cisPairWeight = 0., cisEnergyHartree = 0.;
 	double spinSquared = 0., determinantOverlap = 0.;
 	std::optional<double> singletEnergyHartree;
+	std::optional<HartreeFock::SpinProjectionInfo> spinProjection;
 	bool diffuseH = false;
 	double bondAngstrom = 0.;
 	double minEV = 0.;
@@ -39,7 +40,7 @@ struct SpectrumRun
 
 	bool IsDarkDelta() const
 	{
-		// Match the stick visibility threshold for a single promoted determinant.
+		// Match the stick visibility threshold for the selected transition.
 		return method == SpectrumMethod::DeltaSCF && !spectrum.transitions.empty() &&
 			spectrum.getAbsorptionWeight(spectrum.transitions.front()) <= 1e-12;
 	}

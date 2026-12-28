@@ -68,19 +68,25 @@ Use **Replot last** to change the axis unit, range, line shape or width while re
 Select **Delta-SCF** to relax one promoted electron at a fixed geometry. The promotion controls replace the state and energy limits. The dialog saves manual and guided settings separately.
 
 * **Manual** (default). Choose **Alpha** or **Beta** and count down from that spin's highest occupied orbital (**HOMO −**) and up from its lowest unoccupied orbital (**LUMO +**). Set both offsets to **0** for the frontier transition. For example, 1 and 2 select HOMO−1 → LUMO+2. The offsets refer to the parent orbitals.
-* **CIS-guided**. Check the box and enter a **Root**. Root 1 is the lowest positive excitation in singlet CIS for RHF or spin-conserving UCIS for UHF. Count dark states even if they have no visible peak. Each calculation solves the full CIS eigenproblem and relaxes one target.
+* **CIS-guided**. Check the box and enter a **Root**. Root 1 is the lowest positive excitation in singlet CIS for RHF or spin-conserving UCIS for UHF. Count dark states even if they have no visible peak. Each calculation solves the full CIS eigenproblem and uses the selected root to initialize the relaxation.
 
 Guided initialization uses the leading natural transition orbital (NTO) pair of the selected state. The hole and promoted orbital can each be a combination of many parent orbitals. **Auto** chooses the spin with the largest single pair weight, choosing alpha on ties. **Alpha** and **Beta** force that spin and require a non-negligible contribution. The chart shows the actual spin, the initial CIS energy and the NTO weight. For RHF the percentage measures the spatial pair's share of the singlet. For UHF it measures the selected spin pair's share of the entire UCIS state.
 
-**IMOM** (default) tracks overlap with the initial promoted occupied space. **MOM** updates that space after each iteration. Both track each spin separately. The excited determinant uses UHF, including for a restricted parent. The plotted energy is the difference of the two HF total energies, without MP2. The oscillator strength uses the transition dipole after projecting out the ground determinant. The chart reports the spin expectation ⟨S²⟩ and absolute determinant overlap. A dark transition has an energy but no visible peak.
+**IMOM** (default) tracks overlap with the initial promoted occupied space. **MOM** updates that space after each iteration. Both track each spin separately. The excited determinant uses UHF, including for a restricted parent. The plotted energy is the difference of the two HF total energies, without MP2. By default the oscillator strength uses the transition dipole after projecting out the ground determinant. The chart reports the spin expectation ⟨S²⟩ and absolute determinant overlap. A dark transition has an energy but no visible peak.
 
-For a closed-shell RHF parent, **Estimate singlet energy** also optimizes the corresponding high-spin triplet with the same hole and particle. The chart lists the approximate singlet gap 2ΔE(mixed) − ΔE(triplet) separately. Only the mixed determinant has a calculated intensity. The estimate assumes predominantly singlet and triplet character and is rejected if the two ⟨S²⟩ values differ from 1 and 2, respectively, by more than 0.5.
+**Spin-adapted dipole** works with manual and CIS-guided promotions from RHF and UHF. It defaults to off and the dialog remembers your choice. When enabled, the calculation projects both states onto the lowest spin compatible with the electron counts, **S = |Nα − Nβ| / 2**. This gives a singlet for equal populations and a doublet when the counts differ by one. In guided mode the CIS or UCIS root supplies the initial orbitals. Choosing a different root cannot select a higher spin at fixed populations.
 
-To try it, use H₂, STO-3G, RHF, **0.7408480948 Å**, Alpha, both offsets zero and IMOM. The determinant transition is **20.84840 eV** with **f = 0.44274**. The optional singlet estimate is **25.78068 eV**. These are small-basis regression values.
+For equal populations the program relaxes both spin-reversed promotions independently, checks that they reached the same projected state and aligns their phases. For unequal populations a spin reversal would change the spin populations, so it uses the spin rotations of the relaxed determinants directly. In both cases an exact finite quadrature over spin rotations removes higher-spin components. The program evaluates the nonorthogonal transition moments using signed Amos–Hall SVD cofactors, removes the projected ground component and normalizes the final state.
 
-For a guided example, use RHF water with **d-aug-cc-pVDZ**, **0.95784 Å**, **104.508°**, **Auto**, **IMOM** and the singlet estimate. Roots **1** and **3** give determinant gaps of 6.17373 and 8.69360 eV and singlet estimates of 6.37359 and 9.02953 eV. Root **2** is dark. To check all three, run `tests\x64\Release\HartreeFockNumericsTests.exe HartreeFock\sto3g.txt --delta-cis-water` from the repository root after building Release x64.
+The chart shows the projected spin, absolute projected overlap before orthogonalization and spin-adapted oscillator strength. The plotted energy and the energy factor in the oscillator strength still use the relaxed determinant gap. Spin projection is applied after SCF and does not optimize the energy of the projected state.
 
-If a target fails to converge, try the other tracking method or adjust SCF mixing. The solver rejects collapse onto the ground state, nonpositive gaps and loss of the requested orbital character. Manual tracking checks the total weight of a degenerate shell. Guided tracking checks the selected NTO directions. A single pair can be a poor description of a strongly mixed state. Nearly degenerate roots can rotate into one another, and different roots can relax to the same determinant.
+For a closed-shell RHF parent, **Estimate singlet energy** also optimizes the corresponding high-spin triplet with the same hole and particle. The chart lists the approximate singlet gap 2ΔE(mixed) − ΔE(triplet) separately. This estimate is independent of the dipole option and has no separate peak. The estimate assumes predominantly singlet and triplet character and is rejected if the two ⟨S²⟩ values differ from 1 and 2, respectively, by more than 0.5.
+
+To try it, use H₂, STO-3G, RHF, **0.7408480948 Å**, Alpha, both offsets zero and IMOM. The determinant transition is **20.84840 eV** with **f = 0.44274**. Enabling **Spin-adapted dipole** gives **f = 0.88548** at the same energy. The optional singlet estimate is **25.78068 eV**. These are small-basis regression values.
+
+For a guided example, use RHF water with **d-aug-cc-pVDZ**, **0.95784 Å**, **104.508°**, **Auto**, **IMOM** and the singlet estimate. Roots **1** and **3** give determinant gaps of 6.17373 and 8.69360 eV and singlet estimates of 6.37359 and 9.02953 eV. Spin adaptation changes the oscillator strengths from **0.01559 to 0.03127** for root 1 and **0.04891 to 0.09741** for root 3. Root **2** stays dark. To check all three, run `tests\x64\Release\HartreeFockNumericsTests.exe HartreeFock\sto3g.txt --delta-cis-water` from the repository root after building Release x64.
+
+If a target fails to converge, try the other tracking method or adjust SCF mixing. The solver rejects collapse onto the ground state, nonpositive gaps and loss of the requested orbital character. Spin adaptation also rejects inconsistent mirror solutions and collapse after projection. Manual tracking checks the total weight of a degenerate shell. Guided tracking checks the selected NTO directions. A single pair can be a poor description of a strongly mixed state. Nearly degenerate roots can rotate into one another, and different roots can relax to the same determinant.
 
 For the numerical library, include `DeltaSCF.h` and pass a converged HF reference. The target shares its fixed-geometry AO integrals and uses independent occupations, densities and DIIS history. The calculation leaves the parent unchanged.
 
@@ -89,6 +95,7 @@ HartreeFock::DeltaSCFOptions target;
 target.cisGuided = true;
 target.cisRoot = 1; // autoSpin defaults to true
 target.estimateSinglet = true; // RHF parent only
+target.spinAdaptDipole = true; // RHF or UHF
 const auto result = HartreeFock::CalculateDeltaSCF(rhf, target);
 const auto& line = result.spectrum.transitions.front();
 const double energyEV = line.getEnergyEV();
@@ -96,6 +103,8 @@ const double f = line.getOscillatorStrength();
 ```
 
 For UHF, pass the UHF reference and leave `estimateSinglet` off. Set `autoSpin = false` and `alpha = false` to force a beta promotion. In guided mode `result.hole` and `result.particle` identify the largest parent MO components. To inspect the full pair before relaxation, call `MakeCISInitialGuess(hf, root)` from `CISInitialGuess.h`.
+
+With spin adaptation enabled, `result.spinProjection` contains the selected spin, ground and primary target spin weights, the normalized projected overlap and the signed projected partner overlap when available. `result.determinantDipole`, `result.spinSquared` and `result.overlap` retain the single-determinant values. For already relaxed occupied orbitals, `ComputeSpinProjectedTransitionDipole` in `SpinProjectedTransition.h` accepts a ground state, target and optional second target in a common AO basis.
 
 For direct SCF calculations call `StartFromOccupied` after `Init` with occupied columns orthonormal in the AO overlap metric. RHF takes one matrix and occupies pairs. UHF takes separate alpha and beta matrices, using an AO-by-zero matrix for an empty spin. Calling `Init` again clears tracking.
 

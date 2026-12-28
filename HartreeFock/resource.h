@@ -106,6 +106,7 @@
 #define IDC_POSTHF_ROOT_LABEL           1069
 #define IDC_POSTHF_ROOT                 1070
 #define IDC_POSTHF_HINT                 1071
+#define IDC_DELTA_SPIN_ADAPT            1072
 
 // Next default values for new objects
 // 
@@ -113,7 +114,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        315
 #define _APS_NEXT_COMMAND_VALUE         32774
-#define _APS_NEXT_CONTROL_VALUE         1072
+#define _APS_NEXT_CONTROL_VALUE         1073
 #define _APS_NEXT_SYMED_VALUE           311
 #endif
 #endif

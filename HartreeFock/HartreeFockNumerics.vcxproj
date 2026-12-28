@@ -70,6 +70,7 @@
     <ClCompile Include="EOMDavidson.cpp" />
     <ClCompile Include="EOMTriples.cpp" />
     <ClCompile Include="BiorthogonalTransition.cpp" />
+    <ClCompile Include="SpinProjectedTransition.cpp" />
     <ClCompile Include="OccupationTracking.cpp" />
     <ClCompile Include="CISInitialGuess.cpp" />
     <ClCompile Include="DeltaSCF.cpp" />
@@ -108,6 +109,8 @@
     <ClInclude Include="CCTriples.h" />
     <ClInclude Include="PostHF.h" />
     <ClInclude Include="BiorthogonalTransition.h" />
+    <ClInclude Include="SpinProjectedTransition.h" />
+    <ClInclude Include="TransitionOverlap.h" />
     <ClInclude Include="OccupationTracking.h" />
     <ClInclude Include="CISInitialGuess.h" />
     <ClInclude Include="CISRoots.h" />

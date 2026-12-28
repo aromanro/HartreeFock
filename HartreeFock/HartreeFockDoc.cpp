@@ -378,6 +378,7 @@ namespace {
 			run.delta.tracking = o.spectrumUseMOM
 				? HartreeFock::OccupationTracking::MOM : HartreeFock::OccupationTracking::IMOM;
 			preferSinglet = o.spectrumEstimateSinglet;
+			run.delta.spinAdaptDipole = o.spectrumSpinAdaptDipole;
 			run.minEV = o.spectrumMinEV;
 			run.maxEV = o.spectrumMaxEV;
 		}
@@ -404,6 +405,7 @@ namespace {
 					}
 					o.spectrumUseMOM = run.delta.tracking == HartreeFock::OccupationTracking::MOM;
 					if (singletAllowed) o.spectrumEstimateSinglet = run.delta.estimateSinglet;
+					o.spectrumSpinAdaptDipole = run.delta.spinAdaptDipole;
 				}
 				else
 				{
@@ -467,7 +469,8 @@ namespace {
 			for (int id : { IDC_SPECTRUM_STATES_LABEL, IDC_SPECTRUM_MAX_STATES, IDC_SPECTRUM_CUTOFF_LABEL,
 				IDC_SPECTRUM_CUTOFF, IDC_SPECTRUM_LIMIT_HINT })
 				GetDlgItem(id)->ShowWindow(delta ? SW_HIDE : SW_SHOW);
-			for (int id : { IDC_DELTA_GUIDED, IDC_DELTA_SPIN_LABEL, IDC_DELTA_TRACK_LABEL, IDC_DELTA_TRACK, IDC_DELTA_SINGLET })
+			for (int id : { IDC_DELTA_GUIDED, IDC_DELTA_SPIN_LABEL, IDC_DELTA_TRACK_LABEL, IDC_DELTA_TRACK,
+				IDC_DELTA_SINGLET, IDC_DELTA_SPIN_ADAPT })
 				GetDlgItem(id)->ShowWindow(delta ? SW_SHOW : SW_HIDE);
 			for (int id : { IDC_DELTA_SPIN, IDC_DELTA_HOLE_LABEL, IDC_DELTA_HOLE, IDC_DELTA_PARTICLE_LABEL, IDC_DELTA_PARTICLE })
 				GetDlgItem(id)->ShowWindow(delta && !guided ? SW_SHOW : SW_HIDE);
@@ -500,6 +503,7 @@ namespace {
 				SendDlgItemMessage(IDC_SPECTRUM_UNIT, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(labels.axis));
 			SendDlgItemMessage(IDC_SPECTRUM_UNIT, CB_SETCURSEL, unit);
 			CheckDlgButton(IDC_DELTA_GUIDED, run.delta.cisGuided ? BST_CHECKED : BST_UNCHECKED);
+			CheckDlgButton(IDC_DELTA_SPIN_ADAPT, run.delta.spinAdaptDipole ? BST_CHECKED : BST_UNCHECKED);
 			for (const wchar_t* spin : { L"Auto", L"Alpha", L"Beta" })
 				SendDlgItemMessage(IDC_DELTA_GUIDED_SPIN, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(spin));
 			SendDlgItemMessage(IDC_DELTA_GUIDED_SPIN, CB_SETCURSEL, guidedSpin);
@@ -602,6 +606,7 @@ namespace {
 				run.delta.tracking = SendDlgItemMessage(IDC_DELTA_TRACK, CB_GETCURSEL) == 0
 					? HartreeFock::OccupationTracking::IMOM : HartreeFock::OccupationTracking::MOM;
 				run.delta.estimateSinglet = singletAllowed && IsDlgButtonChecked(IDC_DELTA_SINGLET) == BST_CHECKED;
+				run.delta.spinAdaptDipole = IsDlgButtonChecked(IDC_DELTA_SPIN_ADAPT) == BST_CHECKED;
 				return;
 			}
 
@@ -1087,10 +1092,15 @@ void CHartreeFockDoc::SetSpectrumChart()
 	if (run.method == SpectrumMethod::DeltaSCF && !lines.empty())
 	{
 		const auto& line = lines.front();
-		m_Chart.title.AppendFormat(L"\nDeterminant %.5f eV   f = %.4g%s   <S\u00b2> = %.3f   |overlap| = %.3g",
-			line.getEnergyEV(), line.getOscillatorStrength(),
-			run.IsDarkDelta() ? L" (dark)" : peak == 0. ? L" (outside range)" : L"",
-			run.spinSquared, std::abs(run.determinantOverlap));
+		m_Chart.title.AppendFormat(L"\nDeterminant %.5f eV   %sf = %.4g%s", line.getEnergyEV(),
+			run.spinProjection ? L"Spin-adapted " : L"", line.getOscillatorStrength(),
+			run.IsDarkDelta() ? L" (dark)" : peak == 0. ? L" (outside range)" : L"");
+		if (run.spinProjection)
+			m_Chart.title.AppendFormat(L"   S = %g   |projected overlap| = %.3g",
+				run.spinProjection->spin, std::abs(run.spinProjection->overlap));
+		else
+			m_Chart.title.AppendFormat(L"   <S\u00b2> = %.3f   |overlap| = %.3g",
+				run.spinSquared, std::abs(run.determinantOverlap));
 		if (run.singletEnergyHartree)
 			m_Chart.title.AppendFormat(L"   Singlet estimate %.5f eV", *run.singletEnergyHartree * Hartree);
 	}

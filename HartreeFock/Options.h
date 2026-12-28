@@ -98,6 +98,7 @@ public:
 	int spectrumGuidedSpin = 0;      // 0 auto, 1 alpha, 2 beta
 	bool spectrumUseMOM = false;     // false uses a fixed reference (IMOM)
 	bool spectrumEstimateSinglet = false;
+	bool spectrumSpinAdaptDipole = false;
 	bool spectrumDiffuseH = false;
 	double spectrumBondAngstrom = 0.; // 0 uses the scan minimum
 	int spectrumUnit = 0;            // Spectral::SpectrumUnit, defaults to eV

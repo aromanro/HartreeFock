@@ -371,6 +371,7 @@ void HartreeFockThread::CalculateSpectrum()
 		run.spinSquared = result.spinSquared;
 		run.determinantOverlap = result.overlap;
 		run.singletEnergyHartree = result.singletEnergyHartree;
+		run.spinProjection = result.spinProjection;
 		run.spectrum = std::move(result.spectrum);
 	}
 	else

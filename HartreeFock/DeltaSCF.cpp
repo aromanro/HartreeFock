@@ -18,7 +18,7 @@ namespace HartreeFock {
         using Spectral::ElectronicSpectrum;
 
         // A fresh SCF state uses the same nuclear geometry and AO integrals.
-        // Keep the worker's cancellation flag live during both optimizations.
+        // Keep the worker's cancellation flag live during all optimizations.
         class Target final : public UnrestrictedHartreeFock {
         public:
             Target(const HartreeFockAlgorithm& parent, const MatrixXd& up, const MatrixXd& down,
@@ -206,29 +206,56 @@ namespace HartreeFock {
         auto& promoted = result.alpha ? up : down;
         promoted[result.hole] = false;
         promoted[result.particle] = true;
-        Target target(hf, occupied(result.alpha ? c : ca, up),
-            occupied(result.alpha ? cb : c, down), options.tracking);
+        const OccupiedDeterminant seed{ occupied(result.alpha ? c : ca, up),
+            occupied(result.alpha ? cb : c, down) };
+        Target target(hf, seed.alpha, seed.beta, options.tracking);
         const double gap = target.optimize() - ref.energyHartree;
         result.excitedReference = ElectronicSpectrum::captureReference(target);
-        const auto a = occupied(target.Cplus, target.occupiedPlus);
-        const auto b = occupied(target.Cminus, target.occupiedMinus);
+        const OccupiedDeterminant ground{ occupied(ca, ref.occupiedAlpha), occupied(cb, ref.occupiedBeta) };
+        const OccupiedDeterminant excited{ occupied(target.Cplus, target.occupiedPlus),
+            occupied(target.Cminus, target.occupiedMinus) };
         const auto& S = hf.GetOverlapMatrix().matrix;
         const auto& r = hf.GetMomentMatrix();
         const auto transition = ComputeBiorthogonalTransitionDipole(
-            occupied(ca, ref.occupiedAlpha), occupied(cb, ref.occupiedBeta), a, b,
+            ground.alpha, ground.beta, excited.alpha, excited.beta,
             S, r.matrix, r.matrixY, r.matrixZ);
         if (!std::isfinite(gap) || gap <= 0.)
             throw std::runtime_error("Delta-SCF excitation energy must be positive. Check the reference and promotion.");
 
-        const auto& finalOccupied = result.alpha ? a : b;
+        const auto& finalOccupied = result.alpha ? excited.alpha : excited.beta;
         result.holeWeight = character(c, eps, selected, S, finalOccupied, result.hole);
         result.particleWeight = character(c, eps, selected, S, finalOccupied, result.particle);
         result.spinSquared = spinSquared(target);
         result.overlap = transition.overlap;
+        result.determinantDipole = transition.dipole;
 
         Spectral::ElectronicTransition line;
         line.energy = gap;
         line.transitionDipole = transition.dipole;
+        if (options.spinAdaptDipole) {
+            std::optional<OccupiedDeterminant> partner;
+            // At M=0 the spin-reversed promotion belongs to the same sector.
+            // Relax it independently, preserving the NTO direction for guided
+            // runs. At nonzero M the spin reversal changes the populations,
+            // so only the spin-rotation expansion enters the projection.
+            if (nAlpha == nBeta) {
+                Target mirror(hf, seed.beta, seed.alpha, options.tracking);
+                const double mirrorGap = mirror.optimize() - ref.energyHartree;
+                if (std::abs(mirrorGap - gap) > 1.e-6)
+                    throw std::runtime_error("Delta-SCF spin partners converged to different energies.");
+                partner = OccupiedDeterminant{ occupied(mirror.Cplus, mirror.occupiedPlus),
+                    occupied(mirror.Cminus, mirror.occupiedMinus) };
+                const auto& mirrored = result.alpha ? partner->beta : partner->alpha;
+                character(c, eps, selected, S, mirrored, result.hole);
+                character(c, eps, selected, S, mirrored, result.particle);
+            }
+            const auto projected = ComputeSpinProjectedTransitionDipole(ground, excited,
+                S, r.matrix, r.matrixY, r.matrixZ, partner ? &*partner : nullptr, &hf.terminate);
+            if (partner && std::abs(*projected.info.partnerOverlap) < 1. - 1.e-5)
+                throw std::runtime_error("Delta-SCF spin partners converged to different projected states.");
+            result.spinProjection = projected.info;
+            line.transitionDipole = projected.dipole;
+        }
         if (!std::isfinite(line.getOscillatorStrength()))
             throw std::runtime_error("Non-finite Delta-SCF oscillator strength");
         result.spectrum.transitions.push_back(line);
@@ -238,7 +265,7 @@ namespace HartreeFock {
             } catch (const std::runtime_error& error) {
                 if (hf.terminate) throw;
                 throw std::runtime_error(std::string("Singlet estimate failed. ") + error.what() +
-                    " Turn off the estimate to calculate only the determinant transition.");
+                    " Turn off the estimate to calculate the transition without a singlet energy.");
             }
         }
         if (hf.terminate) throw std::runtime_error("Delta-SCF calculation cancelled");

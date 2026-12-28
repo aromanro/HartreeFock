@@ -6,8 +6,10 @@
 #include "MOIntegrals.h"
 
 #include <cmath>
+#include <iostream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 inline void checkOccupationTracking()
@@ -50,6 +52,28 @@ inline void checkInvalidDeltaSCFRoot(const HartreeFock::HartreeFockAlgorithm& hf
     try { HartreeFock::CalculateDeltaSCF(hf, opt); }
     catch (const std::invalid_argument&) { return; }
     throw std::runtime_error("Invalid CIS/UCIS root accepted by Delta-SCF");
+}
+
+// A closed-shell ground state is already a singlet and the dipole commutes
+// with spin. Projection can change the RHF transition only through the
+// normalization after removal of the ground component.
+inline void checkProjectedSinglet(const HartreeFock::DeltaSCFResult& raw,
+    const HartreeFock::DeltaSCFResult& projected)
+{
+    const auto& line = raw.spectrum.transitions.at(0);
+    const auto& adapted = projected.spectrum.transitions.at(0);
+    const auto& info = projected.spinProjection.value();
+    const double s2 = raw.overlap * raw.overlap;
+    const double scale = std::sqrt((1. - s2) / (info.targetWeight - s2));
+    if (!(!raw.spinProjection && info.spin == 0. && std::abs(info.groundWeight - 1.) < 1.e-8 &&
+          std::abs(std::abs(info.partnerOverlap.value()) - 1.) < 1.e-8 &&
+          std::abs(info.overlap - raw.overlap / std::sqrt(info.targetWeight)) < 1.e-7 &&
+          std::abs(adapted.energy - line.energy) < 1.e-9 &&
+          std::abs(projected.spinSquared - raw.spinSquared) < 1.e-8 &&
+          std::abs(projected.overlap - raw.overlap) < 1.e-8 &&
+          (projected.determinantDipole - line.transitionDipole).Length() < 1.e-8 &&
+          (adapted.transitionDipole - line.transitionDipole * scale).Length() < 1.e-7))
+        throw std::runtime_error("Incorrect spin-adapted singlet moment or determinant diagnostics");
 }
 
 inline void checkDeltaSCFHydrogen(const HartreeFock::RestrictedHartreeFock& hf, Systems::Molecule& molecule)
@@ -124,6 +148,14 @@ inline void checkDeltaSCFHydrogen(const HartreeFock::RestrictedHartreeFock& hf, 
               std::abs(guided.singletEnergyHartree.value() - gap - K) < 1.e-10 &&
               std::abs(guided.tripletEnergyHartree.value() - gap + K) < 1.e-10))
             throw std::runtime_error("CIS-guided H2 promotion or matched triplet failed");
+
+        opt.spinAdaptDipole = true;
+        const auto pure = CalculateDeltaSCF(hf, opt);
+        checkProjectedSinglet(guided, pure);
+        if (!(std::abs(pure.spinProjection->targetWeight - .5) < 1.e-10 &&
+              std::abs(pure.spectrum.transitions.at(0).getDipoleStrength() - 2. * mu * mu) < 1.e-10 &&
+              std::abs(pure.singletEnergyHartree.value() - gap - K) < 1.e-10))
+            throw std::runtime_error("H2 singlet dipole or separate energy estimate failed");
     }
     for (int root : { -1, 0, 2 }) checkInvalidDeltaSCFRoot(hf, root);
     if (!hf.converged || hf.C != C || hf.occupied != mask || hf.GetTotalEnergy() != energy || hf.GetMP2Energy() != mp2)
@@ -149,6 +181,11 @@ inline void checkGuidedDeltaSCFHydrogen(const HartreeFock::UnrestrictedHartreeFo
               std::abs(guided.spectrum.transitions.at(0).energy - gap) < 1.e-8 &&
               std::abs(guided.spinSquared - 1.) < 1.e-8))
             throw std::runtime_error("H2 UCIS root selection, spin tie or manual override failed");
+        opt.spinAdaptDipole = true;
+        const auto pure = CalculateDeltaSCF(hf, opt);
+        checkProjectedSinglet(guided, pure);
+        if (pure.singletEnergyHartree)
+            throw std::runtime_error("Spin projection implicitly enabled a singlet energy estimate");
     }
 }
 
@@ -202,6 +239,13 @@ inline void checkDeltaSCFIon(const HartreeFock::UnrestrictedHartreeFock& one, Sy
               std::abs(promoted.getOscillatorStrength() - exact.getOscillatorStrength()) < 1.e-10 &&
               std::abs(guided.spinSquared - .75) < 1.e-10))
             throw std::runtime_error("UCIS-guided H2+ one-electron limit failed");
+        opt.spinAdaptDipole = true;
+        const auto pure = CalculateDeltaSCF(parent, opt);
+        const auto& info = pure.spinProjection.value();
+        if (!(info.spin == .5 && !info.partnerOverlap &&
+              std::abs(info.groundWeight - 1.) < 1.e-10 && std::abs(info.targetWeight - 1.) < 1.e-10 &&
+              std::abs(pure.spectrum.transitions.at(0).getOscillatorStrength() - exact.getOscillatorStrength()) < 1.e-10))
+            throw std::runtime_error("H2+ spin projection changed a pure doublet");
         opt.autoSpin = false;
         bool rejected = false;
         try { CalculateDeltaSCF(parent, opt); }
@@ -254,6 +298,15 @@ inline void checkGuidedDeltaSCFChain(const HartreeFock::UnrestrictedHartreeFock&
               std::abs(result.particleWeight - particleWeight) < 1.e-7 &&
               std::abs(line.energy - gap) < 1.e-8 && std::abs(line.getOscillatorStrength() - f) < 1.e-8))
             throw std::runtime_error("UCIS-guided H5 regression at root " + std::to_string(root));
+
+        opt.spinAdaptDipole = true;
+        const auto pure = CalculateDeltaSCF(hf, opt);
+        const auto& info = pure.spinProjection.value();
+        const auto& adapted = pure.spectrum.transitions.at(0);
+        if (!(info.spin == .5 && !info.partnerOverlap && info.groundWeight >= .5 && info.groundWeight < 1. &&
+              info.targetWeight >= .5 && info.targetWeight < 1. && std::abs(adapted.energy - gap) < 1.e-8 &&
+              adapted.getOscillatorStrength() > 0. && std::abs(adapted.getOscillatorStrength() - f) > 1.e-7))
+            throw std::runtime_error("Open-shell H5 projection failed at root " + std::to_string(root));
     };
     check(3, true,  2, 3, .812973283084, .490180415205, .986520564969, .997889240, .999945261);
     check(9, false, 1, 4, .710232099085, 1.28302118009, .005957664571, .949002159, .998856182);
@@ -285,6 +338,15 @@ inline void checkDeltaSCFRelaxation(const Chemistry::Basis& basis)
               std::abs(line.getOscillatorStrength() - .014194373743) < 1.e-8 &&
               std::abs(result.singletEnergyHartree.value() - .129699358656) < 1.e-8))
             throw std::runtime_error("LiH nonorthogonal Delta-SCF transition failed");
+        opt.spinAdaptDipole = true;
+        opt.estimateSinglet = false;
+        const auto pure = CalculateDeltaSCF(parent, opt);
+        checkProjectedSinglet(result, pure);
+        if (pure.singletEnergyHartree || std::abs(pure.spectrum.transitions.at(0).getOscillatorStrength()
+                - 2. * line.getOscillatorStrength()) < 1.e-6)
+            throw std::runtime_error("LiH requires a relaxed spin projection and independent intensity option");
+        opt.estimateSinglet = true;
+        opt.spinAdaptDipole = false;
         const auto core = CalculateDeltaSCF(parent, {1, 0});
         const auto higher = CalculateDeltaSCF(parent, {0, 1});
         if (!(core.hole == 0 && core.particle == 2 && core.spectrum.transitions.at(0).energy > 2. &&
@@ -314,12 +376,13 @@ inline void checkDeltaSCFRelaxation(const Chemistry::Basis& basis)
         if (!(std::abs(guided.spectrum.transitions.at(0).energy - line.energy) < 1.e-8 &&
               std::abs(guided.singletEnergyHartree.value() - result.singletEnergyHartree.value()) < 1.e-8))
             throw std::runtime_error("CIS-guided LiH relaxation with non-contiguous occupations failed");
-        return line;
+        return std::make_pair(line, pure.spectrum.transitions.at(0));
     };
     const auto a = run({0., 0., 0.});
     const auto b = run({10., -5., 3.});
-    if (!(std::abs(a.energy - b.energy) < 1.e-9 &&
-          std::abs(a.getOscillatorStrength() - b.getOscillatorStrength()) < 1.e-9))
+    if (!(std::abs(a.first.energy - b.first.energy) < 1.e-9 &&
+          std::abs(a.first.getOscillatorStrength() - b.first.getOscillatorStrength()) < 1.e-9 &&
+          std::abs(a.second.getOscillatorStrength() - b.second.getOscillatorStrength()) < 1.e-9))
         throw std::runtime_error("Origin-dependent Delta-SCF energy or intensity");
 }
 
@@ -344,7 +407,7 @@ inline void checkGuidedDeltaSCFWater(Systems::Molecule& water, bool orthonormal)
     const auto C = parent.C;
     const double energy = parent.GetTotalEnergy();
     auto check = [&](int root, int hole, int particle, double cisEV, double weight,
-                     double mixedEV, double singletEV, double tripletEV, double f) {
+                     double mixedEV, double singletEV, double tripletEV, double f, double projectedF) {
         DeltaSCFOptions opt;
         opt.cisGuided = true;
         opt.cisRoot = root;
@@ -360,11 +423,22 @@ inline void checkGuidedDeltaSCFWater(Systems::Molecule& water, bool orthonormal)
               std::abs(result.tripletEnergyHartree.value() * Hartree - tripletEV) < 1.e-6 &&
               std::abs(line.getOscillatorStrength() - f) < 1.e-8))
             throw std::runtime_error("CIS-guided water regression at root " + std::to_string(root));
+
+        opt.spinAdaptDipole = true;
+        const auto pure = CalculateDeltaSCF(parent, opt);
+        checkProjectedSinglet(result, pure);
+        const double strength = pure.spectrum.transitions.at(0).getOscillatorStrength();
+        if (!(std::abs(pure.singletEnergyHartree.value() * Hartree - singletEV) < 1.e-6 &&
+              std::abs(strength - projectedF) < (f > 0. ? 1.e-7 : 1.e-12)))
+            throw std::runtime_error("Spin-adapted water regression at root " + std::to_string(root));
+        std::cout << "Water " << (orthonormal ? "orthonormal" : "AO") << " root " << root
+                  << "  f = " << line.getOscillatorStrength() << "  spin-adapted f = " << strength
+                  << "  singlet weight = " << pure.spinProjection->targetWeight << '\n';
     };
     // B1, dark A2, A1 in increasing CIS energy.
-    check(1, 4, 16, 8.65074318, .999474325, 6.17373077, 6.37358938, 5.97387217, .0155946231);
-    check(2, 4, 10, 10.33126710, .999730754, 7.91622330, 7.99191757, 7.84052902, 0.);
-    check(3, 3, 16, 10.89207463, .739033541, 8.69359771, 9.02953002, 8.35766540, .0489099351);
+    check(1, 4, 16, 8.65074318, .999474325, 6.17373077, 6.37358938, 5.97387217, .0155946231, .0312700);
+    check(2, 4, 10, 10.33126710, .999730754, 7.91622330, 7.99191757, 7.84052902, 0., 0.);
+    check(3, 3, 16, 10.89207463, .739033541, 8.69359771, 9.02953002, 8.35766540, .0489099351, .0974097);
     if (!parent.converged || parent.C != C || parent.GetTotalEnergy() != energy)
         throw std::runtime_error("CIS-guided water calculations modified the parent");
 }
