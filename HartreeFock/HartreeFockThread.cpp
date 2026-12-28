@@ -10,6 +10,7 @@
 #include "UnrestrictedHartreeFock.h"
 #include "RestrictedConfigurationIInteractionSingles.h"
 #include "UnrestrictedConfigurationInteractionSingles.h"
+#include "EOMCCSD.h"
 
 #include "HartreeFockThread.h"
 #include "HartreeFockDoc.h"
@@ -132,6 +133,8 @@ void HartreeFockThread::Calculate() noexcept
 			std::snprintf(failure, sizeof(failure), "Could not plot the absorption spectrum. %s", e.what());
 		else if (atomicNumber)
 			std::snprintf(failure, sizeof(failure), "Atomic calculation failed for Z = %u. %s", atomicNumber, e.what());
+		else if (spectrumRun && !(position > 0.))
+			std::snprintf(failure, sizeof(failure), "Could not calculate the absorption spectrum. %s", e.what());
 		else
 			std::snprintf(failure, sizeof(failure), "Calculation failed at bond length %.8g angstrom. %s", position, e.what());
 	}
@@ -322,8 +325,6 @@ void HartreeFockThread::CalculateSpectrum()
 		throw std::invalid_argument("Electron counts exceed the basis capacity.");
 
 	if (!SetAlgorithm(molecule.alphaElectrons == molecule.betaElectrons)) return;
-	auto* rhf = dynamic_cast<HartreeFock::RestrictedHartreeFock*>(algorithm.get());
-
 	algorithm->Init(&molecule);
 	if (terminate) return;
 	const double energy = algorithm->Calculate();
@@ -331,7 +332,18 @@ void HartreeFockThread::CalculateSpectrum()
 	if (!algorithm->converged || !std::isfinite(energy))
 		throw std::runtime_error("Spectrum requires a converged HF solution.");
 
-	if (rhf)
+	auto* rhf = dynamic_cast<HartreeFock::RestrictedHartreeFock*>(algorithm.get());
+	auto* uhf = dynamic_cast<HartreeFock::UnrestrictedHartreeFock*>(algorithm.get());
+	if (!rhf && !uhf) throw std::logic_error("Unknown HF solver.");
+
+	const bool triples = run.method == SpectrumMethod::EOMCCSDTaStar;
+	if (run.method == SpectrumMethod::EOMCCSD || triples)
+	{
+		run.spectrum = rhf
+			? HartreeFock::EOMCCSD(*rhf).spectrum(run.limits, triples)
+			: HartreeFock::EOMCCSD(*uhf).spectrum(run.limits, triples);
+	}
+	else if (rhf)
 	{
 		HartreeFock::RestrictedConfigurationIInteractionSingles cis(rhf);
 		if (!cis.Init()) throw std::runtime_error("RHF CIS setup failed.");
@@ -351,7 +363,7 @@ void HartreeFockThread::CalculateSpectrum()
 			throw std::invalid_argument("Unknown spectrum method.");
 		}
 	}
-	else if (auto* uhf = dynamic_cast<HartreeFock::UnrestrictedHartreeFock*>(algorithm.get()))
+	else
 	{
 		HartreeFock::UnrestrictedConfigurationInteractionSingles cis(*uhf);
 		if (run.method == SpectrumMethod::CIS)
@@ -363,6 +375,4 @@ void HartreeFockThread::CalculateSpectrum()
 		else
 			throw std::invalid_argument("Unsupported unrestricted spectrum method.");
 	}
-	else
-		throw std::logic_error("Unknown HF solver.");
 }

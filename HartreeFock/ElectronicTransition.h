@@ -2,6 +2,7 @@
 
 #include "Constants.h"
 #include "Vector3D.h"
+#include <optional>
 
 namespace Spectral {
 
@@ -22,7 +23,7 @@ namespace Spectral {
 
 		double getDipoleStrength() const
 		{
-			return transitionDipole * transitionDipole;
+			return transitionDipole * (reverseTransitionDipole ? *reverseTransitionDipole : transitionDipole);
 		}
 
 		double getOscillatorStrength() const
@@ -40,6 +41,8 @@ namespace Spectral {
 		Vector3D<double> transitionDipole; // in atomic units - e * a0
 		unsigned int lowerState = 0;
 		unsigned int upperState = 1;
+		// In non-Hermitian EOM theory the two transition moments are independent.
+		std::optional<Vector3D<double>> reverseTransitionDipole;
 	};
 
 }

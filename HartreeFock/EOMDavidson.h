@@ -1,0 +1,26 @@
+#pragma once
+
+#include "HartreeFockEigenABI.h"
+#include <functional>
+
+namespace HartreeFock::EOM {
+
+	using Action = std::function<Eigen::VectorXd(const Eigen::VectorXd&)>;
+
+	struct Eigenstates
+	{
+		Eigen::VectorXd energies;
+		// Columns of the two matrices obey left.transpose() * right = I.
+		Eigen::MatrixXd right, left;
+	};
+
+	// Lowest algebraic roots. Zero requests the whole spectrum on small problems.
+	// diagonal is a preconditioner in the same packed, orthonormal coordinates.
+	Eigenstates diagonalize(const Action& right, const Action& transpose,
+		const Eigen::VectorXd& diagonal, int roots,
+		const Eigen::MatrixXd& guesses = {}, bool forceIterative = false);
+
+	// Restarted, right-preconditioned GMRES, e.g. J^T lambda = -eta.
+	Eigen::VectorXd solveLinear(const Action& apply, const Eigen::VectorXd& diagonal,
+		const Eigen::VectorXd& rhs);
+}

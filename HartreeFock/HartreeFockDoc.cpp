@@ -414,6 +414,15 @@ namespace {
 			GetDlgItem(IDC_DIFFUSE_H)->EnableWindow(!o.diffuseLayers && o.basis == BasisSets::diffuseHIndex && hydrogen);
 			GetDlgItem(IDC_SPECTRUM_FWHM)->EnableWindow(!IsDlgButtonChecked(IDC_SHAPE_STICK));
 			GetDlgItem(IDC_SPECTRUM_REPLOT)->EnableWindow(allowReplot);
+
+			const wchar_t* hint = L"Dark states count toward the limit.";
+			if (IsDlgButtonChecked(IDC_SPECTRUM_CISD))
+				hint = L"Dark states count. Limits apply before the doubles correction.";
+			else if (IsDlgButtonChecked(IDC_SPECTRUM_EOMCCSD))
+				hint = L"Dark states count. Try 5 states. Use 0 only for small systems.";
+			else if (IsDlgButtonChecked(IDC_SPECTRUM_EOMCCSD_TA_STAR))
+				hint = L"Dark states count. Try 5 states. Limits apply before the final shift.";
+			SetDlgItemText(IDC_SPECTRUM_LIMIT_HINT, hint);
 		}
 
 		BOOL OnInitDialog() override
@@ -447,6 +456,8 @@ namespace {
 			if (HIWORD(w) == BN_CLICKED)
 			{
 				if (id == IDC_RADIO1 || id == IDC_RADIO2 || id == IDC_RADIO3 ||
+					id == IDC_RADIO4 || id == IDC_RADIO5 || id == IDC_SPECTRUM_CISD ||
+					id == IDC_SPECTRUM_EOMCCSD || id == IDC_SPECTRUM_EOMCCSD_TA_STAR ||
 					id == IDC_SHAPE_STICK || id == IDC_SHAPE_GAUSSIAN || id == IDC_SHAPE_LORENTZIAN)
 					UpdateFields();
 
@@ -858,6 +869,7 @@ void CHartreeFockDoc::SetSpectrumChart()
 
 	const bool uhf = s.reference.type == Spectral::SpectrumReference::Type::UHF;
 	CString method;
+	const wchar_t* cutoffMethod = L"";
 	COLORREF color;
 	switch (run.method)
 	{
@@ -867,7 +879,17 @@ void CHartreeFockDoc::SetSpectrumChart()
 		break;
 	case SpectrumMethod::CISD:
 		method = uhf ? L"UCIS(D) (UCIS dipoles)" : L"CIS(D) (CIS dipoles)";
+		cutoffMethod = uhf ? L"UCIS " : L"CIS ";
 		color = RGB(0, 115, 93);
+		break;
+	case SpectrumMethod::EOMCCSD:
+		method = uhf ? L"EOM-CCSD (UHF)" : L"EOM-CCSD (RHF)";
+		color = RGB(95, 63, 160);
+		break;
+	case SpectrumMethod::EOMCCSDTaStar:
+		method = uhf ? L"EOM-CCSD(T)(a)* (UHF, SD dipoles)" : L"EOM-CCSD(T)(a)* (RHF, SD dipoles)";
+		cutoffMethod = L"parent energy ";
+		color = RGB(157, 41, 98);
 		break;
 	default:
 		method = uhf ? L"UCIS" : L"CIS";
@@ -896,9 +918,7 @@ void CHartreeFockDoc::SetSpectrumChart()
 	{
 		m_Chart.title.AppendFormat(L"  |  %zu %s", lines.size(), lines.size() == 1 ? L"state" : L"states");
 		if (run.limits.cutoffEV > 0.)
-			m_Chart.title.AppendFormat(L", %s\u2264 %.6g eV",
-				run.method == SpectrumMethod::CISD ? (uhf ? L"UCIS " : L"CIS ") : L"",
-				run.limits.cutoffEV);
+			m_Chart.title.AppendFormat(L", %s\u2264 %.6g eV", cutoffMethod, run.limits.cutoffEV);
 	}
 
 	double peak = 0.;

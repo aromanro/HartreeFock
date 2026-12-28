@@ -63,6 +63,12 @@
     <ClCompile Include="Coefficients.cpp" />
     <ClCompile Include="ContractedGaussianOrbital.cpp" />
     <ClCompile Include="ElectronicSpectrum.cpp" />
+    <ClCompile Include="CCSpace.cpp" />
+    <ClCompile Include="CCEquations.cpp" />
+    <ClCompile Include="SpinOrbitalCCSD.cpp" />
+    <ClCompile Include="EOMCCSD.cpp" />
+    <ClCompile Include="EOMDavidson.cpp" />
+    <ClCompile Include="EOMTriples.cpp" />
     <ClCompile Include="GaussianKinetic.cpp" />
     <ClCompile Include="GaussianMoment.cpp" />
     <ClCompile Include="GaussianNuclear.cpp" />
@@ -88,6 +94,12 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="HartreeFockEigenABI.h" />
+    <ClInclude Include="CCSpace.h" />
+    <ClInclude Include="CCEquations.h" />
+    <ClInclude Include="SpinOrbitalCCSD.h" />
+    <ClInclude Include="EOMCCSD.h" />
+    <ClInclude Include="EOMDavidson.h" />
+    <ClInclude Include="EOMTriples.h" />
     <None Include="HartreeFockBuild.props" />
   </ItemGroup>
   <Import Project="HartreeFockBuild.props" />

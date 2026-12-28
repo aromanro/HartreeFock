@@ -5,7 +5,7 @@
 #include <cfloat>
 
 // Values match the dialog's radio order and the saved SpectrumMethod setting.
-enum class SpectrumMethod { CIS = 0, TDHF = 1, CISD = 2 }; // CISD means CIS(D) here.
+enum class SpectrumMethod { CIS = 0, TDHF = 1, CISD = 2, EOMCCSD = 3, EOMCCSDTaStar = 4 }; // CISD means CIS(D) here.
 
 class Options
 {

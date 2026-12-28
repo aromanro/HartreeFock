@@ -116,7 +116,7 @@ void Options::Load()
 	spectrumTarget = target <= 2 ? static_cast<int>(target) : 0;
 	const int legacy = theApp.GetProfileInt(L"options", L"SpectrumTDHF", 0) == 1 ? 1 : 0;
 	const UINT method = theApp.GetProfileInt(L"options", L"SpectrumMethod", legacy);
-	spectrumMethod = method <= static_cast<UINT>(SpectrumMethod::CISD)
+	spectrumMethod = method <= static_cast<UINT>(SpectrumMethod::EOMCCSDTaStar)
 		? static_cast<SpectrumMethod>(method) : SpectrumMethod::CIS;
 	const UINT states = theApp.GetProfileInt(L"options", L"SpectrumMaxStates", 0);
 	spectrumMaxStates = states <= INT_MAX ? static_cast<int>(states) : 0;

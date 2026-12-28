@@ -17,6 +17,9 @@
 #include "SpinOrbitalMP2.h"
 #include "CISAmplitudeMap.h"
 #include "CISDCorrection.h"
+#include "EOMDavidson.h"
+#include "EOMCCSD.h"
+#include "EOMTriples.h"
 
 #include <cmath>
 #include <iostream>
@@ -1049,6 +1052,292 @@ namespace {
 
 		if (!((S.transpose() * Bso * T).norm() < 1e-10))
 			throw std::runtime_error("Unexpected singlet-triplet coupling");
+	}
+
+
+	// CH+ at 2.13713 bohr, 26 Cartesian functions, all electrons correlated.
+	// Olsen basis, Chem. Phys. Lett. 154, 380 (1989). Numerical basis data and
+	// independent EOM-CCSD(T)(a)* excitation energies from CCpy at 1acfa2c97:
+	// https://github.com/piecuch-group/ccpy/blob/1acfa2c97/tests/data/chplus/olsen_chplus.gbs
+	// https://github.com/piecuch-group/ccpy/blob/1acfa2c97/tests/chplus/test_eomccsdtastar_chplus.py
+	void checkCHPlusEOM()
+	{
+		std::istringstream input(R"(BASIS "ao basis" CARTESIAN PRINT
+C S
+  4231.61  0.002029
+   634.882 0.015535
+   146.097 0.075411
+    42.4974 0.257121
+    14.1892 0.596555
+     1.9666 0.242517
+C S
+  5.1477 1.0
+C S
+  0.4962 1.0
+C S
+  0.1533 1.0
+C S
+  0.0150 1.0
+C P
+  18.1557 0.018534
+   3.9864 0.115442
+   1.1429 0.386206
+   0.3594 0.640089
+C P
+  0.1146 1.0
+C P
+  0.0110 1.0
+C D
+  0.75 1.0
+H S
+  19.2406 0.032828
+   2.8992 0.231208
+   0.6534 0.817240
+H S
+  0.1776 1.0
+H S
+  0.0250 1.0
+H P
+  1.0 1.0
+END
+)");
+		Chemistry::Basis basis;
+		basis.Load(input);
+		if (!basis.Supports(6, 1)) throw std::runtime_error("Missing CH+ basis");
+		Systems::Molecule mol;
+		mol.atoms = { *basis.FindAtomByZ(6), *basis.FindAtomByZ(1) };
+		mol.atoms[1].SetPosition(Vector3D<double>(0., 0., 2.13713));
+		mol.alphaElectrons = mol.betaElectrons = 3;
+		mol.Init();
+		HartreeFock::RestrictedHartreeFock hf;
+		hf.UseDIIS = true;
+		hf.normalIterAfterDIIS = 0;
+		hf.Init(&mol);
+		const double energy = hf.Calculate();
+		if (!(mol.CountNumberOfContractedGaussians() == 26 && hf.converged &&
+			std::abs(energy + 37.90276818369041) < 1.e-7))
+			throw std::runtime_error("CH+ RHF failed");
+
+		// The dark 1Delta pair is predominantly double excitations. A search
+		// seeded only from singles may return the higher 1Sigma+ state instead.
+		const auto spectrum = HartreeFock::EOMCCSD(hf).spectrum({ 3 }, true);
+		const auto& lines = spectrum.transitions;
+		constexpr double piEnergy = 0.1205517602 - 0.0017407286;
+		constexpr double deltaEnergy = 0.2907349366 - 0.0235589830;
+		if (!(lines.size() == 3 &&
+			std::abs(lines[0].energy - piEnergy) < 5.e-7 &&
+			std::abs(lines[1].energy - piEnergy) < 5.e-7 &&
+			std::abs(lines[2].energy - deltaEnergy) < 5.e-7 &&
+			lines[0].getOscillatorStrength() > 0. && lines[1].getOscillatorStrength() > 0. &&
+			std::abs(lines[2].getOscillatorStrength()) < 1.e-8))
+			throw std::runtime_error("Incorrect CH+ EOM-CCSD(T)(a)* roots");
+	}
+
+	void checkEOMWater(const Chemistry::Basis& basis)
+	{
+		using namespace HartreeFock;
+		auto water = waterSTO3G(basis);
+		RestrictedHartreeFock rhf;
+		rhf.normalIterAfterDIIS = 0;
+		rhf.Init(&water);
+		rhf.Calculate();
+		SpinOrbitalCCSD cc(rhf);
+		// Independent finite determinant exp(-T) H exp(T), Newton CCSD,
+		// singlet projection via the kernel of S+, all 441 Ms=0 determinants.
+		if (!(std::abs(cc.solve() + .0706800883767) < 2.e-8 && cc.residualNorm() < 1.e-9))
+			throw std::runtime_error("Water spin-orbital CCSD correlation energy");
+
+		const auto& space = cc.space();
+		EOM::Equations eq(space);
+		const auto& t = cc.amplitudes();
+		const Eigen::VectorXd x = Eigen::VectorXd::LinSpaced(t.size(), -.14, .21);
+		const Eigen::VectorXd y = Eigen::VectorXd::LinSpaced(t.size(), .11, -.05);
+		constexpr double h = 1.e-5;
+		const auto plus = eq.evaluate(t + h * x);
+		const double ep = eq.energy();
+		const auto minus = eq.evaluate(t - h * x);
+		const double em = eq.energy();
+		eq.evaluate(t);
+		const auto jx = eq.action(x);
+		if (!(((plus - minus) / (2 * h) - jx).norm() < 1.e-8 &&
+			std::abs(eq.gradient().dot(x) - (ep - em) / (2 * h)) < 1.e-9 &&
+			std::abs(eq.action(y, true).dot(x) - jx.dot(y)) < 1.e-10))
+			throw std::runtime_error("CCSD Jacobian, energy derivative or transpose mismatch");
+
+		const EOM::Triples triples(space, t);
+		Eigen::VectorXd dr = Eigen::VectorXd::Zero(t.size()), dl = dr;
+		triples.addAction(dr, x, false);
+		triples.addAction(dl, y, true);
+		if (!((triples.corrected - t).norm() > 1.e-6 && dr.norm() > 1.e-8 &&
+			std::abs(dl.dot(x) - dr.dot(y)) < 1.e-12))
+			throw std::runtime_error("Triples relaxation or transpose mismatch");
+
+		EOMCCSD solver(rhf);
+		const auto lines = solver.spectrum({ 5 });
+		constexpr double omega[] = { .323244116088, .39485461267, .496863798542, .557280970745, .686585473834 };
+		constexpr double strength[] = { .00185571320239, 0., .0651291081403, .0307404703536, 1.03127541448 };
+		if (lines.transitions.size() != 5 || lines.reference.energyHartree != rhf.GetTotalEnergy())
+			throw std::runtime_error("Water EOM root count or reference");
+		for (int k = 0; k < 5; ++k) {
+			const auto& line = lines.transitions[k];
+			if (!(line.upperState == k + 1 && line.reverseTransitionDipole &&
+				std::abs(line.energy - omega[k]) < 2.e-8 &&
+				std::abs(line.getOscillatorStrength() - strength[k]) < 2.e-8))
+				throw std::runtime_error("Water EOM singlet energies or biorthogonal dipoles");
+		}
+		const auto corrected = solver.spectrum({ 0, 14. }, true);
+		if (corrected.transitions.size() != 3 ||
+			!(std::abs(corrected.transitions[0].energy - .324032249999) < 2.e-8 &&
+				std::abs(corrected.transitions[2].energy - .495286618597) < 2.e-8))
+			throw std::runtime_error("Water EOM-CCSD(T)(a)* cutoff or shift");
+
+		// Moving the origin adds a multiple of the number operator to D.
+		// The r0 and disconnected contributions must cancel that term.
+		auto moved = waterSTO3G(basis, Vector3D<double>(.9, -.7, 2.8));
+		RestrictedHartreeFock translated;
+		translated.normalIterAfterDIIS = 0;
+		translated.Init(&moved);
+		translated.Calculate();
+		const auto shifted = EOMCCSD(translated).spectrum({ 3 });
+		for (int k = 0; k < 3; ++k)
+			if (!(std::abs(shifted.transitions.at(k).getOscillatorStrength() - strength[k]) < 2.e-8))
+				throw std::runtime_error("EOM oscillator strength depends on origin");
+
+		UnrestrictedHartreeFock uhf;
+		uhf.normalIterAfterDIIS = 0;
+		uhf.addAsymmetry = false;
+		uhf.Init(&water);
+		uhf.Calculate();
+		// 140 excitations, above the dense fallback. UHF also contains triplets.
+		const auto unrestricted = EOMCCSD(uhf).spectrum({ 7 }, true);
+		for (int k = 0; k < 3; ++k) {
+			const int index[] = { 1, 4, 6 };
+			const auto& a = corrected.transitions[k];
+			const auto& b = unrestricted.transitions.at(index[k]);
+			if (!(std::abs(a.energy - b.energy) < 2.e-7 &&
+				std::abs(a.getOscillatorStrength() - b.getOscillatorStrength()) < 2.e-7))
+				throw std::runtime_error("Closed-shell EOM-CCSD(T)(a)* RHF/UHF limit");
+		}
+
+		rhf.terminate = true;
+		try { solver.spectrum({ 1 }); }
+		catch (const std::runtime_error&) { return; }
+		throw std::runtime_error("EOM ignored cancellation");
+	}
+
+	void checkEOMLithium(HartreeFock::UnrestrictedHartreeFock& hf)
+	{
+		using namespace HartreeFock;
+		// 50 fixed-spin determinants. Compare the complete degenerate manifold.
+		SpinOrbitalCCSD cc(hf);
+		if (!(std::abs(cc.solve() + .000310571569555) < 1.e-9))
+			throw std::runtime_error("Lithium UCCSD ground state");
+		EOMCCSD solver(hf);
+		for (bool star : { false, true }) {
+			const auto lines = solver.spectrum({ 3 }, star);
+			const double energy = star ? .0853550927631 : .0853495560784;
+			double f = 0.;
+			for (const auto& line : lines.transitions) {
+				if (!(std::abs(line.energy - energy) < 2.e-8))
+					throw std::runtime_error("Lithium EOM excited-state energy");
+				f += line.getOscillatorStrength();
+			}
+			if (lines.transitions.size() != 3 ||
+				!(std::abs(f - (star ? .56033526039 : .560298913412)) < 2.e-8))
+				throw std::runtime_error("Lithium EOM oscillator strength");
+		}
+		// The parent just clears this threshold, the shifted root lies above it.
+		const double cutoff = .085352 * Hartree;
+		const auto shifted = solver.spectrum({ 1, cutoff }, true);
+		if (shifted.transitions.size() != 1 || !(shifted.transitions[0].getEnergyEV() > cutoff))
+			throw std::runtime_error("EOM cutoff must precede the final star shift");
+	}
+
+	void checkEOMLithiumSearch(const std::filesystem::path& directory)
+	{
+		// 155-dimensional SD space, independent 324-determinant Newton reference.
+		// Splitting the dark manifold (roots 15-17) used to skip it entirely.
+		Chemistry::Basis basis;
+		basis.Load((directory / "6-31g.1.nw").string());
+		auto atom = neutralAtom(basis, 3);
+		HartreeFock::UnrestrictedHartreeFock hf;
+		hf.Init(&atom);
+		hf.Calculate();
+		const auto spec = HartreeFock::EOMCCSD(hf).spectrum({ 16 });
+		const auto& lines = spec.transitions;
+		if (!(lines.size() == 16 && std::abs(lines.front().energy - .0712350670465) < 1.e-7 &&
+			std::abs(lines[13].energy - 2.21551474595) < 1.e-7 &&
+			std::abs(lines[14].energy - 2.31104088067) < 1.e-7 &&
+			std::abs(lines[15].energy - 2.31104088067) < 1.e-7 &&
+			lines[14].getOscillatorStrength() + lines[15].getOscillatorStrength() < 1.e-9))
+			throw std::runtime_error("Davidson missed the low dark lithium multiplet");
+	}
+
+	void checkEOMDavidson()
+	{
+		using namespace HartreeFock::EOM;
+		using Eigen::MatrixXd;
+		using Eigen::VectorXd;
+		MatrixXd a = 9. * MatrixXd::Identity(10, 10);
+		auto right = [&](const VectorXd& x) -> VectorXd { return a * x; };
+		auto transpose = [&](const VectorXd& x) -> VectorXd { return a.transpose() * x; };
+		auto check = [&](const Eigenstates& s, const VectorXd& expected)
+		{
+			const Eigen::Index k = expected.size();
+			if (s.energies.size() != k || !s.energies.isApprox(expected, 1.e-8) ||
+				!s.left.allFinite() || !s.right.allFinite() ||
+				(s.left.transpose() * s.right - MatrixXd::Identity(k, k)).norm() > 1.e-8 ||
+				(a * s.right - s.right * expected.asDiagonal()).norm() > 1.e-7 ||
+				(a.transpose() * s.left - s.left * expected.asDiagonal()).norm() > 1.e-7)
+				throw std::runtime_error("Incorrect non-Hermitian EOM eigensystem");
+		};
+
+		// The initial subspace omits index 8. Its complex Ritz pair must
+		// expand into two real roots once the missing direction is included.
+		a(0, 0) = a(1, 1) = 1.;
+		a(0, 1) = .1;
+		a(1, 0) = -.1;
+		a(8, 8) = 2.;
+		a(1, 8) = a(8, 1) = .65;
+		const VectorXd gaps = VectorXd::LinSpaced(10, 1., 17.);
+		const auto full = diagonalize(right, transpose, gaps, 0);
+		if (full.energies.size() != 10)
+			throw std::runtime_error("Incomplete dense EOM spectrum");
+		check(diagonalize(right, transpose, gaps, 2, {}, true), full.energies.head(2));
+		const VectorXd b = VectorXd::Ones(10);
+		if ((transpose(solveLinear(transpose, gaps, b)) - b).norm() > 1.e-8)
+			throw std::runtime_error("Incorrect EOM linear solution");
+
+		// Removing the coupling makes the complex pair genuine.
+		a(1, 8) = a(8, 1) = 0.;
+		for (bool iterative : { false, true })
+		{
+			try
+			{
+				diagonalize(right, transpose, gaps, 1, {}, iterative);
+			}
+			catch (const std::runtime_error&)
+			{
+				continue;
+			}
+			throw std::runtime_error("EOM solver silently discarded an imaginary part");
+		}
+
+		// Truncate inside a triply degenerate block.
+		a(0, 1) = a(1, 0) = 0.;
+		a(2, 2) = 1.;
+		a(2, 8) = .4;
+		check(diagonalize(right, transpose, gaps, 2, {}, true), VectorXd::Ones(2));
+
+		// This tridiagonal chain requires more directions than fit before
+		// the first restart. Its exact roots follow by a diagonal similarity.
+		a = 2. * MatrixXd::Identity(48, 48);
+		a.diagonal(1).setConstant(-.26);
+		a.diagonal(-1).setConstant(-.25);
+		VectorXd expected(2);
+		for (int j = 0; j < 2; ++j)
+			expected[j] = 2. - 2. * std::sqrt(.25 * .26) * std::cos(std::acos(-1.) * (j + 1) / 49.);
+		check(diagonalize(right, transpose, a.diagonal(), 2, {}, true), expected);
 	}
 
 
@@ -2361,6 +2650,11 @@ int main(int argc, char** argv)
 		}
 
 		const std::filesystem::path sto = argc > 1 ? argv[1] : "sto3g.txt";
+		if (argc == 3 && std::string(argv[2]) == "--eom-chplus") {
+			checkCHPlusEOM();
+			std::cout << "CH+ EOM-CCSD(T)(a)* bright and dark states passed\n";
+			return 0;
+		}
 		if (argc == 3 && std::string(argv[2]) == "--diffuse-water") {
 			checkDiffuseWater(sto.parent_path());
 			std::cout << "Diffuse water RHF, CIS, TDHF and CIS(D) passed\n";
@@ -2387,6 +2681,9 @@ int main(int argc, char** argv)
 		checkAbsorptionCurves();
 		checkSpectrumUnits();
 		checkTDHFStability();
+		checkEOMDavidson();
+		checkEOMWater(basis);
+		checkEOMLithiumSearch(sto.parent_path());
 		checkWaterCIS(basis);
 		checkClosedShellEquivalence(basis);
 		checkAtomicScf(basis);
@@ -2432,6 +2729,19 @@ int main(int argc, char** argv)
 		checkRestrictedSpinOrbitalSpace(rhf);
 		checkRestrictedMOIntegrals(rhf);
 		checkSpinOrbitalMP2(rhf);
+		{
+			// H2 at 1.4 bohr. CCSD spans the full two-electron space.
+			HartreeFock::EOMCCSD eom(rhf);
+			for (bool star : { false, true }) {
+				const auto lines = eom.spectrum({}, star);
+				if (!(lines.transitions.size() == 2 &&
+					std::abs(lines.transitions[0].energy - .9679842027063) < 1.e-8 &&
+					std::abs(lines.transitions[0].getOscillatorStrength() - .868139037965) < 1.e-8 &&
+					std::abs(lines.transitions[1].energy - 1.618414024389) < 1.e-8 &&
+					lines.transitions[1].getOscillatorStrength() < 1.e-12))
+					throw std::runtime_error("H2 EOM full CI singlets");
+			}
+		}
 
 		Spectral::ElectronicSpectrum spectrum;
 
@@ -2642,6 +2952,7 @@ int main(int argc, char** argv)
 			open.alphaElectrons = na; open.betaElectrons = nb; open.Init();
 			HartreeFock::UnrestrictedHartreeFock u; u.UseDIIS = true; u.Init(&open); u.Calculate();
 			if (!u.converged) throw std::runtime_error("Open-shell HF failed");
+			if (z == 3) checkEOMLithium(u);
 			const int n = u.numberOfOrbitals;
 			std::vector<int> occ, vir;
 			auto eps = [&](int p) {return p % 2 ? u.eigenvalsplus(p / 2) : u.eigenvalsminus(p / 2); };
@@ -3173,6 +3484,13 @@ int main(int argc, char** argv)
 			checkSpectrumPrefix(uSpec, ucis.getUCISDSpectrum(), 1);
 
 			const auto& tr = uSpec.transitions.front();
+			for (bool star : { false, true }) {
+				const auto lines = HartreeFock::EOMCCSD(one).spectrum({}, star);
+				if (!(lines.transitions.size() == 1 &&
+					std::abs(lines.transitions[0].energy - tr.energy) < 1.e-10 &&
+					std::abs(lines.transitions[0].getOscillatorStrength() - tr.getOscillatorStrength()) < 1.e-10))
+					throw std::runtime_error("H2+ one-electron EOM limit");
+			}
 
 			if (!(std::abs(tr.energy - A(0, 0)) < 1e-10 && std::abs(tr.getDipoleStrength() - uov.squaredNorm()) < 1e-10))
 				throw std::runtime_error("Incorrect H2+ UCIS line");
@@ -3226,6 +3544,14 @@ int main(int argc, char** argv)
 		const double ccMP2 = cc.MP2EnergyFromt4();
 		if (!std::isfinite(ccMP2) || std::abs(ccMP2 - cc.CalculateMp2Energy()) > 1E-8)
 			throw std::runtime_error("CCSD initial-amplitude boundary test failed");
+		const double generalized = HartreeFock::SpinOrbitalCCSD(cc).solve();
+		for (int iter = 0; iter < 50; ++iter) {
+			cc.StepCC(iter);
+			if (std::abs(cc.GetCCEnergy() - generalized) < 1.e-9) break;
+		}
+		if (!(std::abs(generalized + .0205616185545) < 1.e-9 &&
+			std::abs(cc.GetCCEnergy() - generalized) < 1.e-9))
+			throw std::runtime_error("Restricted and spin-orbital H2 CCSD disagree");
 
 		// Verify GaussianOrbital::getGradient and getLaplacian (including axial/nodal points where R components are 0)
 		{
@@ -3307,7 +3633,7 @@ int main(int argc, char** argv)
 			}
 		}
 
-		std::cout << "Allocation, RHF/UHF, MP2, CIS/UCIS, CIS(D)/UCIS(D), CCSD, TDHF/UTDHF, ChemUtils, Spectral, and GaussianOrbital derivative tests passed\n";
+		std::cout << "Allocation, RHF/UHF, MP2, CIS/UCIS, CIS(D)/UCIS(D), CCSD, EOM-CCSD, EOM-CCSD(T)(a)*, TDHF/UTDHF, ChemUtils, Spectral, and GaussianOrbital derivative tests passed\n";
 		return 0;
 	}
 	catch (const std::exception& e) {

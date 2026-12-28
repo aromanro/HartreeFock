@@ -43,6 +43,12 @@ add_library(hartreefock_numerics STATIC
   UnrestrictedHartreeFock.cpp
   UnrestrictedConfigurationInteractionSingles.cpp
   ElectronicSpectrum.cpp
+  CCSpace.cpp
+  CCEquations.cpp
+  SpinOrbitalCCSD.cpp
+  EOMCCSD.cpp
+  EOMDavidson.cpp
+  EOMTriples.cpp
 )
 add_library(HartreeFock::Numerics ALIAS hartreefock_numerics)
 target_compile_features(hartreefock_numerics PUBLIC cxx_std_20)
@@ -63,4 +69,5 @@ if(BUILD_TESTING)
   add_executable(hartreefock_boundary_tests NumericsBoundaryTests.cpp)
   target_link_libraries(hartreefock_boundary_tests PRIVATE HartreeFock::Numerics)
   add_test(NAME hartreefock_boundary COMMAND hartreefock_boundary_tests "${CMAKE_CURRENT_SOURCE_DIR}/sto3g.txt")
+  add_test(NAME hartreefock_eom_chplus COMMAND hartreefock_boundary_tests "${CMAKE_CURRENT_SOURCE_DIR}/sto3g.txt" --eom-chplus)
 endif()

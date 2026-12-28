@@ -25,7 +25,7 @@ Eigen 5 is also used. It worked with an older version as well, but I recommend u
 
 ### Absorption spectra
 
-Open **Computation > Absorption spectrum** for the chosen molecule or either atom. CIS and TDHF use the restricted or unrestricted solver selected by the HF settings and electron counts. CIS(D) requires a restricted reference and uses corrected energies with CIS transition dipoles.
+Open **Computation > Absorption spectrum** for the chosen molecule or either atom. The HF settings and electron counts select a restricted or unrestricted reference for all five methods. CIS(D) and UCIS(D) use the corrected energies with the corresponding CIS or UCIS transition dipoles.
 
 Under **Calculation limits**, set **Max states** to keep the lowest positive excitation energies, including dark states. **Cutoff (eV)** includes states at or below the given energy, regardless of the display unit. Each field defaults to 0 (unlimited). If both are set, only states meeting both limits are kept.
 
@@ -36,6 +36,25 @@ Under **Horizontal axis unit**, choose photon energy (eV or Hartree), vacuum wav
 **Sticks** display the discrete oscillator strengths. **Gaussian** and **Lorentzian** display oscillator-strength density per selected axis unit. Broadening uses a fixed energy width (FWHM in eV, default 0.20 eV). The density conversion preserves the area over matching intervals. In wavelength coordinates a broadened line can be asymmetric and its maximum can shift slightly from the stick. A narrower window clips the curve without renormalizing it.
 
 Use **Replot last** to change the axis unit, range, line shape or width while retaining the previously calculated states. Use **Calculate** to apply and save new calculation limits, geometry or method.
+
+#### Coupled-cluster spectra
+
+Start with **EOM-CCSD**, **Max states = 5** and a small basis. For a quick open-shell example, use Li with STO-3G and request 3 states. The three degenerate components contribute to one stick. Increasing the state count can reveal dark states and higher bands. A count that splits a degenerate multiplet gives only part of its total intensity.
+
+* **EOM-CCSD** solves the ground-state CCSD equations, then the left and right excitation equations and the ground-state Lambda equations. Oscillator strengths use the product of the two transition moments. The restricted calculation selects singlets. The unrestricted calculation keeps the spin-conserving sector, which can include states with different total spin.
+* **EOM-CCSD(T)(a)*** adds the [Matthews–Stanton triples correction](https://doi.org/10.1063/1.4962910). Both limits select the relaxed parent roots before the final energy shift. The program sorts the shifted lines by photon energy. **SD dipoles** means the dipoles use the relaxed singles and doubles amplitudes and vectors. The final photon energy enters the oscillator strength. Explicit triples contributions to the transition moments are omitted. For fewer than three electrons or three virtual spin orbitals the two EOM methods coincide.
+
+The solver correlates all electrons. It uses dense diagonalization for small problems and a matrix-free non-Hermitian Davidson solver for selected roots in larger spaces. An energy cutoff alone can require successive searches. Requesting all states is practical only for small systems. The solver rejects requests exceeding 1,024 roots or its workspace limits. Reducing the state count helps the eigensolver. A ground-state workspace error requires a smaller basis. Complex roots, nonpositive excitation energies, appreciably negative dipole strengths and near-singular triples denominators produce error messages.
+
+For code using the numerical library, include `EOMCCSD.h` and keep the converged HF object alive for cancellation.
+
+```cpp
+HartreeFock::EOMCCSD eom(hf); // RestrictedHartreeFock or UnrestrictedHartreeFock
+auto sd = eom.spectrum({5, 0.});
+auto triples = eom.spectrum({5, 0.}, true);
+```
+
+The numerical boundary tests cover H₂⁺, H₂, Li and water. The CTest case `hartreefock_eom_chplus` compares bright and dark CH⁺ transitions against [CCpy's all-electron Olsen-basis reference](https://github.com/piecuch-group/ccpy/blob/1acfa2c97/tests/chplus/test_eomccsdtastar_chplus.py). To run that case directly, pass `sto3g.txt --eom-chplus` to the numerical test executable. The CH⁺ test supplies its own basis.
 
 ### Bond length scans
 
@@ -146,7 +165,7 @@ For each element and angular momentum, the generator takes the two smallest dist
 
 The setting is saved and applies to new atomic and molecular spectra, bond scans and the isolated atoms used for binding energies. **Replot last** reuses the original spectrum. To use the separate 6-311++G** isolated hydrogen preset, turn Auto diffuse off.
 
-Start with small systems when using d-aug-cc-pVTZ. For water, the restricted spectrum calculation needs about 53 GiB for the spin-orbital integral tensor alone. Excited-state limits apply after this allocation.
+Start with small systems when using d-aug-cc-pVTZ. The integral transformation uses compact storage. The coupled-cluster methods need additional integrals and amplitude arrays that grow rapidly with basis size. A state limit does not reduce those allocations.
 
 For additional orbital bases, choose **NWChem** at the Basis Set Exchange and select the elements you need. `Chemistry::Basis::Load` reads general contractions directly. Each coefficient column in an S through H shell defines a separate contraction over the shared exponents. In an SP shell the two columns describe the S and P functions. Leave **Uncontract General** off.
 
@@ -160,7 +179,7 @@ https://github.com/CrawfordGroup/ProgrammingProjects
 
 Projects for MP2, DIIS, CCSD(T), CIS and TDHF/RPA are implemented.
 DIIS, MP2, CIS and TDHF are implemented for both the restricted and unrestricted methods.
-The absorption spectrum supports CIS and TDHF for both references and CIS(D) for restricted references.
+The absorption spectrum supports CIS, TDHF, CIS(D), EOM-CCSD and EOM-CCSD(T)(a)* for both references.
 
 Projects 1 and 2 are not implemented here, maybe I'll add a python workbook for those in the python repository, 3 was already implemented obviously before finding this.
 Project 7 is also not implemented, also 9 and 13.
