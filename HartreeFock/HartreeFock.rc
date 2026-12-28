@@ -323,14 +323,14 @@ BEGIN
     GROUPBOX        "Method",IDC_STATIC,7,59,254,29
     CONTROL         "&CIS / UCIS",IDC_RADIO4,"Button",BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP,16,70,65,12
     CONTROL         "&TDHF / UTDHF",IDC_RADIO5,"Button",BS_AUTORADIOBUTTON,84,70,80,12
-    CONTROL         "CIS(&D) (RHF only)",IDC_SPECTRUM_CISD,"Button",BS_AUTORADIOBUTTON,168,70,85,12
+    CONTROL         "CIS(&D) / UCIS(D)",IDC_SPECTRUM_CISD,"Button",BS_AUTORADIOBUTTON,168,70,85,12
     CONTROL         "Add 3 diffuse p shells (isolated &H, 6-311++G** only)",IDC_DIFFUSE_H,"Button",BS_AUTOCHECKBOX | WS_TABSTOP | WS_GROUP,16,94,239,12
     GROUPBOX        "Calculation limits (0 = no limit)",IDC_STATIC,7,111,254,48
     LTEXT           "Ma&x states",IDC_STATIC,16,126,51,10
     EDITTEXT        IDC_SPECTRUM_MAX_STATES,69,123,48,14,ES_AUTOHSCROLL | ES_NUMBER
     LTEXT           "Cut&off (eV)",IDC_STATIC,130,126,59,10
     EDITTEXT        IDC_SPECTRUM_CUTOFF,192,123,58,14,ES_AUTOHSCROLL
-    LTEXT           "Dark states count. CIS(D) uses the CIS energies before correction.",IDC_STATIC,16,142,238,13
+    LTEXT           "Dark states count. Limits apply before the doubles correction.",IDC_STATIC,16,142,238,13
     GROUPBOX        "Spectrum display",IDC_STATIC,7,162,254,89
     CONTROL         "&Sticks",IDC_SHAPE_STICK,"Button",BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP,16,174,59,12
     CONTROL         "&Gaussian",IDC_SHAPE_GAUSSIAN,"Button",BS_AUTORADIOBUTTON,96,174,71,12

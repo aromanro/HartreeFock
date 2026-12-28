@@ -47,6 +47,11 @@ namespace HartreeFock {
             const std::function<void(bool,bool,int,int,int,int,double)>& emit,
             double minimumGap = 1e-8,
             const std::function<double(bool,int,int,bool,int,int)>& moIntegrals = {});
+		double VisitMp2Amplitudes(
+			const std::function<void(bool, bool, int, int, int, int, double)>& emit,
+			double minimumGap = 1e-8,
+			const std::function<double(bool, int, int, bool, int, int)>& moIntegrals = {}) const;
+
 		double CalculateAtomicCharge(int atom) const override;
 		Vector3D<double> GetMoment() const override;
 

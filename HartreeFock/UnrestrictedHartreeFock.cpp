@@ -2,6 +2,7 @@
 #include "UnrestrictedHartreeFock.h"
 #include <cmath>
 #include <stdexcept>
+#include <utility>
 
 
 namespace HartreeFock {
@@ -317,13 +318,14 @@ namespace HartreeFock {
         return VisitMp2Amplitudes({});
     }
 
-    double UnrestrictedHartreeFock::VisitMp2Amplitudes(
-        const std::function<void(bool,bool,int,int,int,int,double)>& emit, double minimumGap,
-        const std::function<double(bool,int,int,bool,int,int)>& moIntegrals)
+	double UnrestrictedHartreeFock::VisitMp2Amplitudes(
+		const std::function<void(bool, bool, int, int, int, int, double)>& emit,
+		double minimumGap,
+		const std::function<double(bool, int, int, bool, int, int)>& moIntegrals) const
     {
         if (!std::isfinite(minimumGap) || minimumGap < 0.)
             throw std::invalid_argument("Invalid MP2 minimum denominator");
-        mp2Energy = 0.;
+
         // Separate caches are essential: their keys contain orbital indices,
         // not coefficients. Reusing an alpha cache for beta integrals is wrong.
         GaussianIntegrals::MolecularOrbitalsIntegralsRepository aa(integralsRepository),
@@ -360,8 +362,24 @@ namespace HartreeFock {
         }
         if (terminate) return 0.;
         if (!std::isfinite(energy)) throw std::runtime_error("Non-finite UHF MP2 energy");
-        return mp2Energy=energy;
+        return energy;
     }
+
+	double UnrestrictedHartreeFock::VisitMp2Amplitudes(
+		const std::function<void(bool, bool, int, int, int, int, double)>& emit,
+		double minimumGap,
+		const std::function<double(bool, int, int, bool, int, int)>& moIntegrals)
+	{
+		if (!std::isfinite(minimumGap) || minimumGap < 0.)
+			throw std::invalid_argument("Invalid MP2 minimum denominator");
+
+		mp2Energy = 0.;
+
+		mp2Energy = std::as_const(*this).VisitMp2Amplitudes(
+			emit, minimumGap, moIntegrals);
+
+		return mp2Energy;
+	}
 
 
 	double UnrestrictedHartreeFock::CalculateAtomicCharge(int atom) const

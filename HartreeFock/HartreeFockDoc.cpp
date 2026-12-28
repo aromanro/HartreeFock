@@ -17,7 +17,6 @@
 #include "UnrestrictedHartreeFock.h"
 
 #include "Constants.h"
-#include "ChemUtils.h"
 
 
 // SHARED_HANDLERS can be defined in an ATL project implementing preview, thumbnail
@@ -355,30 +354,6 @@ namespace {
 	};
 	static_assert(_countof(spectrumLabels) == static_cast<int>(Spectral::SpectrumUnit::Count));
 
-	bool canUseCISD(const Options& o, SpectrumRun::Target target)
-	{
-		if (!o.restricted) return false;
-
-		using Chemistry::ChemUtils;
-		const auto atomicNumber = [](const CString& symbol) {
-			return ChemUtils::GetZForAtom(std::string(CT2CA(symbol)));
-		};
-
-		if (target == SpectrumRun::Target::Molecule)
-		{
-			if (o.alphaElectrons != 0 || o.betaElectrons != 0)
-				return o.alphaElectrons == o.betaElectrons;
-
-			// With both counts at zero, Molecule::Init splits the neutral electron total.
-			const auto z1 = atomicNumber(o.m_atom1);
-			const auto z2 = atomicNumber(o.m_atom2);
-			return z1 && z2 && ((o.twoAtom1 ? 2 : 1) * z1 + z2) % 2 == 0;
-		}
-
-		const auto z = atomicNumber(target == SpectrumRun::Target::Atom1 ? o.m_atom1 : o.m_atom2);
-		return z && ChemUtils::GetUnpairedElectronsForZ(z) == 0;
-	}
-
 	class SpectrumDialog final : public CDialog
 	{
 	public:
@@ -572,15 +547,6 @@ namespace {
 			}
 			run.target = static_cast<SpectrumRun::Target>(target);
 			run.method = static_cast<SpectrumMethod>(method);
-			if (!replot && run.method == SpectrumMethod::CISD &&
-				!canUseCISD(theApp.options, run.target))
-			{
-				AfxMessageBox(L"CIS(D) requires Restricted Hartree-Fock and equal alpha and beta "
-					L"electron counts for the selected system. Check Options or choose CIS or TDHF.",
-					MB_ICONWARNING);
-				dx->PrepareCtrl(IDC_SPECTRUM_CISD);
-				dx->Fail();
-			}
 			run.diffuseH = extend == BST_CHECKED &&
 				GetDlgItem(IDC_DIFFUSE_H)->IsWindowEnabled();
 		}
@@ -894,7 +860,7 @@ void CHartreeFockDoc::SetSpectrumChart()
 		color = RGB(175, 74, 24);
 		break;
 	case SpectrumMethod::CISD:
-		method = L"CIS(D) (CIS dipoles)";
+		method = uhf ? L"UCIS(D) (UCIS dipoles)" : L"CIS(D) (CIS dipoles)";
 		color = RGB(0, 115, 93);
 		break;
 	default:
@@ -925,7 +891,8 @@ void CHartreeFockDoc::SetSpectrumChart()
 		m_Chart.title.AppendFormat(L"  |  %zu %s", lines.size(), lines.size() == 1 ? L"state" : L"states");
 		if (run.limits.cutoffEV > 0.)
 			m_Chart.title.AppendFormat(L", %s\u2264 %.6g eV",
-				run.method == SpectrumMethod::CISD ? L"CIS " : L"", run.limits.cutoffEV);
+				run.method == SpectrumMethod::CISD ? (uhf ? L"UCIS " : L"CIS ") : L"",
+				run.limits.cutoffEV);
 	}
 
 	double peak = 0.;

@@ -46,6 +46,9 @@ namespace HartreeFock {
         Spectral::ElectronicSpectrum getUCISSpectrum(Eigen::VectorXd* spinSquared = nullptr,
             Spectral::ExcitationLimits limits = {}) const;
 
+        // UCIS(D) changes energies only. Dipoles and spin refer to the parent UCIS roots.
+        Spectral::ElectronicSpectrum getUCISDSpectrum(Eigen::VectorXd* spinSquared = nullptr, Spectral::ExcitationLimits limits = {}) const;
+
         Spectral::ElectronicSpectrum getUTDHFSpectrum(Spectral::ExcitationLimits limits = {}) const;
 
     private:
@@ -53,6 +56,7 @@ namespace HartreeFock {
         Eigen::MatrixXd buildA(const std::vector<Excitation>& excitations, MOIntegrals& eri) const;
         Eigen::MatrixXd buildB(const std::vector<Excitation>& excitations, MOIntegrals& eri) const;
         Eigen::VectorXd buildUCISSpinSquared(const Spectral::SpectrumReference& ref, const Eigen::MatrixXd& X) const;
+        Spectral::ElectronicSpectrum buildUCISSpectrum(bool withDoubles, Eigen::VectorXd* spinSquared, Spectral::ExcitationLimits limits) const;
 
         const UnrestrictedHartreeFock& m_HartreeFock;
     };

@@ -1,7 +1,11 @@
 #include "stdafx.h"
 #include "UnrestrictedConfigurationInteractionSingles.h"
 #include "RestrictedConfigurationIInteractionSingles.h"
+#include "CISAmplitudeMap.h"
+#include "CISDCorrection.h"
 
+#include <optional>
+#include <string>
 #include <stdexcept>
 #include <cmath>
 #include <algorithm>
@@ -402,15 +406,30 @@ namespace HartreeFock {
         return s2;
     }
 
-    Spectral::ElectronicSpectrum UnrestrictedConfigurationInteractionSingles::getUCISSpectrum(
-        Eigen::VectorXd* spinSquared, Spectral::ExcitationLimits limits) const
+    Spectral::ElectronicSpectrum UnrestrictedConfigurationInteractionSingles::getUCISSpectrum(Eigen::VectorXd* spinSquared, Spectral::ExcitationLimits limits) const
+    {
+        return buildUCISSpectrum(false, spinSquared, limits);
+    }
+
+    Spectral::ElectronicSpectrum UnrestrictedConfigurationInteractionSingles::getUCISDSpectrum(Eigen::VectorXd* spinSquared, Spectral::ExcitationLimits limits) const
+    {
+        return buildUCISSpectrum(true, spinSquared, limits);
+    }
+
+    Spectral::ElectronicSpectrum UnrestrictedConfigurationInteractionSingles::buildUCISSpectrum(bool withDoubles, Eigen::VectorXd* spinSquared, Spectral::ExcitationLimits limits) const
     {
         limits.validate();
         Spectral::ElectronicSpectrum spectrum;
 
         spectrum.reference = Spectral::ElectronicSpectrum::captureReference(m_HartreeFock);
 
-        const auto A = getUCISMatrix();
+        // Only UCIS(D) needs transformed integrals after constructing A.
+        std::optional<MOIntegrals> eri;
+
+        if (withDoubles)
+            eri.emplace(m_HartreeFock);
+
+        const auto A = eri ? buildA(getExcitations(), *eri) : getUCISMatrix();
 
         if (A.rows() == 0)
         {
@@ -438,6 +457,43 @@ namespace HartreeFock {
 
         if (spinSquared)
             *spinSquared = buildUCISSpinSquared(spectrum.reference, solver.eigenvectors()); 
+
+        if (!eri || spectrum.transitions.empty())
+            return spectrum;
+
+        SpinOrbitalMP2 mp2(m_HartreeFock, *eri);
+
+        const CISAmplitudeMap map(mp2.space(), *this);
+
+        const CISDCorrection correction(mp2);
+
+        for (auto& tr : spectrum.transitions)
+        {
+            if (m_HartreeFock.terminate)
+                throw std::runtime_error("UCIS(D) calculation cancelled");
+
+            const Eigen::Index k = static_cast<Eigen::Index>(tr.upperState) - 1;
+
+            const auto b = map.expand(solver.eigenvectors().col(k));
+
+            try
+            {
+                tr.energy = correction.compute(energies(k), b).correctedEnergy();
+            }
+            catch (const std::domain_error& error)
+            {
+                throw std::domain_error(std::string(error.what()) + " for UCIS state " + std::to_string(tr.upperState) + " (" + std::to_string(tr.getEnergyEV()) + " eV).");
+            }
+        }
+
+        if (m_HartreeFock.terminate)
+            throw std::runtime_error("UCIS(D) calculation cancelled");
+
+        std::stable_sort(spectrum.transitions.begin(), spectrum.transitions.end(),
+            [](const auto& a, const auto& b)
+            {
+                return a.energy < b.energy;
+            });
 
         return spectrum;
     }

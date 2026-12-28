@@ -51,6 +51,37 @@ namespace HartreeFock {
         explicit SpinOrbitalMP2(UnrestrictedHartreeFock& hf)
             : m_space(hf), m_eri(hf)
         {
+            initializeUnrestricted(hf);
+        }
+
+        SpinOrbitalMP2(const UnrestrictedHartreeFock& hf, const MOIntegrals& eri)
+            : m_space(hf), m_eri(eri)
+        {
+            if (!eri.belongsTo(hf))
+                throw std::invalid_argument("MP2 integrals belong to a different UHF reference");
+
+            initializeUnrestricted(hf);
+        }
+
+        const SpinOrbitalSpace& space() const
+        {
+            return m_space;
+        }
+
+        MOIntegrals& integrals()
+        {
+            return m_eri;
+        }
+
+        const Eigen::Tensor<double, 4>& amplitudes() const
+        {
+            return m_t;
+        }
+
+    private:
+        template<class HF>
+        void initializeUnrestricted(HF& hf)
+        {
             initialize();
 
             hf.VisitMp2Amplitudes(
@@ -82,22 +113,6 @@ namespace HartreeFock {
                 throw std::runtime_error("UHF MP2 construction cancelled");
         }
 
-        const SpinOrbitalSpace& space() const
-        {
-            return m_space;
-        }
-
-        MOIntegrals& integrals()
-        {
-            return m_eri;
-        }
-
-        const Eigen::Tensor<double, 4>& amplitudes() const
-        {
-            return m_t;
-        }
-
-    private:
         static Spin spin(bool up)
         {
             return up ? Spin::Alpha : Spin::Beta;

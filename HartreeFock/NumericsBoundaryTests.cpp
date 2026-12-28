@@ -1650,8 +1650,7 @@ namespace {
 			{ 0.07219941, 0.98249515 });
 	}
 
-	void checkTDHFPaths(HartreeFock::RestrictedConfigurationIInteractionSingles& cis,
-		int nOcc, int nVirt)
+	void checkTDHFPaths(HartreeFock::RestrictedConfigurationIInteractionSingles& cis, int nOcc, int nVirt)
 	{
 		const int m = nOcc * nVirt;
 		const int M = 4 * m;
@@ -1823,6 +1822,42 @@ namespace {
 
 		const CISDCorrection cr(rm), cu(um);
 
+		Eigen::VectorXd s2;
+
+		auto rd = cis.getSingletCISDSpectrum();
+		auto ud = ucis.getUCISDSpectrum(&s2);
+
+		using Type = Spectral::SpectrumReference::Type;
+
+		if (rd.reference.type != Type::RHF || ud.reference.type != Type::UHF || s2.size() != 2 * m)
+			throw std::runtime_error("Incorrect closed-shell CIS(D) reference or spin count");
+
+		auto orderByParent = [](auto& lines, std::size_t n)
+			{
+				if (lines.size() != n ||
+					!std::is_sorted(lines.begin(), lines.end(),
+						[](const auto& a, const auto& b)
+						{
+							return a.energy < b.energy;
+						}))
+					throw std::runtime_error("Incorrect CIS(D) line count or energy order");
+
+				std::sort(lines.begin(), lines.end(),
+					[](const auto& a, const auto& b)
+					{
+						return a.upperState < b.upperState;
+					});
+
+				for (std::size_t i = 0; i < n; ++i)
+					if (lines[i].lowerState != 0 || lines[i].upperState != i + 1 || !std::isfinite(lines[i].energy) || lines[i].energy <= 0.)
+						throw std::runtime_error("Invalid water CIS(D) transition");
+			};
+
+		orderByParent(rd.transitions, m);
+		orderByParent(ud.transitions, 2 * m);
+
+		std::vector<bool> matched(2 * m, false);
+
 		for (Eigen::Index k = 0; k < m; ++k)
 		{
 			Eigen::Index j;
@@ -1841,6 +1876,35 @@ namespace {
 				std::abs(rr.indirect - ru.indirect) < 1e-8 &&
 				std::abs(rr.correctedEnergy() - ru.correctedEnergy()) < 1e-8))
 				throw std::runtime_error("Restricted and unrestricted CIS(D) disagree");
+
+			if (matched[j] || !(std::abs(s2(j)) < 1e-8))
+				throw std::runtime_error("Invalid water UCIS(D) singlet match");
+
+			matched[j] = true;
+
+			const auto& a = rd.transitions[k];
+			const auto& b = ud.transitions[j];
+
+			const auto& muR = a.transitionDipole;
+			const auto& muU = b.transitionDipole;
+
+			if (!(std::abs(a.energy - rr.correctedEnergy()) < 1e-8 &&
+				std::abs(b.energy - ru.correctedEnergy()) < 1e-8 &&
+				std::abs(a.energy - b.energy) < 1e-8 &&
+				((muR - muU).Length() < 1e-7 || (muR + muU).Length() < 1e-7) &&
+				std::abs(a.getOscillatorStrength() - b.getOscillatorStrength()) < 1e-7))
+				throw std::runtime_error("Closed-shell CIS(D) spectra disagree");
+		}
+
+		for (Eigen::Index j = 0; j < 2 * m; ++j)
+		{
+			if (matched[j])
+				continue;
+
+			const auto& line = ud.transitions[j];
+
+			if (!(std::abs(s2(j) - 2.) < 1e-8 && line.getOscillatorStrength() < 1e-12))
+				throw std::runtime_error("Expected a dark water UCIS(D) triplet");
 		}
 
 		const auto dr = cis.getOccupiedVirtualPositionMatrix();
@@ -2652,6 +2716,39 @@ int main(int argc, char** argv)
 						if (row != m || !b.isApprox(expected, 1e-10))
 							throw std::runtime_error("Incorrect UCIS expansion");
 					}
+
+					if (z == 3)
+					{
+						const double before = u.GetMP2Energy();
+
+						const auto& reference = u;
+
+						HartreeFock::SpinOrbitalMP2 mp2(reference, eri);
+
+						if (u.GetMP2Energy() != before)
+							throw std::runtime_error("UCIS(D) changed the stored UMP2 energy");
+
+						const HartreeFock::CISDCorrection correction(mp2);
+
+						constexpr double tol = 1e-9; // Hartree
+
+						for (int k = 0; k < 3; ++k)
+						{
+							const auto b = map.expand(X.col(k));
+
+							const auto result =
+								correction.compute(es.eigenvalues()(k), b);
+
+							if (!(std::abs(result.direct
+								+ 0.000218309487751) < tol &&
+								std::abs(result.indirect
+									- 0.000217034903125) < tol &&
+								std::abs(result.correctedEnergy()
+									- 0.085277717326421) < tol))
+								throw std::runtime_error(
+									"Incorrect Li UCIS(D) correction");
+						}
+					}
 				}
 
 				if (B.rows() != m || B.cols() != m ||
@@ -2710,6 +2807,45 @@ int main(int argc, char** argv)
 				if (!skipped && !(std::abs(sumD - uov.squaredNorm()) < 1e-9))
 					throw std::runtime_error("Incorrect UCIS dipole strength sum");
 
+				auto checkD = [&](Spectral::ExcitationLimits limits, std::size_t count)
+					{
+						const double before = u.GetMP2Energy();
+
+						Eigen::VectorXd s2;
+
+						auto d = ucis.getUCISDSpectrum(&s2, limits);
+
+						if (count > uSpec.transitions.size() || d.transitions.size() != count || d.reference.type != uSpec.reference.type || d.reference.energyHartree != uSpec.reference.energyHartree || u.GetMP2Energy() != before || s2.size() != m || !s2.isApprox(spinSquared, 1e-10))
+							throw std::runtime_error("Incorrect UCIS(D) spectrum or spin");
+
+						const unsigned int first = skipped + 1;
+
+						std::vector<bool> seen(count, false);
+
+						double previous = 0.;
+
+						for (const auto& tr : d.transitions)
+						{
+							if (tr.lowerState != 0 || tr.upperState < first || tr.upperState >= first + count)
+								throw std::runtime_error("Unexpected UCIS(D) parent");
+
+							const auto p = tr.upperState - first;
+
+							if (seen[p] || !std::isfinite(tr.energy) || tr.energy <= 0. || tr.energy < previous)
+								throw std::runtime_error("Duplicate or unordered UCIS(D) state");
+
+							seen[p] = true;
+							previous = tr.energy;
+
+							const auto& mu = uSpec.transitions[p].transitionDipole;
+
+							if (!((tr.transitionDipole - mu).Length() < 1e-10 || (tr.transitionDipole + mu).Length() < 1e-10))
+								throw std::runtime_error("Changed UCIS(D) transition dipole");
+						}
+
+						return d;
+					};
+
 				if (z == 3)
 				{
 					double f = 0.;
@@ -2732,6 +2868,51 @@ int main(int argc, char** argv)
 						if (!(std::abs(spinSquared(k) - 0.750003097872) < 1e-7))
 							throw std::runtime_error("Incorrect Li UCIS excited-state spin");
 					}
+
+					const auto d = checkD({ 3, 0. }, 3);
+
+					for (const auto& tr : d.transitions)
+					{
+						if (!(std::abs(tr.energy - 0.085277717326421) < 1e-9))
+							throw std::runtime_error("Incorrect Li UCIS(D) energy");
+					}
+
+					const double cutoff = 0.5 * (uSpec.transitions.front().getEnergyEV() + d.transitions.front().getEnergyEV());
+
+					checkD({ 0, cutoff }, 0);
+
+					expectCISDError<std::invalid_argument>(
+						[&]
+						{
+							ucis.getUCISDSpectrum(nullptr, { -1, 0. });
+						});
+
+					for (double bad : { -1., std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity() })
+					{
+						expectCISDError<std::invalid_argument>(
+							[&]
+							{
+								ucis.getUCISDSpectrum(nullptr, { 1, bad });
+							});
+					}
+				}
+
+				if (z == 1)
+				{
+					// The H5 chain has a crossing between UCIS parents 10 and 11.
+					const auto full = checkD({}, 12);
+
+					if (full.transitions[9].upperState != 11 || full.transitions[10].upperState != 10 || !(full.transitions[9].energy < full.transitions[10].energy))
+						throw std::runtime_error("Incorrect H5 UCIS(D) state order");
+
+					const auto ten = checkD({ 10, 0. }, 10);
+
+					if (ten.transitions.back().upperState != 10 || !(std::abs(ten.transitions.back().energy - full.transitions[10].energy) < 1e-10))
+						throw std::runtime_error("Incorrect H5 UCIS(D) state limit");
+
+					const double cutoff = 0.5 * (uSpec.transitions[9].getEnergyEV() + uSpec.transitions[10].getEnergyEV());
+
+					checkSpectrumPrefix(ten, checkD({ 0, cutoff }, 10), 10);
 				}
 
 				const auto td = ucis.getUTDHFSpectrum();
@@ -2746,6 +2927,12 @@ int main(int argc, char** argv)
 					checkSpectrumPrefix(uSpec, ucis.getUCISSpectrum(&limitedSpin, { 1, 0. }), 1);
 					if (limitedSpin.size() != m || !limitedSpin.isApprox(spinSquared, 1e-10))
 						throw std::runtime_error("UCIS limits changed spin indexing");
+
+					const auto first = checkD({ 1, 0. }, 1);
+
+					if (first.transitions.front().upperState != 3 || !(std::abs(first.transitions.front().energy - 0.14967185131) < 1e-8))
+						throw std::runtime_error("Incorrect boron UCIS(D) parent");
+
 					checkSpectrumPrefix(td, ucis.getUTDHFSpectrum({ 1, 0. }), 1);
 					checkSpectrumPrefix(uSpec, ucis.getUCISSpectrum(nullptr, { 0, 0.5 * uSpec.transitions.front().getEnergyEV() }), 0);
 					checkSpectrumPrefix(td, ucis.getUTDHFSpectrum({ 0, 0.5 * td.transitions.front().getEnergyEV() }), 0);
@@ -2937,6 +3124,8 @@ int main(int argc, char** argv)
 			if (uSpec.transitions.size() != 1)
 				throw std::runtime_error("Expected one H2+ UCIS transition");
 
+			checkSpectrumPrefix(uSpec, ucis.getUCISDSpectrum(), 1);
+
 			const auto& tr = uSpec.transitions.front();
 
 			if (!(std::abs(tr.energy - A(0, 0)) < 1e-10 && std::abs(tr.getDipoleStrength() - uov.squaredNorm()) < 1e-10))
@@ -3072,7 +3261,7 @@ int main(int argc, char** argv)
 			}
 		}
 
-		std::cout << "Allocation, RHF/UHF, MP2, CIS/UCIS, CCSD, TDHF/UTDHF, ChemUtils, Spectral, and GaussianOrbital derivative tests passed\n";
+		std::cout << "Allocation, RHF/UHF, MP2, CIS/UCIS, CIS(D)/UCIS(D), CCSD, TDHF/UTDHF, ChemUtils, Spectral, and GaussianOrbital derivative tests passed\n";
 		return 0;
 	}
 	catch (const std::exception& e) {

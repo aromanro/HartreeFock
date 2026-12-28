@@ -16,7 +16,6 @@ namespace HartreeFock {
         using Repository = GaussianIntegrals::MolecularOrbitalsIntegralsRepository;
 
     public:
-
         explicit MOIntegrals(const RestrictedHartreeFock& hf, const Repository* spatial = nullptr)
             : alpha(hf.C), beta(hf.C), aa(spatial ? *spatial : Repository(hf.integralsRepository))
         {
@@ -37,6 +36,11 @@ namespace HartreeFock {
 
             bb.emplace(hf.integralsRepository);
             ab.emplace(hf.integralsRepository, beta);
+        }
+
+        bool belongsTo(const UnrestrictedHartreeFock& hf) const noexcept
+        {
+            return bb && ab && &alpha == &hf.Cplus && &beta == &hf.Cminus;
         }
 
         double get(Spin left, int p, int q, Spin right, int r, int s)

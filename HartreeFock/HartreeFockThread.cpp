@@ -326,8 +326,6 @@ void HartreeFockThread::CalculateSpectrum()
 
 	if (!SetAlgorithm(molecule.alphaElectrons == molecule.betaElectrons)) return;
 	auto* rhf = dynamic_cast<HartreeFock::RestrictedHartreeFock*>(algorithm.get());
-	if (run.method == SpectrumMethod::CISD && !rhf)
-		throw std::invalid_argument("CIS(D) requires a restricted HF reference.");
 
 	algorithm->Init(&molecule);
 	if (terminate) return;
@@ -363,6 +361,8 @@ void HartreeFockThread::CalculateSpectrum()
 			run.spectrum = cis.getUCISSpectrum(nullptr, run.limits);
 		else if (run.method == SpectrumMethod::TDHF)
 			run.spectrum = cis.getUTDHFSpectrum(run.limits);
+		else if (run.method == SpectrumMethod::CISD)
+			run.spectrum = cis.getUCISDSpectrum(nullptr, run.limits);
 		else
 			throw std::invalid_argument("Unsupported unrestricted spectrum method.");
 	}
