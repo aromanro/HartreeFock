@@ -31,6 +31,7 @@
 #include "CISettingsDialog.h"
 #include "ElectronicSolverPolicy.h"
 #include "PropertyDialog.h"
+#include "PolarizabilityDialog.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -59,6 +60,8 @@ BEGIN_MESSAGE_MAP(CHartreeFockDoc, CDocument)
 	ON_COMMAND(ID_COMPUTATION_START, &CHartreeFockDoc::OnComputationStart)
 	ON_UPDATE_COMMAND_UI(ID_COMPUTATION_START, &CHartreeFockDoc::OnUpdateComputationStart)
 	ON_COMMAND(ID_COMPUTATION_SPECTRUM, &CHartreeFockDoc::OnSpectrum)
+	ON_COMMAND(ID_COMPUTATION_POLARIZABILITY, &CHartreeFockDoc::OnPolarizability)
+	ON_UPDATE_COMMAND_UI(ID_COMPUTATION_POLARIZABILITY, &CHartreeFockDoc::OnUpdateSpectrum)
 	ON_COMMAND(ID_COMPUTATION_PROPERTIES, &CHartreeFockDoc::OnProperties)
 	ON_UPDATE_COMMAND_UI(ID_COMPUTATION_PROPERTIES, &CHartreeFockDoc::OnUpdateSpectrum)
 	ON_COMMAND(ID_COMPUTATION_REPLOT_PROPERTIES, &CHartreeFockDoc::OnReplotProperties)
@@ -91,6 +94,7 @@ BOOL CHartreeFockDoc::OnNewDocument()
 	results.clear();
 	trackedResults.clear();
 	propertySession.reset();
+	polarizabilitySession.reset();
 	mainPropertySession.reset();
 	previousChartTitle.Empty();
 	options = theApp.options;
@@ -1057,6 +1061,11 @@ void CHartreeFockDoc::OnSpectrum()
 void CHartreeFockDoc::OnUpdateSpectrum(CCmdUI* ui)
 {
 	ui->Enable(threadsList.empty());
+}
+
+void CHartreeFockDoc::OnPolarizability()
+{
+	if (threadsList.empty()) ShowPolarizabilityDialog(*this, theApp.options);
 }
 
 void CHartreeFockDoc::OnProperties()

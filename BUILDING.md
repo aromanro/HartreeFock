@@ -29,7 +29,7 @@ Other CMake projects can add the `HartreeFock` source subdirectory and link
 `HartreeFock::Numerics`. The sibling DMRG project uses this target. The
 standalone build has no dependency on the DMRG project.
 
-The full CTest run includes 15 groups. To rerun just the nine [Phase 5](phase_5_plan.md)
+The full CTest run includes 16 groups. To rerun just the nine [Phase 5](phase_5_plan.md)
 groups or a single group, use the test label or an anchored name.
 
 ```powershell
@@ -50,7 +50,7 @@ types, and keep the [Eigen ABI settings](LIBRARY_ABI.md) consistent.
 msbuild .\HartreeFock.sln /t:HartreeFockNumericsTests /p:Configuration=Release /p:Platform=x64 /p:EigenIncludeDir=C:\LIBs\eigen
 if ($LASTEXITCODE -ne 0) { throw "Numerical build failed" }
 $test = "./tests/x64/Release/HartreeFockNumericsTests.exe"
-foreach ($group in 'gaussian','response','structure','soc','vibrations','emission','properties','phosphorescence') {
+foreach ($group in 'gaussian','response','polarizability','structure','soc','vibrations','anharmonic','emission','properties','phosphorescence') {
     & $test ./HartreeFock/sto3g.txt "--$group"
     if ($LASTEXITCODE -ne 0) { throw "Failed test group $group" }
 }
@@ -68,6 +68,7 @@ the boundary regression. The other existing CTest groups use `--ci`, `--mrpt2`,
 |---|---|---|
 | `hartreefock_gaussian` | `--gaussian` | Gaussian center derivatives through second order, shifted powers, Coulomb centers, ERI permutations and Boys table growth |
 | `hartreefock_response` | `--response` | RHF and UHF response, Cartesian gradients, Hessians and permanent dipole Jacobians |
+| `hartreefock_polarizability` | `--polarizability` | Static and damped tensors, absolute cross sections, direct TDHF vs full state sum, finite fields, boron zero modes, hydrogen isotropy, resonance handling and CSV |
 | `hartreefock_structure` | `--structure` | Cartesian derivatives, relaxed MP2 vs finite fields, CCSD vs FCI dipoles and Jacobians, projected BFGS, trial rollback, corrected totals and two-surface LiH relaxation |
 | `hartreefock_soc` | `--soc` | Spin–orbit signs, singlet and triplet CIS parent solvers, unstable triplets, multiplet cutoffs, workspace limits, mixed strengths, Na splitting and scalar mass–velocity and Darwin terms |
 | `hartreefock_vibrations` | `--vibrations` | Normal modes, IR units, spin weights, [effective rotor and Coriolis tests](HartreeFock/RotorModelTests.cpp), dense and iterative [DVR fits](HartreeFock/RadialFitTests.cpp), a 16,386-point oscillator, double-well parity, energy rescaling, radial cutoffs and Franck–Condon overlaps |
@@ -93,6 +94,8 @@ to check the stored choices against the compiled policy and compare the
 Automatic spectra with fresh dense results.
 
 ### Exercise the Windows dialogs
+
+Run `python -B tests/polarizability_smoke.py` to exercise **Computation > Dipole polarizability**. The test compares water tensors from direct TDHF, a full state sum and a saved absorption spectrum. It checks narrow plots, wavelength coordinates, CSV values and calculation details, saved geometry, EOM warnings, validation, cancellation, reopening, New and the even-tempered hydrogen static limit. Run it separately from the other GUI tests because they share an isolated test profile.
 
 Run `python -B tests/cis_spectrum_smoke.py` after building the x64 Release application to check the solver controls for CIS, CIS(D), UCIS, UCIS(D), TDHF, UTDHF, guided ΔSCF, NOCI and EOM seeds. It checks saved preferences, full-spectrum fallback and replot. The water cases check the signed warnings for both EOM methods and verify that the neighboring bright line remains on the chart. Run the GUI tests one at a time because they share a test profile. The numerical `hartreefock_boundary` and `hartreefock_ci` groups check dense and Davidson results, selection limits, stability, zero modes, cancellation and corrected state ordering. For a larger water calculation, run `./tests/x64/Release/HartreeFockNumericsTests.exe ./HartreeFock/sto3g.txt --diffuse-water`.
 

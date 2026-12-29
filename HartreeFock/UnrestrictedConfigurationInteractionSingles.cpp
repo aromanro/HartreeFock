@@ -481,8 +481,13 @@ namespace HartreeFock {
     }
 
 
-    static Eigen::Index removeDarkZeroModes(Eigen::MatrixXd& A, Eigen::MatrixXd& B, Eigen::MatrixXd& ov)
+    Eigen::Index UnrestrictedConfigurationInteractionSingles::removeDarkZeroModes(
+        Eigen::MatrixXd& A, Eigen::MatrixXd& B, Eigen::MatrixXd& ov)
     {
+        if (A.rows() != A.cols() || B.rows() != A.rows() || B.cols() != A.cols() ||
+            ov.rows() != A.rows() || ov.cols() != 3)
+            throw std::invalid_argument("Invalid UTDHF zero-mode dimensions");
+        if (!A.rows()) return 0;
         Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(A);
 
         if (es.info() != Eigen::Success || !es.eigenvalues().allFinite() || !es.eigenvectors().allFinite())

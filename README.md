@@ -133,6 +133,32 @@ The [surface guide](STRUCTURE.md) lists supported derivative routes. See [vibrat
 
 Cancelled or failed calculations preserve the displayed spectrum. A successful replot with no visible intensity clears the old lines and labels the chart accordingly. Change the populations, range or stick floor and replot to recover visible lines.
 
+### Dipole polarizability and photoabsorption
+
+Open **Computation > Dipole polarizability** to calculate the electronic response at fixed nuclear positions. Choose a molecule, either atom or the even-tempered hydrogen basis. For a molecule, set the bond length in angstroms. Fresh calculations use the geometry, basis, electron counts and HF settings from **Options**.
+
+| Source | Calculation |
+|---|---|
+| **Direct TDHF / UTDHF** | Solve the driven response for three Cartesian field directions. The static limit gives the coupled HF polarizability. Dense setup is performed once, with a linear-time tridiagonal solve at each frequency. |
+| **TDHF / UTDHF - all states** | Calculate all TDHF excitations and sum their transition moments. This provides an independent check of the direct solver for the same HF reference. |
+| **Last absorption spectrum - state sum** | Reuse the saved transitions from **Absorption spectrum** with their original method, geometry, and state limits. This option appears when transitions are available. The read-only target and bond length show the saved geometry. Switching back restores the inputs for a fresh calculation. |
+
+Select **Static only** and **Calculate** for the undamped tensor at zero frequency. For a scan, enter increasing bounds and the number of points, up to 100,001. One point requires equal bounds. The grid is uniform in the selected unit, including both endpoints. Wavelength must be positive. If two requested points would give the same photon energy at machine precision, widen the range or reduce the point count. Very narrow plots label the horizontal axis relative to the first point. The sample report and CSV retain absolute coordinates.
+
+Damping is the imaginary energy shift in eV, approximately the half-width of an isolated line. Use positive damping for absorption. At an undamped resonance the solver reports an error if a field drives the resonant mode. A completely dark mode leaves the response from the other modes available.
+
+For example, select **H (even-tempered)**, **Direct TDHF / UTDHF**, 9–13 eV, 801 points and 0.02 eV damping. Choose **Calculate**, then **Cross section (Mb)** to see the Lyman resonances. The static isotropic polarizability in this basis is about 4.4976053 atomic units.
+
+**View** switches between the real or imaginary polarizability and the isotropic photoabsorption cross section. Select the isotropic mean or a tensor component, or enter a sample number and choose **Go** to inspect its tensor. Every scan reports the undamped static result separately. A damped scan at zero photon energy evaluates the response at an imaginary frequency.
+
+**Export CSV** writes the static row followed by all scan points, including photon energy, damping, all nine complex tensor components, the trace divided by three and the cross section in megabarns (1 Mb = 10⁻¹⁸ cm²). The last column identifies the calculation and flags limited state sets and omitted negative EOM strengths. Export always uses the last successful result, even after input changes or cancellation. Closing the dialog retains the result until a new document is started.
+
+The state sum uses both resonance terms in [Toulouse's response theory notes, section 2.5.3](https://www.lct.jussieu.fr/pagesperso/toulouse/enseignement/molecular_properties.pdf#page=17). In atomic units the [cross section](https://nomad-laboratory.de/uploads/publications/th/Gobre_VV_thesis.pdf#page=64) is 4π ω Im(αᵢₛₒ) / c. Changing the horizontal unit leaves this value unchanged at a given photon energy. The separate **Absorption spectrum** window plots oscillator strengths or their density.
+
+**Accuracy.** Both TDHF routes work in a finite orbital basis. The cross section describes broadened discrete lines and does not model an ionization continuum. The saved-state sum is an estimate based on available transitions. A state cutoff, a single ΔSCF excitation or a small active space can omit significant contributions even far below resonance. For EOM the sum uses symmetrized products of the forward and reverse moments and excludes negative strengths with the same warning threshold as the absorption plot.
+
+Library callers can construct [Spectral::DirectTDHF](HartreeFock/DirectTDHF.h) from a converged HF reference or [Spectral::DipoleSum](HartreeFock/DipoleResponse.h) from an electronic spectrum. Both provide `evaluate(energyHartree, dampingHartree)` and accept an optional cancellation flag. Use `Spectral::DipoleScan::calculate(grid, solver)` for the static result and frequency scan. The grid uses the selected axis unit and damping in eV.
+
 ### Absorption spectra
 
 Open **Computation > Absorption spectrum** for the chosen molecule, either atom or [isolated hydrogen](#hydrogen-lyman-series). The HF settings and electron counts select a restricted or unrestricted reference. CIS(D) and UCIS(D) use the corrected energies with the corresponding CIS or UCIS transition dipoles.

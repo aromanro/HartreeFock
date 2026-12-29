@@ -69,6 +69,7 @@
     <ClCompile Include="PropertyJobTests.cpp" />
     <ClCompile Include="PhosphorescenceTests.cpp" />
     <ClCompile Include="NumericsBoundaryTests.cpp" />
+    <ClCompile Include="DipoleResponseTests.cpp" />
     <ClCompile Include="CITests.cpp" />
     <ClCompile Include="MRPT2Tests.cpp" />
     <ClInclude Include="MRPT2IntegralTests.h" />

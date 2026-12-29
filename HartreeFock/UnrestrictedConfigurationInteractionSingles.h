@@ -42,6 +42,10 @@ namespace HartreeFock {
 
         UTDHFBlocks getUTDHFBlocks() const;
 
+        // Project the same uncoupled, dipole-inactive null space out of the
+        // eigenvalue problem and the driven response equations.
+        static Eigen::Index removeDarkZeroModes(Eigen::MatrixXd& A, Eigen::MatrixXd& B, Eigen::MatrixXd& ov);
+
         Eigen::MatrixXd getOccupiedVirtualPositionMatrix() const;
 
         // Limits count positive roots, including dark states. Optional spinSquared

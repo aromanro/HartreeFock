@@ -3062,6 +3062,7 @@ END
 
 void runGaussianTests(const std::filesystem::path&);
 void runResponseTests(const std::filesystem::path&);
+void runDipoleResponseTests(const std::filesystem::path&);
 void runRelativityTests(const std::filesystem::path&);
 void runVibrationTests(const std::filesystem::path&);
 void runRotorSpinTests();
@@ -3117,6 +3118,7 @@ int main(int argc, char** argv)
 		}
 		if (argc == 3 && std::string(argv[2]) == "--emission") { runEmissionTests(sto); return 0; }
 		if (argc == 3 && std::string(argv[2]) == "--response") { runResponseTests(sto); return 0; }
+		if (argc == 3 && std::string(argv[2]) == "--polarizability") { runDipoleResponseTests(sto); return 0; }
 		if (argc == 3 && std::string(argv[2]) == "--gaussian") { runGaussianTests(sto); return 0; }
 		if (argc == 3 && (std::string(argv[2]) == "--mrpt2-reference" || std::string(argv[2]) == "--mrpt2-streamed")) {
 			benchmarkMRPT2(sto, std::string(argv[2]) == "--mrpt2-streamed");

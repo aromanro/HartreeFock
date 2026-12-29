@@ -81,6 +81,10 @@
     <ClCompile Include="Coefficients.cpp" />
     <ClCompile Include="ContractedGaussianOrbital.cpp" />
     <ClCompile Include="ElectronicSpectrum.cpp" />
+    <ClCompile Include="DipoleResponse.cpp" />
+    <ClInclude Include="DipoleResponse.h" />
+    <ClCompile Include="DirectTDHF.cpp" />
+    <ClInclude Include="DirectTDHF.h" />
     <ClCompile Include="CIIntegrals.cpp" />
     <ClCompile Include="CASPT2.cpp" />
     <ClCompile Include="MRPT2Contract.cpp" />

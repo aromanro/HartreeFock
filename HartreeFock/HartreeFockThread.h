@@ -99,6 +99,9 @@ public:
 
 	void Calculate() noexcept override;
 	void Terminate();
+	// Shared setup for an absorption spectrum or a driven dipole response.
+	// The returned reference belongs to this worker. Null on cancellation.
+	HartreeFock::HartreeFockAlgorithm* PrepareSpectrumReference(const SpectrumRun& run);
 	bool Converged() const;
 	const char* FailureMessage() const { return failure; } // Read after join().
 	const char* SkippedMessage() const { return skipped; } // The first point left out. Read after join().

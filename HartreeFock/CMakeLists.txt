@@ -61,6 +61,8 @@ add_library(hartreefock_numerics STATIC
   UnrestrictedHartreeFock.cpp
   UnrestrictedConfigurationInteractionSingles.cpp
   ElectronicSpectrum.cpp
+  DipoleResponse.cpp
+  DirectTDHF.cpp
   CIIntegrals.cpp
   CASPT2.cpp
   MRPT2Contract.cpp
@@ -117,6 +119,7 @@ if(BUILD_TESTING)
   endforeach()
   add_executable(hartreefock_boundary_tests
     NumericsBoundaryTests.cpp
+    DipoleResponseTests.cpp
     CITests.cpp
     CIBenchmark.cpp
     MRPT2Tests.cpp
@@ -136,6 +139,8 @@ if(BUILD_TESTING)
     PhosphorescenceTests.cpp
   )
   target_link_libraries(hartreefock_boundary_tests PRIVATE HartreeFock::Numerics)
+  add_test(NAME hartreefock_polarizability
+    COMMAND hartreefock_boundary_tests "${CMAKE_CURRENT_SOURCE_DIR}/sto3g.txt" --polarizability)
   foreach(group IN ITEMS gaussian response structure soc vibrations anharmonic emission properties phosphorescence)
     add_test(NAME hartreefock_${group}
       COMMAND hartreefock_boundary_tests "${CMAKE_CURRENT_SOURCE_DIR}/sto3g.txt" --${group})

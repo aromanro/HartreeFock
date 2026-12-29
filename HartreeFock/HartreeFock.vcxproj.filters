@@ -168,6 +168,12 @@
     <ClInclude Include="PropertyDialog.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="PolarizabilityDialog.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <None Include="PolarizabilityDialog.rc2">
+      <Filter>Resource Files</Filter>
+    </None>
     <None Include="PropertyDialog.rc2">
       <Filter>Resource Files</Filter>
     </None>
@@ -276,6 +282,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="PropertyDialog.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="PolarizabilityDialog.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="CISettingsDialog.cpp">

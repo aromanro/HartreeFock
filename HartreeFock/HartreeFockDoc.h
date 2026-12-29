@@ -21,6 +21,7 @@
 
 class CHartreeFockView;
 struct PropertySession;
+struct PolarizabilitySession;
 
 class CHartreeFockDoc : public CDocument
 {
@@ -86,6 +87,8 @@ public:
 	std::optional<SpectrumRun> spectrumRun;
 
 	afx_msg void OnSpectrum();
+	afx_msg void OnPolarizability();
+	std::shared_ptr<PolarizabilitySession> polarizabilitySession;
 	afx_msg void OnProperties();
 	afx_msg void OnReplotProperties();
 	afx_msg void OnUpdateReplotProperties(CCmdUI* ui);

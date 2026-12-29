@@ -72,6 +72,28 @@
 #define ID_COMPUTATION_SPECTRUM         32773
 #define ID_COMPUTATION_PROPERTIES       32774
 #define ID_COMPUTATION_REPLOT_PROPERTIES 32775
+#define ID_COMPUTATION_POLARIZABILITY    32776
+#define IDD_POLARIZABILITY               320
+#define IDC_DP_SOURCE                    1201
+#define IDC_DP_TARGET                    1202
+#define IDC_DP_BOND                      1203
+#define IDC_DP_UNIT                      1204
+#define IDC_DP_MIN                       1205
+#define IDC_DP_MAX                       1206
+#define IDC_DP_COUNT                     1207
+#define IDC_DP_DAMPING                   1208
+#define IDC_DP_QUANTITY                  1209
+#define IDC_DP_COMPONENT                 1210
+#define IDC_DP_STATIC                    1211
+#define IDC_DP_REPORT                    1212
+#define IDC_DP_STATUS                    1213
+#define IDC_DP_PLOT                      1214
+#define IDC_DP_EXPORT                    1215
+#define IDC_DP_HINT                      1216
+#define IDC_DP_SAMPLE                    1217
+#define IDC_DP_PREVIOUS                  1218
+#define IDC_DP_NEXT                      1219
+#define IDC_DP_GO                        1220
 #define IDC_DIFFUSE_H                   1031
 #define IDC_SHAPE_STICK                 1032
 #define IDC_SHAPE_GAUSSIAN              1033
@@ -247,9 +269,9 @@
 // 
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        320
-#define _APS_NEXT_COMMAND_VALUE         32776
-#define _APS_NEXT_CONTROL_VALUE         1201
+#define _APS_NEXT_RESOURCE_VALUE        321
+#define _APS_NEXT_COMMAND_VALUE         32777
+#define _APS_NEXT_CONTROL_VALUE         1221
 #define _APS_NEXT_SYMED_VALUE           311
 #endif
 #endif

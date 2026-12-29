@@ -125,6 +125,7 @@ BEGIN
         MENUITEM "&Options",                    ID_COMPUTATION_OPTIONS
         MENUITEM "&Start/Stop",                 ID_COMPUTATION_START
 		MENUITEM "&Absorption spectrum...",     ID_COMPUTATION_SPECTRUM
+        MENUITEM "Dipole &polarizability...",   ID_COMPUTATION_POLARIZABILITY
         MENUITEM "Structure and &spectroscopy...", ID_COMPUTATION_PROPERTIES
         MENUITEM "&Replot main spectrum...", ID_COMPUTATION_REPLOT_PROPERTIES
     END
@@ -316,6 +317,7 @@ BEGIN
 END
 
 #include "PropertyDialog.rc2"
+#include "PolarizabilityDialog.rc2"
 
 IDD_SPECTRUM DIALOGEX 0, 0, 268, 333
 STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
@@ -722,6 +724,7 @@ BEGIN
     ID_COMPUTATION_START    "Start or Stop the calculation\nStart/Stop"
 	ID_COMPUTATION_PROPERTIES "Geometry, IR, emission and relativistic corrections\nStructure and spectroscopy"
     ID_COMPUTATION_REPLOT_PROPERTIES "Reopen the Structure and spectroscopy result shown in the main chart\nReplot main spectrum"
+    ID_COMPUTATION_POLARIZABILITY "Static and dynamic dipole polarizability and photoabsorption cross sections\nDipole polarizability"
     ID_COMPUTATION_SPECTRUM "Compute a single absorption spectrum\nAbsorption spectrum"
 END
 

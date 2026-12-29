@@ -332,11 +332,8 @@ double HartreeFockThread::ComputeAtom(const Systems::AtomWithShells& atom)
 	return result * Hartree;
 }
 
-void HartreeFockThread::CalculateSpectrum()
+HartreeFock::HartreeFockAlgorithm* HartreeFockThread::PrepareSpectrumReference(const SpectrumRun& run)
 {
-	auto& run = *spectrumRun;
-	if (run.method == SpectrumMethod::DeltaSCF || run.method == SpectrumMethod::NOCI) run.limits = {};
-	else run.limits.validate();
 	if (run.target == SpectrumTarget::Molecule)
 	{
 		position = run.bondAngstrom;
@@ -385,14 +382,22 @@ void HartreeFockThread::CalculateSpectrum()
 	if (!n || molecule.alphaElectrons > n || molecule.betaElectrons > n)
 		throw std::invalid_argument("Electron counts exceed the basis capacity.");
 
-	if (!SetAlgorithm(molecule.alphaElectrons == molecule.betaElectrons)) return;
+	if (!SetAlgorithm(molecule.alphaElectrons == molecule.betaElectrons)) return nullptr;
 	algorithm->Init(&molecule);
-	if (terminate) return;
+	if (terminate) return nullptr;
 	const double energy = algorithm->Calculate();
-	if (terminate) return;
+	if (terminate) return nullptr;
 	if (!algorithm->converged || !std::isfinite(energy))
 		throw std::runtime_error("Spectrum requires a converged HF solution.");
+	return algorithm.get();
+}
 
+void HartreeFockThread::CalculateSpectrum()
+{
+	auto& run = *spectrumRun;
+	if (run.method == SpectrumMethod::DeltaSCF || run.method == SpectrumMethod::NOCI) run.limits = {};
+	else run.limits.validate();
+	if (!PrepareSpectrumReference(run)) return;
 	if (IsCISpectrum(run.method))
 	{
 		run.spectrum = HartreeFock::PostHFSpectrum(*algorithm, CIMethod(run.method), run.limits,
