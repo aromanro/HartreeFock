@@ -41,6 +41,59 @@ inline void checkCIAdapters(HartreeFock::HartreeFockAlgorithm& hf)
         reject([&] { CIText::weights(bad); });
     reject([] { CIText::spin(L"singlet"); });
 
+    // Both profile sections and the setup dialog use these conversions.
+    CISettings pt;
+    pt.inactive = {0, 1};
+    pt.active = {2, 3};
+    pt.frozen = {3};
+    CIText::readCorrection(pt, 0, L"", 0, L"0");
+    require(pt.correction == MRPT2Method::None, "Legacy profile enabled a correction");
+    CIText::readCorrection(pt, 1, L"1", 0, L"0");
+    require(pt.correction == MRPT2Method::StronglyContractedNEVPT2 &&
+        pt.frozen == std::vector<int>{3} && pt.frozenInactive == std::vector<int>{0},
+        "Fixed orbitals incorrectly changed the correlated core");
+    for (auto shift : {ShiftKind::Real, ShiftKind::SpectralImaginary}) {
+        const double amount = .12784291503;
+        CIText::readCorrection(pt, static_cast<int>(MRPT2Method::SingleStateCASPT2),
+            CIText::format(pt.frozenInactive, 1), static_cast<int>(shift), CIText::format<double>({amount}, 0));
+        require(pt.shift == shift && pt.shiftHartree == amount && pt.correction == MRPT2Method::SingleStateCASPT2,
+            "CASPT2 shift profile round trip changed the Hamiltonian");
+    }
+    for (const auto* bad : {L"0", L"-1", L"nan", L"1.0x"})
+        reject([&] { CIText::readCorrection(pt, 2, L"", 1, bad); });
+    reject([&] { CIText::readCorrection(pt, 1, L"", 1, L".2"); });
+    reject([&] { CIText::readCorrection(pt, 2, L"3", 0, L"0"); });
+    reject([&] { CIText::readCorrection(pt, 2, L"1,1", 0, L"0"); });
+    reject([&] { CIText::readCorrection(pt, 99, L"", 0, L"0"); });
+    require(CASParentCount(M::CASCI, ci, 5, 1) == 5 && CASParentCount(M::CASCI, ci, 30, 2) == 5 &&
+        CASParentCount(M::CASCI, ci, 30, -1) == 30, "Invalid PT2 parent window");
+
+    Spectral::ElectronicSpectrum bare;
+    bare.populations = {.8, .15, .05};
+    bare.transitions.resize(2);
+    bare.transitions[0].energy = .1;
+    bare.transitions[0].transitionDipole = {};
+    bare.transitions[1].energy = .11;
+    bare.transitions[1].transitionDipole = {0., 0., -2.};
+    bare.transitions[1].upperState = 2;
+    std::vector<CICorrection> corrected(3);
+    for (int j = 0; j < 3; ++j) corrected[j].parentColumn = j;
+    corrected[0].totalHartree = -10.02;
+    corrected[1].totalHartree = -9.91;
+    corrected[2].totalHartree = -9.93;
+    const auto first = CorrectedCASLines(bare, corrected, {1, .10 * Hartree});
+    require(first.transitions.size() == 1 && first.transitions[0].upperState == 2 &&
+        first.transitions[0].transitionDipole.Z == -2. && bare.transitions[0].energy == .1 &&
+        bare.transitions[1].energy == .11, "PT2 sorted or filtered the parent before correcting");
+    close(first.transitions[0].energy, .09);
+    close(first.getAbsorptionWeight(first.transitions[0]), .8 * (2./3.) * .09 * 4.);
+    close(first.getPopulation(first.transitions[0].upperState), .05);
+    const auto both = CorrectedCASLines(bare, corrected, {});
+    require(both.transitions.size() == 2 && both.transitions[1].upperState == 1 &&
+        both.transitions[1].getOscillatorStrength() == 0., "PT2 discarded a dark line");
+    corrected[1].totalHartree = -10.03;
+    reject([&] { CorrectedCASLines(bare, corrected, {}); });
+
     const auto size = PreviewCI(M::CASCI, ci, 2, 1, 1);
     require(size.determinants == 4 && size.spinStates == 3 && size.activeElectrons == 2 && size.activeOrbitals == 2 &&
         size.workspaceLimit == 16 * 1024 * 1024 && !size.excludesClosedShell, "Wrong CI resource preview");

@@ -121,7 +121,8 @@ private:
 	void SetBondLength(double length);
 	void ApproachStart(const BondLengthScan& scan);
 	void Scan();
-	double CalculatePoint(HartreeFock::CISequence* sequence = nullptr);
+	double CalculatePoint(HartreeFock::CISequence* sequence = nullptr,
+		HartreeFock::CISequencePoint* corrected = nullptr);
 	double ComputeAtom(const Systems::AtomWithShells& atom);
 	void CalculateSpectrum();
 };

@@ -64,6 +64,13 @@
     <ClCompile Include="ContractedGaussianOrbital.cpp" />
     <ClCompile Include="ElectronicSpectrum.cpp" />
     <ClCompile Include="CIIntegrals.cpp" />
+    <ClCompile Include="CASPT2.cpp" />
+    <ClCompile Include="MRPT2Contract.cpp" />
+    <ClCompile Include="MRPT2Solver.cpp" />
+    <ClCompile Include="NEVPT2.cpp" />
+    <ClCompile Include="MRPT2Space.cpp" />
+    <ClCompile Include="MRPT2Integrals.cpp" />
+    <ClCompile Include="MRPT2.cpp" />
     <ClCompile Include="CISelective.cpp" />
     <ClCompile Include="CISolver.cpp" />
     <ClCompile Include="CIDirect.cpp" />
@@ -112,6 +119,13 @@
     <ClInclude Include="HartreeFockEigenABI.h" />
     <ClInclude Include="CI.h" />
     <ClInclude Include="CIDetail.h" />
+    <ClInclude Include="MRPT2Contract.h" />
+    <ClInclude Include="MRPT2Solver.h" />
+    <ClInclude Include="MRPT2Space.h" />
+    <ClInclude Include="MRPT2.h" />
+    <ClInclude Include="MRPT2Detail.h" />
+    <ClInclude Include="MRPT2Settings.h" />
+    <ClInclude Include="MRPT2Integrals.h" />
     <ClInclude Include="CISelective.h" />
     <ClInclude Include="CISolver.h" />
     <ClInclude Include="CIDirect.h" />

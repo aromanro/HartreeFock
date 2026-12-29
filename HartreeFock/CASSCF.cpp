@@ -324,6 +324,8 @@ namespace HartreeFock {
                 final.iterations = final.acceptedSteps = iter;
                 final.rejectedSteps = rejected;
                 final.gradientNorm = norm;
+                final.orbitalTolerance = options.gradientTolerance;
+                final.optimizedWeights.assign(weights.data(),weights.data()+weights.size());
                 final.objectiveHistory = std::move(energies);
                 final.workspaceEstimate = workspace;
                 final.products = products;

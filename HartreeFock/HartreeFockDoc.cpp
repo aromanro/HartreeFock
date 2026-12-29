@@ -342,6 +342,37 @@ void CHartreeFockDoc::Dump(CDumpContext& dc) const
 // CHartreeFockDoc commands
 
 namespace {
+	struct PTDiagnostics {
+		double minWeight = 1.;
+		std::size_t rank = 0, raw = 0;
+		bool intruder = false, rankChange = false;
+
+		void Include(const HartreeFock::CICorrection& state)
+		{
+			minWeight = (std::min)(minWeight, state.referenceWeight);
+			intruder |= state.intruder;
+			if (raw && state.retainedRank != rank) rankChange = true;
+			if (!raw || state.retainedRank < rank) {
+				raw = state.rawColumns;
+				rank = state.retainedRank;
+			}
+		}
+
+		void Append(CString& title, const HartreeFock::CISettings& ci) const
+		{
+			using namespace HartreeFock;
+			title.AppendFormat(L"\n%s", CIText::correctionName(ci.correction));
+			if (!ci.frozenInactive.empty())
+				title.AppendFormat(L"  Excluded MOs %s", CIText::format(ci.frozenInactive, 1).c_str());
+			if (ci.shift != ShiftKind::None)
+				title.AppendFormat(L"  %s shift %g Eh (Hylleraas)",
+					ci.shift == ShiftKind::Real ? L"Real" : L"Spectral imaginary", ci.shiftHartree);
+			if (raw) title.AppendFormat(L"  %s rank %zu/%zu", rankChange ? L"Min" : L"Retained", rank, raw);
+			title.AppendFormat(L"  Min ref. weight %.4g", minWeight);
+			if (intruder) title += L"  Possible intruder";
+		}
+	};
+
 	struct SpectrumLabels
 	{
 		const wchar_t* axis;
@@ -529,6 +560,9 @@ namespace {
 					hint.Format(L"%zu inactive and %zu active orbitals.", run.ci.inactive.size(), run.ci.active.size());
 				hint.AppendFormat(L"  2S = %s.\r\nDark states count. Use 0 only for small CI spaces.",
 					HartreeFock::CIText::spin(run.ci.twiceSpin).c_str());
+				if (CorrectCAS(CIMethod(ci), run.ci))
+					hint.Format(L"%s energies with CAS dipoles. Dark states count.\r\nLimits apply within the corrected parent window.",
+						HartreeFock::CIText::correctionName(run.ci.correction));
 			}
 			else if (IsDlgButtonChecked(IDC_SPECTRUM_CISD))
 				hint = L"Dark states count. Limits apply before the doubles correction.";
@@ -597,8 +631,10 @@ namespace {
 				if (id == IDC_CI_SETUP && IsCISpectrum(SelectedCI()))
 				{
 					const int system = IsDlgButtonChecked(IDC_RADIO1) ? 0 : IsDlgButtonChecked(IDC_RADIO2) ? 1 : 2;
+					const auto states = GetDlgItemInt(IDC_SPECTRUM_MAX_STATES);
 					CISettingsDialog dialog(CIMethod(SelectedCI()), run.ci, system,
-						IsDlgButtonChecked(IDC_DIFFUSE_H) && GetDlgItem(IDC_DIFFUSE_H)->IsWindowEnabled());
+						IsDlgButtonChecked(IDC_DIFFUSE_H) && GetDlgItem(IDC_DIFFUSE_H)->IsWindowEnabled(),
+						false, states && states <= INT_MAX ? static_cast<int>(states) : -1);
 					if (dialog.DoModal() == IDOK)
 					{
 						run.ci = dialog.settings;
@@ -1132,6 +1168,8 @@ void CHartreeFockDoc::SetSpectrumChart()
 			method.AppendFormat(L"(%d,%d)", run.ciSummary.size.activeElectrons, run.ciSummary.size.activeOrbitals);
 		if (run.method == SpectrumMethod::CASSCF && run.ci.weights.size() > 1)
 			method.AppendFormat(L" (%zu weights)", run.ci.weights.size());
+		if (CorrectCAS(CIMethod(run.method), run.ci))
+			method += L" (PT2 energies with CAS transition dipoles)";
 		color = RGB(33, 93, 128);
 		break;
 	case SpectrumMethod::NOCI:
@@ -1227,8 +1265,16 @@ void CHartreeFockDoc::SetSpectrumChart()
 	if (IsCISpectrum(run.method))
 	{
 		const auto& info = run.ciSummary;
-		m_Chart.title.AppendFormat(L"\nE\u2080 = %.9g Hartree   <S\u00b2> = %.4g   %zu determinants   CI estimate %.3g MiB",
+		m_Chart.title.AppendFormat(L"\nE\u2080 = %.9g Hartree   <S\u00b2> = %.4g   %zu determinants   Workspace %.3g MiB",
 			info.lowestHartree, info.spinSquared, info.size.determinants, info.workspaceEstimate / 1048576.);
+		if (!info.corrections.empty())
+		{
+			PTDiagnostics pt;
+			for (const auto& state : info.corrections) pt.Include(state);
+			pt.Append(m_Chart.title, run.ci);
+			m_Chart.title.AppendFormat(L"  %zu/%zu parents%s", info.parentCount, info.size.spinStates,
+				info.limitedWindow ? L" (limited window)" : L"");
+		}
 		const auto dark = run.DarkStateCount();
 		if (dark) m_Chart.title.AppendFormat(L"   %zu dark", dark);
 		if (lines.empty()) m_Chart.title += run.limits.cutoffEV > 0. ? L" (none below cutoff)" : L" (no excitations)";
@@ -1399,11 +1445,27 @@ void CHartreeFockDoc::SetChartTitle()
 		const auto ordering = options.FollowCIState() ? L"overlap tracking" : L"energy order";
 		if (spin < 0) title.AppendFormat(L"  (%s, all spins)", ordering);
 		else title.AppendFormat(L"  (%s, S = %g)", ordering, .5 * spin);
-		if (trackedResults.size() > 1)
+		if (options.FollowCIState() && trackedResults.size() > 1)
 		{
 			const auto weakest = std::min_element(trackedResults.begin(), trackedResults.end(),
 				[](const auto& a, const auto& b) { return a.stateOverlap < b.stateOverlap; });
 			title.AppendFormat(L"  min overlap %.3g", weakest->stateOverlap);
+		}
+		if (CorrectCAS(options.postHFmethod, options.scanCI))
+		{
+			PTDiagnostics pt;
+			bool limited = false;
+			for (const auto& point : trackedResults)
+			{
+				pt.Include(point.lowerPT);
+				pt.Include(point.upperPT);
+				limited |= point.limitedWindow;
+			}
+			pt.Append(title, options.scanCI);
+			if (options.FollowCIState()) title += L"  Matched pair";
+			else if (excitation || options.ExcitedTotalScan())
+				title += limited ? L"  Limited parent window" : L"  Corrected order";
+			else title += L"  Lowest parent";
 		}
 		if (options.DisplayHOMOEnergy == 2 && !options.CanComputeFragments() && !excitation && !options.ExcitedTotalScan())
 			title += L" (binding unavailable)";

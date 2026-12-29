@@ -223,7 +223,7 @@ void HartreeFockThread::ApproachStart(const BondLengthScan& scan)
 	}
 }
 
-double HartreeFockThread::CalculatePoint(HartreeFock::CISequence* sequence)
+double HartreeFockThread::CalculatePoint(HartreeFock::CISequence* sequence, HartreeFock::CISequencePoint* corrected)
 {
 	const double energy = algorithm->Calculate();
 	if (terminate || !opt.computePostHF) return energy;
@@ -234,7 +234,7 @@ double HartreeFockThread::CalculatePoint(HartreeFock::CISequence* sequence)
 			auto ci = opt.scanCI;
 			// Separated neutral atoms have their own ground-state occupations.
 			if (atomicNumber) ci.twiceSpin = HartreeFock::CISettings::minimumSpin;
-			return HartreeFock::PostHFScanEnergy(*algorithm, opt.postHFmethod, opt.postHFRoot, ci, opt.ciQuantity);
+			return HartreeFock::PostHFScanEnergy(*algorithm, opt.postHFmethod, opt.postHFRoot, ci, opt.ciQuantity, corrected);
 		}
 		return HartreeFock::PostHFScanEnergy(*algorithm, opt.postHFmethod, opt.postHFRoot);
 	}
@@ -257,6 +257,7 @@ void HartreeFockThread::Scan()
 
 	std::optional<HartreeFock::CISequence> sequence;
 	if (opt.FollowCIState()) sequence.emplace();
+	const bool corrected = opt.CIScan() && CorrectCAS(opt.postHFmethod, opt.scanCI);
 	for (int i = m_firstIndex; !terminate && i < m_endIndex; ++i)
 	{
 		position = scan.Distance(i);
@@ -265,8 +266,9 @@ void HartreeFockThread::Scan()
 		if (terminate) return;
 
 		double result = 0;
+		HartreeFock::CISequencePoint point{};
 		try {
-			result = CalculatePoint(sequence ? &*sequence : nullptr);
+			result = CalculatePoint(sequence ? &*sequence : nullptr, corrected ? &point : nullptr);
 			if (terminate) return;
 			if (!std::isfinite(result) || !std::isfinite(algorithm->HOMOEnergy))
 				throw std::runtime_error("The solver returned a non-finite energy.");
@@ -282,6 +284,7 @@ void HartreeFockThread::Scan()
 		if (!algorithm->converged) converged = false;
 		results.emplace_back(position, result * Hartree, algorithm->HOMOEnergy * Hartree);
 		if (sequence) trackedResults.push_back(sequence->Points().back());
+		else if (corrected) trackedResults.push_back(point);
 	}
 }
 

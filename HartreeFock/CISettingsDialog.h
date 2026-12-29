@@ -8,7 +8,8 @@ class CISettingsDialog final : public CDialog
 {
 public:
 	CISettingsDialog(HartreeFock::PostHFMethod method, const HartreeFock::CISettings& saved,
-		int spectrumTarget = 0, bool diffuseH = false, bool allowTracking = false);
+		int spectrumTarget = 0, bool diffuseH = false, bool allowTracking = false,
+		int excitations = 0);
 	HartreeFock::CISettings settings;
 
 	// Target numbers follow the spectrum preferences. Zero selects the molecule.
@@ -19,6 +20,7 @@ private:
 	const int target;
 	const bool diffuseH;
 	const bool allowTracking;
+	const int excitations;
 	BOOL OnInitDialog() override;
 	BOOL OnCommand(WPARAM w, LPARAM l) override;
 	void OnOK() override;

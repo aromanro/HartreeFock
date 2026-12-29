@@ -131,6 +131,10 @@
 #define IDC_CI_WORKSPACE                1093
 #define IDC_CI_PREVIEW                  1094
 #define IDC_CI_FOLLOW                   1095
+#define IDC_CI_PT_METHOD                1096
+#define IDC_CI_PT_FROZEN                1097
+#define IDC_CI_PT_SHIFT                 1098
+#define IDC_CI_PT_MAGNITUDE             1099
 
 // Next default values for new objects
 // 
@@ -138,7 +142,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        316
 #define _APS_NEXT_COMMAND_VALUE         32774
-#define _APS_NEXT_CONTROL_VALUE         1096
+#define _APS_NEXT_CONTROL_VALUE         1100
 #define _APS_NEXT_SYMED_VALUE           311
 #endif
 #endif

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CISettings.h"
+#include "ElectronicTransition.h"
 #include <array>
 #include <memory>
 
@@ -25,6 +26,13 @@ namespace HartreeFock {
     constexpr bool IsCI(PostHFMethod method)
     {
         return method == PostHFMethod::FCI || method == PostHFMethod::CASCI || method == PostHFMethod::CASSCF;
+    }
+
+    // The FCI choice leaves the user's CAS settings dormant.
+    inline bool CorrectCAS(PostHFMethod method, const CISettings& ci)
+    {
+        return (method == PostHFMethod::CASCI || method == PostHFMethod::CASSCF) &&
+            ci.correction != MRPT2Method::None;
     }
 
     constexpr bool IsExcitation(PostHFMethod method)
@@ -54,6 +62,7 @@ namespace HartreeFock {
         std::size_t determinants, spinStates, workspaceLimit;
         int activeElectrons, activeOrbitals;
         bool excludesClosedShell;
+        std::size_t ptPatterns = 0, ptWorkspace = 0;
     };
 
     // Validate before allocating any CI workspace. This uses the same orbital
@@ -61,11 +70,35 @@ namespace HartreeFock {
     CISize PreviewCI(PostHFMethod method, const CISettings& settings,
         int orbitals, int nAlpha, int nBeta);
 
+    // -1 means the entire spin sector, 0 means the lowest state only.
+    // A positive count is padded before applying corrections. A degenerate
+    // group at the edge may extend this window at run time.
+    std::size_t CASParentCount(PostHFMethod method, const CISettings& settings,
+        std::size_t spinStates, int excitations);
+
+    struct CICorrection {
+        int parentColumn = 0, sectorRoot = 0, correctedIndex = 0;
+        double parentHartree = 0., correctionHartree = 0., totalHartree = 0.;
+        double referenceWeight = 1., residual = 0.;
+        std::size_t retainedRank = 0, rawColumns = 0;
+        bool intruder = false;
+        std::optional<double> closestDenominator;
+    };
+
     struct CISummary {
         CISize size{};
         double lowestHartree = 0., spinSquared = 0.;
         std::size_t workspaceEstimate = 0;
+        // The parent energies, signed moments and original state indices
+        // survive sorting. Corrected lines still use the parent populations.
+        std::vector<CICorrection> corrections;
+        std::vector<Spectral::ElectronicTransition> parentTransitions;
+        std::size_t parentCount = 0;
+        bool limitedWindow = false;
     };
+
+    Spectral::ElectronicSpectrum CorrectedCASLines(const Spectral::ElectronicSpectrum& parent,
+        const std::vector<CICorrection>& corrections, Spectral::ExcitationLimits limits);
 
     // One sequence per ordered geometry grid. Keep the two matched vectors
     // only until the next accepted point, and retain compact physical data.
@@ -74,6 +107,9 @@ namespace HartreeFock {
         std::array<double,3> dipole;
         int upperIndex; // energy-ordered index including the lowest state at 0
         double stateOverlap, activeOverlap, inactiveOverlap, gradientNorm, maxResidual;
+        // lowerHartree and upperHartree remain the original CAS totals.
+        CICorrection lowerPT, upperPT;
+        bool limitedWindow = false;
     };
 
     class CISequence {
@@ -98,5 +134,6 @@ namespace HartreeFock {
     // CI scans select a quantity independently of the method. The root is
     // ignored for GroundTotal. ExcitedTotal reports the selected state's total.
     double PostHFScanEnergy(HartreeFockAlgorithm& hf, PostHFMethod method, int root = 1,
-        const CISettings& ci = {}, CIScanQuantity quantity = CIScanQuantity::GroundTotal);
+        const CISettings& ci = {}, CIScanQuantity quantity = CIScanQuantity::GroundTotal,
+        CISequencePoint* correctedPoint = nullptr);
 }

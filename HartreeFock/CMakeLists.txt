@@ -44,6 +44,13 @@ add_library(hartreefock_numerics STATIC
   UnrestrictedConfigurationInteractionSingles.cpp
   ElectronicSpectrum.cpp
   CIIntegrals.cpp
+  CASPT2.cpp
+  MRPT2Contract.cpp
+  MRPT2Solver.cpp
+  NEVPT2.cpp
+  MRPT2Space.cpp
+  MRPT2Integrals.cpp
+  MRPT2.cpp
   CISelective.cpp
   CISolver.cpp
   CIDirect.cpp
@@ -82,10 +89,11 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
 endif()
 
 if(BUILD_TESTING)
-  add_executable(hartreefock_boundary_tests NumericsBoundaryTests.cpp CITests.cpp CIBenchmark.cpp)
+  add_executable(hartreefock_boundary_tests NumericsBoundaryTests.cpp CITests.cpp CIBenchmark.cpp MRPT2Tests.cpp)
   target_link_libraries(hartreefock_boundary_tests PRIVATE HartreeFock::Numerics)
   add_test(NAME hartreefock_boundary COMMAND hartreefock_boundary_tests "${CMAKE_CURRENT_SOURCE_DIR}/sto3g.txt")
   add_test(NAME hartreefock_ci COMMAND hartreefock_boundary_tests "${CMAKE_CURRENT_SOURCE_DIR}/sto3g.txt" --ci)
+  add_test(NAME hartreefock_mrpt2 COMMAND hartreefock_boundary_tests "${CMAKE_CURRENT_SOURCE_DIR}/sto3g.txt" --mrpt2)
   add_test(NAME hartreefock_eom_chplus COMMAND hartreefock_boundary_tests "${CMAKE_CURRENT_SOURCE_DIR}/sto3g.txt" --eom-chplus)
   add_test(NAME hartreefock_noci_water COMMAND hartreefock_boundary_tests "${CMAKE_CURRENT_SOURCE_DIR}/sto3g.txt" --noci-water)
 endif()

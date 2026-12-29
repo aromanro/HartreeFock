@@ -95,6 +95,130 @@ The C++ tests use fixed references and run independently of Python. For a
 degenerate group, compare the sum of oscillator strengths and the overlap of
 the whole subspace. Individual orbital signs and eigenvectors may differ.
 
+## Multireference perturbation theory
+
+The numerical library and the **CI setup** dialog support SC-NEVPT2,
+PC-NEVPT2 and single-state CASPT2 after CASCI or CASSCF. Existing profiles
+default to **None**. The scan and spectrum settings are independent. In the
+dialog use one-based orbital numbers. For LiH in STO-3G at 3 bohr, choose
+CASSCF, inactive `1`, active `2, 3`, weight `1`, twice spin `0` and no
+excluded cores. The SC-NEVPT2 total is about −7.88196373 hartree and the
+unshifted CASPT2 total is about −7.88231131 hartree. Excluding core `1`
+in PT prevents holes there. Fixing an orbital in CASSCF controls rotations.
+
+The [C++ interface](HartreeFock/MRPT2.h) uses **zero-based** indices.
+Use the same converged HF instance with its original AO integral table.
+Rebuild all clients after updating the CI result layout. For example, with
+`hf` already converged on the LiH example, the following performs two
+independent corrections on a shared orbital frame.
+
+```cpp
+#include "CASSCF.h"
+#include "MRPT2.h"
+
+using namespace HartreeFock;
+CIRequest request;
+request.space = {{0}, {1,2}, {3,4,5}, 1, 1};
+request.twiceSpin = 0;
+CASSCFOptions orbitals;
+auto parent = CalculateCASSCF(hf, request, orbitals);
+MRPT2Options pt;
+auto sc = CalculateMRPT2(hf, parent, ParentMethod::CASSCF, orbitals.weights, pt);
+pt.method = MRPT2Method::SingleStateCASPT2;
+auto ss = CalculateMRPT2(hf, parent, ParentMethod::CASSCF, orbitals.weights, pt);
+```
+
+For a CASCI parent use `ParentMethod::CASCI` and an empty weight vector.
+For an averaged parent pass the weights used in the optimization. Set
+`pt.parentColumns` to the desired distinct, spin-filtered columns in output
+order. Each root gets its own density, Fock matrix and correction. The
+calculation checks the parent eigenpair and returns all selected states
+together. The correction never replaces the parent objective or dipoles.
+
+- **SC-NEVPT2** sums the spin sectors of each spatial pattern before division.
+  The default source screening threshold is 10⁻¹⁴ hartree². Per-class results
+  follow A–H in the [theory guide](caspt2_nevpt2_details.md). The code handles
+  active sectors with zero electrons and requires at least one active orbital.
+- **PC-NEVPT2 and CASPT2** discard raw columns with norm squared at or below
+  `metricAbsolute`, then normalize and reduce each pattern by SVD. The squared
+  singular-value cutoff is the larger of 10⁻¹² and 10⁻¹⁰ times the largest
+  squared singular value by default. Excessive loss of the source raises an
+  error. PC solves local Dyall blocks. CASPT2 couples all retained blocks.
+- **SS-CASPT2** uses zero IPEA. Choose no shift, a positive real shift, or an
+  exact spectral imaginary shift in hartree. The total uses the Hylleraas
+  correction. The projected estimate and its class decomposition are also
+  available. The residual checks the equation actually solved. Inspect the
+  reference weight, rank, pole warnings and amplitudes before interpreting a
+  result. A state-specific shift does not implement a multistate interaction.
+- **Spectra** use corrected gaps and signed parent CAS transition dipoles.
+  Overlap tracking follows a matched pair. Energy-order requests sort the
+  corrected candidates before applying line and energy limits. For finite
+  excited-state requests in sectors larger than eight, the candidate window
+  includes two spare roots, all weighted roots and the boundary degeneracy.
+  A higher parent can still cross into this window. A zero spectrum count
+  requests the whole spin sector. CAS fragment binding plots remain disabled.
+
+### Testing and resource limits
+
+`hartreefock_mrpt2` runs under CTest. Both test executables accept the
+following switches. The last two run the same optional H₈ benchmark in
+separate processes.
+
+```powershell
+$test = "./build-cmake/HartreeFock/Release/hartreefock_boundary_tests.exe"
+& $test ./HartreeFock/sto3g.txt --mrpt2
+& $test ./HartreeFock/sto3g.txt --mrpt2-reference
+& $test ./HartreeFock/sto3g.txt --mrpt2-streamed
+```
+
+The [numerical tests](HartreeFock/MRPT2Tests.cpp) include parent rejection,
+orbital rotations, the LiH variance and determinant counts, open-shell Li,
+two spin projections of triplet H₄, separated fragments, frozen cores, rank loss,
+denominator sweeps, cancellation, memory rejection and both backend paths.
+The adapter tests cover settings, corrected line order, dark states, scans
+and state tracking. Regenerate independent numbers with the optional
+[PySCF script](tests/mrpt2_reference.py), [scan script](tests/mrpt2_scan_reference.py)
+and [OpenMolcas jobs](tests/openmolcas/README.md). Python and OpenMolcas
+are only needed to regenerate those targets.
+
+The explicit reference uses full-basis CI links and transformed integrals.
+The streamed calculation generates signed substitutions by charged active
+sector and stores only mixed integral pairs. Matrix-free CASPT2 retains local
+bases and a determinant index and solves with MINRES, up to 500 iterations
+by default. It checks the residual but cannot certify the closest eigenvalue.
+The automatic choice streams both NEVPT2 methods and uses reference CASPT2
+only for at most 12 MOs when its estimate fits both 32 MiB and the user's
+limit. Override with `PTBackend::Reference` or `PTBackend::Streamed`.
+`EstimateMRPT2` gives a conservative additional workspace estimate for a
+PT solve. The default limit is 2 GiB on x64 or 384 MiB on Win32. Allow
+separately for the HF and CAS objects and concurrently running scan workers.
+The contracted basis and charged-sector sizes still limit practical systems.
+
+One MSVC Release x64 run on linear H₈ with spacing 1.8 bohr, STO-3G and
+CASCI(4,4) gave the following results. The parent was −4.24001223182 hartree.
+There were 2,658 candidate determinant rows and 350 retained directions
+from 1,060 ordered generators. Times exclude HF and CASCI. Process peak is
+the cumulative working-set high-water mark including the parent and runtime.
+
+| Method | Backend | Correction (hartree) | Time (ms) | Estimated MiB | Peak process MiB |
+|---|---|---:|---:|---:|---:|
+| SC-NEVPT2 | Reference | −0.059559206127 | 2.4 | 0.65 | 12.44 |
+| SC-NEVPT2 | Streamed | −0.059559206127 | 5.0 | 0.07 | 12.46 |
+| PC-NEVPT2 | Reference | −0.060132458588 | 24.7 | 1.53 | 12.44 |
+| PC-NEVPT2 | Streamed | −0.060132458588 | 28.5 | 0.94 | 12.46 |
+| SS-CASPT2 | Reference | −0.056290934943 | 38.4 | 35.54 | 12.44 |
+| SS-CASPT2 | Streamed | −0.056290934943 | 193.1 | 2.96 | 12.46 |
+
+The streamed CASPT2 solve took 20 iterations with a residual of 1.55 × 10⁻¹⁰.
+The estimate precedes rank reduction and can exceed actual allocations.
+The [OpenMolcas comparison](tests/openmolcas/README.md) traces the fixed-orbital
+CASPT2 differences for triplet H₄, H₆ and H₈ to an extra factor of √2 in the
+OpenMolcas 26.10 A–E coupling. Both C++ backends match the corrected build to
+all ten printed decimals. Use `--ae projected` to require the corrected result
+and `--verify-ae` to reproduce both conventions on the OpenMolcas orbitals
+with PySCF. The optimized LiH, H₄ and H₆ CASPT2 corrections agree with
+OpenMolcas within 10⁻⁷ hartree.
+
 ## Diffuse water regression
 
 After the Release build, the following optional test exercises the 97-function

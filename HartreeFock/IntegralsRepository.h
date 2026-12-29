@@ -148,6 +148,7 @@ namespace GaussianIntegrals {
 		{
 		public:
 			SpatialIntegrals() = default;
+			std::weak_ptr<const double> identity() const { return values; }
 			double operator()(int i, int j, int k, int l) const
 			{
 				return values.get()[GetElectronElectronIndex(i, j, k, l)];

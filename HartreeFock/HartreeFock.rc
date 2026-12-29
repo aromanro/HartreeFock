@@ -383,7 +383,7 @@ BEGIN
     PUSHBUTTON      "Cancel",IDCANCEL,205,309,56,16
 END
 
-IDD_CI_SETUP DIALOGEX 0, 0, 307, 282
+IDD_CI_SETUP DIALOGEX 0, 0, 307, 365
 STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Configuration interaction"
 FONT 9, "Segoe UI"
@@ -394,22 +394,32 @@ BEGIN
     EDITTEXT        IDC_CI_INACTIVE,133,43,157,14,ES_AUTOHSCROLL
     LTEXT           "&Active (remaining electrons)",IDC_STATIC,16,65,114,10
     EDITTEXT        IDC_CI_ACTIVE,133,62,157,14,ES_AUTOHSCROLL
-    LTEXT           "&Freeze in CASSCF (optional)",IDC_STATIC,16,84,114,10
+    LTEXT           "&Fix during CASSCF",IDC_STATIC,16,84,114,10
     EDITTEXT        IDC_CI_FROZEN,133,81,157,14,ES_AUTOHSCROLL
-    LTEXT           "Unlisted orbitals are external. Frozen columns keep their initial coefficients and may belong to any of the three spaces.",IDC_STATIC,16,101,274,23
+    LTEXT           "Unlisted orbitals are external. Fixed columns keep their initial coefficients and may belong to any of the three spaces.",IDC_STATIC,16,101,274,23
     LTEXT           "Twice the &spin",IDC_STATIC,16,139,65,10
     EDITTEXT        IDC_CI_SPIN,85,136,46,14,ES_AUTOHSCROLL
     LTEXT           "auto for S = |Ms|, all or a number",IDC_STATIC,137,139,157,10
     LTEXT           "CASSCF &weights",IDC_STATIC,16,159,65,10
     EDITTEXT        IDC_CI_WEIGHTS,85,156,205,14,ES_AUTOHSCROLL
     LTEXT           "List weights from the lowest state in the selected spin sector. Use 1 for the lowest state, or 1, 1 to average the first two states.",IDC_STATIC,16,176,276,24
-    LTEXT           "CI workspace (&MiB)",IDC_STATIC,16,206,68,10
-    EDITTEXT        IDC_CI_WORKSPACE,85,203,46,14,ES_AUTOHSCROLL | ES_NUMBER
-    LTEXT           "0 uses the solver default",IDC_STATIC,137,206,157,10
-    LTEXT           "",IDC_CI_PREVIEW,16,223,277,36
-    CONTROL         "F&ollow state by overlap",IDC_CI_FOLLOW,"Button",BS_AUTOCHECKBOX | WS_TABSTOP | NOT WS_VISIBLE,16,261,155,12
-    DEFPUSHBUTTON   "OK",IDOK,181,260,56,15
-    PUSHBUTTON      "Cancel",IDCANCEL,243,260,56,15
+    GROUPBOX        "CAS energy correction",IDC_STATIC,7,197,293,69
+    LTEXT           "&Method",IDC_STATIC,16,213,34,10
+    COMBOBOX        IDC_CI_PT_METHOD,52,210,92,59,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "E&xclude inactive MOs",IDC_STATIC,151,213,83,10
+    EDITTEXT        IDC_CI_PT_FROZEN,236,210,54,14,ES_AUTOHSCROLL
+    LTEXT           "CASPT2 &shift",IDC_STATIC,16,233,54,10
+    COMBOBOX        IDC_CI_PT_SHIFT,72,230,101,59,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Size (&hartree)",IDC_STATIC,179,233,55,10
+    EDITTEXT        IDC_CI_PT_MAGNITUDE,236,230,54,14,ES_AUTOHSCROLL
+    LTEXT           "Excluded cores remain occupied. CASPT2 uses zero IPEA.",IDC_STATIC,16,250,276,12
+    LTEXT           "Workspace (Mi&B)",IDC_STATIC,16,276,68,10
+    EDITTEXT        IDC_CI_WORKSPACE,85,273,46,14,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "0 uses the solver default",IDC_STATIC,137,276,157,10
+    LTEXT           "",IDC_CI_PREVIEW,16,293,277,49
+    CONTROL         "F&ollow state by overlap",IDC_CI_FOLLOW,"Button",BS_AUTOCHECKBOX | WS_TABSTOP | NOT WS_VISIBLE,16,344,155,12
+    DEFPUSHBUTTON   "OK",IDOK,181,343,56,15
+    PUSHBUTTON      "Cancel",IDCANCEL,243,343,56,15
 END
 
 IDD_POSTHFPROPERTYPAGE DIALOGEX 0, 0, 325, 177

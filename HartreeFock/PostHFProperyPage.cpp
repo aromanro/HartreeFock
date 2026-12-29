@@ -138,6 +138,11 @@ void PostHFProperyPage::UpdateControls()
 			hint += L"Each geometry uses energy order and the same HF orbital numbers.";
 		if (excitation)
 			hint += L"\r\nCount positive gaps from 1, including dark states. The selected quantity overrides chart settings.";
+		if (CorrectCAS(selected, ci))
+			hint.AppendFormat(L"\r\n%s. %s", HartreeFock::CIText::correctionName(ci.correction),
+				excitation && ci.followState ? L"Track the CAS parent and correct both states."
+				: excitation ? L"Order by corrected gaps within the computed parent window."
+				: L"Correct the lowest CAS parent at each geometry.");
 	}
 	else if (!excitation)
 		hint = L"The selected method corrects both molecular and atomic energies for the ground-state and binding energy charts. The HOMO energy stays at its Hartree-Fock value.";
@@ -169,7 +174,9 @@ void PostHFProperyPage::OnCISetup()
 {
 	const auto selected = static_cast<PostHFMethod>(SendDlgItemMessage(IDC_POSTHF_METHOD, CB_GETCURSEL));
 	const bool excited = SendDlgItemMessage(IDC_CI_QUANTITY, CB_GETCURSEL) != 0;
-	CISettingsDialog dialog(selected, ci, 0, false, excited);
+	const UINT requested = GetDlgItemInt(IDC_POSTHF_ROOT);
+	CISettingsDialog dialog(selected, ci, 0, false, excited,
+		excited ? (requested && requested <= HartreeFock::maxPostHFRoot ? static_cast<int>(requested) : 1) : 0);
 	if (dialog.DoModal() == IDOK)
 	{
 		ci = dialog.settings;

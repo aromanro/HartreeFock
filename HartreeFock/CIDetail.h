@@ -47,6 +47,7 @@ namespace HartreeFock::CI {
         const Eigen::Ref<const VectorXd>& ket, bool two);
     void properties(const HartreeFockAlgorithm&, CIResult&);
     MatrixXd startingOrbitals(const HartreeFockAlgorithm&, const MatrixXd& supplied);
+    std::size_t aoSignature(const HartreeFockAlgorithm&);
     CIIntegrals transform(const HartreeFockAlgorithm&, const MatrixXd& C,
         const ActiveSpace&, std::size_t workspaceBytes);
 }

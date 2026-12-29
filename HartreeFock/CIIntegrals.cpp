@@ -4,12 +4,22 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <numeric>
 #include <string>
 
 namespace HartreeFock {
     using namespace CI;
+
+    std::size_t CI::aoSignature(const HartreeFockAlgorithm& hf)
+    {
+        std::size_t result=0;
+        for (const auto* a : {&hf.h, &hf.GetOverlapMatrix().matrix})
+            for (Index i=0;i<a->size();++i)
+                result ^= std::hash<double>{}(a->data()[i])+0x9e3779b9u+(result<<6)+(result>>2);
+        return result;
+    }
 
     std::size_t CI::choose(int k, int n)
     {

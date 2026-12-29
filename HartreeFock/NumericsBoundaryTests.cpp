@@ -2656,6 +2656,8 @@ END
 }
 
 void runCITests(const std::filesystem::path&, bool benchmark, bool fullDense);
+void runMRPT2Tests(const std::filesystem::path&);
+void benchmarkMRPT2(const std::filesystem::path&, bool streamed);
 
 int main(int argc, char** argv)
 {
@@ -2669,6 +2671,14 @@ int main(int argc, char** argv)
 		}
 
 		const std::filesystem::path sto = argc > 1 ? argv[1] : "sto3g.txt";
+		if (argc == 3 && (std::string(argv[2]) == "--mrpt2-reference" || std::string(argv[2]) == "--mrpt2-streamed")) {
+			benchmarkMRPT2(sto, std::string(argv[2]) == "--mrpt2-streamed");
+			return 0;
+		}
+		if (argc == 3 && std::string(argv[2]) == "--mrpt2") {
+			runMRPT2Tests(sto);
+			return 0;
+		}
 		if (argc == 3 && (std::string(argv[2]) == "--ci" || std::string(argv[2]) == "--ci-benchmark" ||
 			std::string(argv[2]) == "--ci-benchmark-dense")) {
 			runCITests(sto, std::string(argv[2]) != "--ci", std::string(argv[2]) == "--ci-benchmark-dense");

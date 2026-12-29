@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstddef>
 #include <optional>
+#include <memory>
 #include <vector>
 
 namespace HartreeFock {
@@ -46,6 +47,11 @@ namespace HartreeFock {
         std::vector<double> objectiveHistory;
         int products = 0, restarts = 0;
         std::size_t workspaceEstimate = 0;
+        // In-memory provenance for post-CAS methods, without retaining past AO tables on scans.
+        std::weak_ptr<const double> aoIntegrals;
+        std::size_t aoSignature = 0;
+        double orbitalTolerance = 0.;
+        std::vector<double> optimizedWeights;
     };
 
     struct CIDensity {

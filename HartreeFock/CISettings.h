@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MRPT2Settings.h"
 #include <cmath>
 #include <iomanip>
 #include <limits>
@@ -19,6 +20,12 @@ namespace HartreeFock {
         int twiceSpin = minimumSpin;
         int workspaceMiB = 0;              // zero uses the solver's finite default
         bool followState = false;          // opt in for excited-state scans only
+        // These controls apply to CAS parents only. A fixed CASSCF orbital
+        // can still be correlated and vice versa.
+        MRPT2Method correction = MRPT2Method::None;
+        std::vector<int> frozenInactive;
+        ShiftKind shift = ShiftKind::None;
+        double shiftHartree = 0.;
     };
 
     // The setup dialog and saved settings share the same strict, locale-independent
@@ -109,6 +116,37 @@ namespace HartreeFock {
                 for (int i : *list)
                     if (i < 0 || !seen.insert(i).second)
                         throw std::invalid_argument("Use distinct orbital numbers across the inactive and active lists.");
+        }
+
+        inline const wchar_t* correctionName(MRPT2Method method)
+        {
+            switch (method) {
+            case MRPT2Method::None: return L"None";
+            case MRPT2Method::StronglyContractedNEVPT2: return L"SC-NEVPT2";
+            case MRPT2Method::SingleStateCASPT2: return L"SS-CASPT2";
+            case MRPT2Method::PartiallyContractedNEVPT2: return L"PC-NEVPT2";
+            default: throw std::invalid_argument("Unknown CAS correction.");
+            }
+        }
+
+        // Stable profile and setup dialog indices. Old profiles have no
+        // correction fields and default to zero throughout.
+        inline void readCorrection(CISettings& ci, int method, const std::wstring& frozen,
+            int shift, const std::wstring& amount)
+        {
+            ci.correction = static_cast<MRPT2Method>(method);
+            correctionName(ci.correction);
+            ci.frozenInactive = orbitals(frozen);
+            std::set<int> inactive(ci.inactive.begin(), ci.inactive.end());
+            for (int p : ci.frozenInactive)
+                if (!inactive.count(p) || ci.correction == MRPT2Method::None)
+                    throw std::invalid_argument("Only inactive orbitals may be excluded from a CAS correction.");
+            ci.shift = static_cast<ShiftKind>(shift);
+            if ((ci.shift != ShiftKind::None && ci.correction != MRPT2Method::SingleStateCASPT2) ||
+                shift < 0 || shift > static_cast<int>(ShiftKind::SpectralImaginary) ||
+                !number(amount, ci.shiftHartree) || !std::isfinite(ci.shiftHartree) ||
+                (ci.shift == ShiftKind::None ? ci.shiftHartree != 0. : ci.shiftHartree <= 0.))
+                throw std::invalid_argument("Use a positive CASPT2 shift in hartree or select None.");
         }
 
         template<class T>

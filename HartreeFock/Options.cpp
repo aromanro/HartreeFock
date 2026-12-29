@@ -26,6 +26,10 @@ namespace {
 			ci.frozen = CIText::orbitals(theApp.GetProfileString(key, L"Frozen").GetString());
 			ci.weights = CIText::weights(theApp.GetProfileString(key, L"Weights", L"1").GetString());
 			ci.twiceSpin = CIText::spin(theApp.GetProfileString(key, L"TwiceSpin", L"auto").GetString());
+			CIText::readCorrection(ci, theApp.GetProfileInt(key, L"PTMethod", 0),
+				theApp.GetProfileString(key, L"PTFrozenInactive").GetString(),
+				theApp.GetProfileInt(key, L"PTShift", 0),
+				theApp.GetProfileString(key, L"PTShiftHartree", L"0").GetString());
 			const UINT budget = theApp.GetProfileInt(key, L"WorkspaceMiB", 0);
 			if (budget <= INT_MAX) ci.workspaceMiB = static_cast<int>(budget);
 		}
@@ -44,6 +48,10 @@ namespace {
 		theApp.WriteProfileString(key, L"Frozen", CIText::format(ci.frozen, 1).c_str());
 		theApp.WriteProfileString(key, L"Weights", CIText::format(ci.weights, 0).c_str());
 		theApp.WriteProfileString(key, L"TwiceSpin", CIText::spin(ci.twiceSpin).c_str());
+		theApp.WriteProfileInt(key, L"PTMethod", static_cast<int>(ci.correction));
+		theApp.WriteProfileString(key, L"PTFrozenInactive", CIText::format(ci.frozenInactive, 1).c_str());
+		theApp.WriteProfileInt(key, L"PTShift", static_cast<int>(ci.shift));
+		theApp.WriteProfileString(key, L"PTShiftHartree", CIText::format<double>({ci.shiftHartree}, 0).c_str());
 		theApp.WriteProfileInt(key, L"WorkspaceMiB", ci.workspaceMiB);
 	}
 }

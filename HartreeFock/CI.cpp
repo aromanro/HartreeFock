@@ -352,6 +352,8 @@ namespace HartreeFock {
         out.workspaceEstimate=frame+(std::max)(scratch,out.workspaceEstimate);
         out.orbitalsAO=std::move(C);
         out.spectrum.reference=std::move(ref);
+        out.aoIntegrals=hf.integralsRepository.GetSpatialIntegrals().identity();
+        out.aoSignature=aoSignature(hf);
         if (req.wantTransitionMoments) properties(hf,out);
         return out;
     }

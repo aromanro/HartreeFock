@@ -56,6 +56,10 @@
   <ItemGroup>
     <ClCompile Include="NumericsBoundaryTests.cpp" />
     <ClCompile Include="CITests.cpp" />
+    <ClCompile Include="MRPT2Tests.cpp" />
+    <ClInclude Include="MRPT2IntegralTests.h" />
+    <ClInclude Include="MRPT2AdaptersTests.h" />
+    <ClInclude Include="MRPT2SolverTests.h" />
     <ClCompile Include="CIBenchmark.cpp" />
     <ClInclude Include="BiorthogonalTransitionTests.h" />
     <ClInclude Include="SpinProjectedTransitionTests.h" />
