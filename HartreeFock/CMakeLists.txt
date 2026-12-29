@@ -17,6 +17,8 @@ add_library(hartreefock_numerics STATIC
   HFDerivatives.cpp
   MP2Dipole.cpp
   CISGeometry.cpp
+  CISRoots.cpp
+  TDHFDavidson.cpp
   Relativity.cpp
   SpinInteraction.cpp
   EnergySurface.cpp
@@ -25,6 +27,7 @@ add_library(hartreefock_numerics STATIC
   AnharmonicField.cpp
   Anharmonic.cpp
   Vibronic.cpp
+  RadialDVR.cpp
   Relaxation.cpp
   Phosphorescence.cpp
   PropertyJob.cpp
@@ -104,6 +107,14 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
 endif()
 
 if(BUILD_TESTING)
+  # Opt-in performance comparison. Each invocation measures one solver in
+  # a fresh process, separate from the correctness tests and their timings.
+  add_executable(hartreefock_dl_benchmark EXCLUDE_FROM_ALL ../tests/dl_benchmark/benchmark.cpp)
+  target_link_libraries(hartreefock_dl_benchmark PRIVATE HartreeFock::Numerics Psapi)
+  foreach(benchmark IN ITEMS electronic_scale eom_scale)
+    add_executable(hartreefock_${benchmark} EXCLUDE_FROM_ALL ../tests/dl_benchmark/${benchmark}.cpp)
+    target_link_libraries(hartreefock_${benchmark} PRIVATE HartreeFock::Numerics)
+  endforeach()
   add_executable(hartreefock_boundary_tests
     NumericsBoundaryTests.cpp
     CITests.cpp

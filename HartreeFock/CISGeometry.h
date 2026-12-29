@@ -1,5 +1,6 @@
 #pragma once
 #include "HartreeFockEigenABI.h"
+#include "ElectronicSpectrum.h"
 #include "Molecule.h"
 
 namespace HartreeFock {
@@ -11,7 +12,9 @@ namespace HartreeFock {
         int root = 0;
         Systems::Molecule molecule;
         Eigen::MatrixXd orbitals, amplitudes; // occupied-by-virtual
+        Spectral::CISAlgorithm cisAlgorithm = Spectral::CISAlgorithm::Automatic;
     };
-    CISGeometry EvaluateCISGeometry(const RestrictedHartreeFock&, int root, const CISGeometry* accepted = nullptr);
+    CISGeometry EvaluateCISGeometry(const RestrictedHartreeFock&, int root, const CISGeometry* accepted = nullptr,
+        Spectral::CISAlgorithm algorithm = Spectral::CISAlgorithm::Automatic);
     Eigen::VectorXd AnalyticalCIS(const RestrictedHartreeFock&, const CISGeometry&);
 }

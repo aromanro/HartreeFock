@@ -147,6 +147,11 @@ namespace HartreeFock {
         NOCIResult result;
         result.spectrum.reference = Spectral::ElectronicSpectrum::captureReference(hf);
         result.configurations = RelaxDeltaSCFTargets(hf, targets);
+        for (const auto& state : result.configurations)
+            if (state.cisRoot) {
+                result.spectrum.cisAlgorithm = state.cisAlgorithm;
+                break;
+            }
         checkCancelled(hf);
         assemble(hf, result);
         checkCancelled(hf);
@@ -165,6 +170,7 @@ namespace HartreeFock {
             DeltaSCFOptions target;
             target.cisGuided = true;
             target.cisRoot = root;
+            target.cisAlgorithm = options.cisAlgorithm;
             target.autoSpin = options.autoSpin;
             target.alpha = options.alpha;
             target.tracking = options.tracking;

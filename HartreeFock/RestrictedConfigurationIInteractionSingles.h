@@ -10,6 +10,8 @@
 
 namespace HartreeFock {
 
+	struct CISRoots;
+
 	class MOPositionMatrices
 	{
 	public:
@@ -30,6 +32,8 @@ namespace HartreeFock {
 		MOPositionMatrices getMOPositionMatrices() const;
 
 		Eigen::MatrixXd getOccupiedVirtualPositionMatrix() const;
+		CISRoots singletRoots(Spectral::ExcitationLimits limits);
+		CISRoots tripletRoots(Spectral::ExcitationLimits limits);
 
 		Spectral::ElectronicSpectrum getSingletCISSpectrum(Spectral::ExcitationLimits limits = {});
 		Spectral::ElectronicSpectrum getSingletCISDSpectrum(Spectral::ExcitationLimits limits = {}); // CIS(D) energies, CIS dipoles
@@ -108,128 +112,9 @@ namespace HartreeFock {
 
 
 
-		inline Eigen::MatrixXd getSpinAdaptedCISSinglet()
-		{
-			const int numberOfUnoccupiedOrbitals = m_HartreeFock->numberOfOrbitals - m_HartreeFock->nrOccupiedLevels;
-			const int matSize = m_HartreeFock->nrOccupiedLevels * numberOfUnoccupiedOrbitals;
+		Eigen::MatrixXd getSpinAdaptedCISSinglet();
 
-			Eigen::MatrixXd H;
-			H.resize(matSize, matSize);
-
-			int indi = 0;
-			for (int i = 0; i < m_HartreeFock->numberOfOrbitals; ++i)
-			{
-				if (i >= m_HartreeFock->occupied.size() || !m_HartreeFock->occupied[i]) continue; // only occupied
-
-				const int ti = 2 * i;
-				const int indibase = indi * numberOfUnoccupiedOrbitals;
-
-				int indj = 0;
-				for (int j = 0; j < m_HartreeFock->numberOfOrbitals; ++j)
-				{
-					if (j >= m_HartreeFock->occupied.size() || !m_HartreeFock->occupied[j]) continue; // only occupied
-
-					const int tj = 2 * j;
-					const int indjbase = indj * numberOfUnoccupiedOrbitals;
-
-					int inda = 0;
-					for (int a = 0; a < m_HartreeFock->numberOfOrbitals; ++a)
-					{
-						if (a < m_HartreeFock->occupied.size() && m_HartreeFock->occupied[a]) continue; // only unoccupied
-
-						const int ta = 2 * a;
-						const int ind1 = indibase + inda;
-
-						int indb = 0;
-						for (int b = 0; b < m_HartreeFock->numberOfOrbitals; ++b)
-						{
-							if (b < m_HartreeFock->occupied.size() && m_HartreeFock->occupied[b]) continue; // only unoccupied
-
-							const int tb = 2 * b;
-							const int ind2 = indjbase + indb;
-							
-							//H(ind1, ind2) = (*m_spinOrbitalBasisIntegrals)(ta, tj, ti, tb) + (*m_spinOrbitalBasisIntegrals)(ta, tj + 1, ti, tb + 1);
-
-							// as above or using directly the molecular spatial orbitals
-							H(ind1, ind2) = 2. * m_molecularEEintegrals->getElectronElectron(a, i, j, b, m_HartreeFock->C) - m_molecularEEintegrals->getElectronElectron(a, b, j, i, m_HartreeFock->C);
-
-							if (delta(i, j)) H(ind1, ind2) += f(ta, tb);
-							if (delta(a, b)) H(ind1, ind2) -= f(ti, tj);
-
-							++indb;
-						}
-						++inda;
-					}
-					++indj;
-				}
-				++indi;
-			}
-
-
-			return H;
-		}
-
-
-
-		inline Eigen::MatrixXd getSpinAdaptedCISTriplet()
-		{
-			const int numberOfUnoccupiedOrbitals = m_HartreeFock->numberOfOrbitals - m_HartreeFock->nrOccupiedLevels;
-			const int matSize = m_HartreeFock->nrOccupiedLevels * numberOfUnoccupiedOrbitals;
-
-			Eigen::MatrixXd H;
-			H.resize(matSize, matSize);
-
-			int indi = 0;
-			for (int i = 0; i < m_HartreeFock->numberOfOrbitals; ++i)
-			{
-				if (i >= m_HartreeFock->occupied.size() || !m_HartreeFock->occupied[i]) continue; // only occupied
-
-				const int ti = 2 * i;
-				const int indibase = indi * numberOfUnoccupiedOrbitals;
-
-				int indj = 0;
-				for (int j = 0; j < m_HartreeFock->numberOfOrbitals; ++j)
-				{
-					if (j >= m_HartreeFock->occupied.size() || !m_HartreeFock->occupied[j]) continue; // only occupied
-
-					const int tj = 2 * j;
-					const int indjbase = indj * numberOfUnoccupiedOrbitals;
-
-					int inda = 0;
-					for (int a = 0; a < m_HartreeFock->numberOfOrbitals; ++a)
-					{
-						if (a < m_HartreeFock->occupied.size() && m_HartreeFock->occupied[a]) continue; // only unoccupied
-
-						const int ta = 2 * a;
-						const int ind1 = indibase + inda;
-
-						int indb = 0;
-						for (int b = 0; b < m_HartreeFock->numberOfOrbitals; ++b)
-						{
-							if (b < m_HartreeFock->occupied.size() && m_HartreeFock->occupied[b]) continue; // only unoccupied
-
-							const int tb = 2 * b;
-							const int ind2 = indjbase + indb;
-
-							//H(ind1, ind2) = (*m_spinOrbitalBasisIntegrals)(ta, tj, ti, tb) - (*m_spinOrbitalBasisIntegrals)(ta, tj + 1, ti, tb + 1);
-
-							// as above or using directly the molecular spatial orbitals
-							H(ind1, ind2) = -m_molecularEEintegrals->getElectronElectron(a, b, j, i, m_HartreeFock->C);
-
-							if (delta(i, j)) H(ind1, ind2) += f(ta, tb);
-							if (delta(a, b)) H(ind1, ind2) -= f(ti, tj);
-
-							++indb;
-						}
-						++inda;
-					}
-					++indj;
-				}
-				++indi;
-			}
-
-			return H;
-		}
+		Eigen::MatrixXd getSpinAdaptedCISTriplet();
 
 
 
@@ -265,6 +150,9 @@ namespace HartreeFock {
 		// there is some common functionality with coupled cluster - move it in a common base class or member?
 		enum class SpinChannel { Singlet, Triplet };
 
+		auto spinAdaptedHamiltonian(const std::vector<std::pair<int, int>>& pairs, SpinChannel channel) const;
+		CISRoots spinAdaptedRoots(Spectral::ExcitationLimits limits, SpinChannel channel);
+		auto coupling(const std::vector<std::pair<int, int>>& pairs, SpinChannel channel) const;
 		Spectral::ElectronicSpectrum buildSingletCISSpectrum(bool withDoubles, Spectral::ExcitationLimits limits, bool lastParentOnly = false);
 		Eigen::MatrixXd getSpinAdaptedB(SpinChannel channel);
 

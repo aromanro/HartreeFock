@@ -66,17 +66,19 @@ namespace HartreeFock::CI {
 
     Eigenstates davidson(const std::function<VectorXd(const VectorXd&)>& apply,
         const VectorXd& diagonal, int roots, double tolerance, std::size_t workspaceBytes,
-        int maxSubspace, int maxIterations, const MatrixXd& guesses)
+        int maxSubspace, int maxIterations, const MatrixXd& guesses, double energyTolerance,
+        const std::function<void(VectorXd&)>& inverse)
     {
         const Index n = diagonal.size(), k = roots;
         if (!apply || !diagonal.allFinite() || !(tolerance > 0.) || !std::isfinite(tolerance) ||
+            energyTolerance < 0. || !std::isfinite(energyTolerance) ||
             maxIterations < 1 || (guesses.cols() && (guesses.rows() != n || !guesses.allFinite())))
             throw std::invalid_argument("Invalid CI Davidson inputs");
         Index upper = columns(n, roots, maxSubspace);
         Index limit = (std::min)(n - k, k) + k;
         std::size_t needed;
         if (!fits(n, k, limit, workspaceBytes, needed))
-            throw std::length_error("CI Davidson workspace exceeded. Reduce roots or active orbitals.");
+            throw std::length_error("Davidson workspace exceeded. Request fewer roots or reduce the basis.");
         while (limit < upper) {
             const Index trial = limit + (upper - limit + 1) / 2;
             if (fits(n, k, trial, workspaceBytes, needed)) limit = trial;
@@ -102,9 +104,14 @@ namespace HartreeFock::CI {
         // single symmetry sector. Give independent, reproducible components
         // in every sector to the starting vectors, including repeated roots.
         std::minstd_rand random(139);
+        auto precondition = [&](VectorXd& v) {
+            inverse(v);
+            if (v.size() != n || !v.allFinite()) throw std::runtime_error("Invalid Davidson preconditioner");
+        };
         auto seed = [&](VectorXd v) {
             const double scale = 0.02 / std::sqrt(double(n));
             for (Index i = 0; i < n; ++i) v[i] += scale * (double(random()) / (random.max)() - .5);
+            if (inverse) precondition(v);
             append(basis, dim, std::move(v));
         };
         for (Index j = 0; j < guesses.cols() && j < k; ++j)
@@ -125,7 +132,10 @@ namespace HartreeFock::CI {
             Eigen::SelfAdjointEigenSolver<MatrixXd> eigen(.5 * (projected + projected.transpose()));
             if (eigen.info() != Eigen::Success || !eigen.eigenvalues().allFinite())
                 throw std::runtime_error("CI Davidson projection failed");
-            result.energies = eigen.eigenvalues().head(k);
+            const auto rootsNow = eigen.eigenvalues().head(k);
+            const bool stable = !energyTolerance || (iteration &&
+                (result.energies - rootsNow).cwiseAbs().maxCoeff() <= energyTolerance);
+            result.energies = rootsNow;
             const auto Y = eigen.eigenvectors().leftCols(k);
             result.vectors.noalias() = V * Y;
             MatrixXd residual = HV * Y;
@@ -134,6 +144,14 @@ namespace HartreeFock::CI {
             if (!norms.allFinite()) throw std::runtime_error("Non-finite CI Davidson residual");
             const Index unconverged = (norms.array() > tolerance).count();
             if (!unconverged) {
+                if (!stable) {
+                    // No residual directions remain. Reproject in the Ritz
+                    // space using fresh products to confirm the energy change.
+                    basis.leftCols(k) = result.vectors;
+                    dim = k;
+                    computed = 0;
+                    continue;
+                }
                 if (!(result.vectors.transpose() * result.vectors).isIdentity(1.e-9))
                     throw std::runtime_error("CI Davidson vectors lost orthogonality");
                 for (Index j = 0; j < k; ++j) {
@@ -157,7 +175,8 @@ namespace HartreeFock::CI {
             for (Index j = 0; j < k; ++j) {
                 if (norms[j] <= tolerance) continue;
                 VectorXd direction = residual.col(j);
-                for (Index i = 0; i < n; ++i) {
+                if (inverse) precondition(direction);
+                else for (Index i = 0; i < n; ++i) {
                     const double den = result.energies[j] - diagonal[i];
                     direction[i] /= std::abs(den) < 1.e-5 ? std::copysign(1.e-5, den) : den;
                 }
@@ -170,8 +189,8 @@ namespace HartreeFock::CI {
                     if (!added) append(basis, dim, residual.col(j));
                 }
             }
-            if (dim == computed) throw std::runtime_error("CI Davidson subspace stagnated");
+            if (dim == computed) throw DavidsonConvergenceError("CI Davidson subspace stagnated");
         }
-        throw std::runtime_error("CI Davidson roots failed to converge");
+        throw DavidsonConvergenceError("CI Davidson roots failed to converge");
     }
 }

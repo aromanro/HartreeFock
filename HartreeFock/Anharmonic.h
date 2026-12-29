@@ -6,6 +6,7 @@
 namespace HartreeFock {
     inline constexpr int maxAnharmonicModes = 8;
     inline constexpr int maxAnharmonicStates = 600;
+    inline constexpr int maxVCIBasisStates = 20000;
 
     struct ForceFieldOptions {
         std::vector<int> modes; // zero-based harmonic modes, empty selects all
@@ -39,6 +40,8 @@ namespace HartreeFock {
         AnharmonicMethod method = AnharmonicMethod::VPT2;
         int basisQuanta = 4, maxQuanta = 2, populatedQuanta = 1; // total quanta
         double resonanceCm = 100.; // harmonic detuning for variational mixing
+        Spectral::CISAlgorithm algorithm = Spectral::CISAlgorithm::Automatic;
+        int maxStates = 0; // VCI only. Lowest levels including ground, 0 = full spectrum.
     };
     struct AnharmonicLevel {
         std::vector<int> quanta; // largest harmonic component, in active mode order
@@ -53,9 +56,14 @@ namespace HartreeFock {
         std::vector<AnharmonicLevel> levels;
         std::vector<AnharmonicLine> lines;
         Eigen::MatrixXi basis; // one product state per row
-        Eigen::MatrixXd coefficients; // columns in order of increasing energy
+        Eigen::MatrixXd coefficients; // basis rows, returned eigenstates in increasing energy order
         int resonantPairs = 0, boundaryResonances = 0;
         double omittedPopulation = 0., maxMixingRatio = 0., maxBoundaryWeight = 0.;
+        Spectral::CISAlgorithm algorithm = Spectral::CISAlgorithm::Dense;
+        int products = 0, restarts = 0;
+        // For a partial spectrum, the first excluded level supplies an upper
+        // estimate of the missing Boltzmann weight in omittedPopulation.
+        double firstExcludedCm = 0.; // above ground, zero for a complete solve
     };
 
     // Both solvers use the same local quartic potential and cubic dipole.

@@ -4,8 +4,8 @@
 #include "CISAmplitudeMap.h"
 #include "CISRoots.h"
 #include "CISDCorrection.h"
+#include "TDHFDavidson.h"
 
-#include <optional>
 #include <string>
 #include <stdexcept>
 #include <cmath>
@@ -121,51 +121,42 @@ namespace HartreeFock {
         return buildA(excitations, eri);
     }
 
-    Eigen::MatrixXd UnrestrictedConfigurationInteractionSingles::buildA(const std::vector<Excitation>& excitations, MOIntegrals& eri) const
+    auto UnrestrictedConfigurationInteractionSingles::hamiltonian(
+        const std::vector<Excitation>& excitations, MOIntegrals& eri) const
     {
         const auto& hf = m_HartreeFock;
         const int n = hf.numberOfOrbitals;
-
-        if (hf.eigenvalsplus.size() != n || hf.eigenvalsminus.size() != n || !hf.eigenvalsplus.allFinite() || !hf.eigenvalsminus.allFinite())
+        if (hf.eigenvalsplus.size() != n || hf.eigenvalsminus.size() != n ||
+            !hf.eigenvalsplus.allFinite() || !hf.eigenvalsminus.allFinite())
             throw std::logic_error("Invalid UHF orbital energies");
 
-        const auto m = static_cast<Eigen::Index>(excitations.size());
-
-        Eigen::MatrixXd A(m, m);
-
-        for (Eigen::Index row = 0; row < m; ++row)
-        {
-            if (hf.terminate)
-                throw std::runtime_error("UCIS matrix construction cancelled");
-
-            const auto [sigma, i, a] = excitations[row];
-
-            const auto& eps = sigma == Spin::Alpha
-                ? hf.eigenvalsplus : hf.eigenvalsminus;
-
-            for (Eigen::Index col = row; col < m; ++col)
-            {
+        return CISOperator{ static_cast<Eigen::Index>(excitations.size()), hf.terminate,
+            [&hf, &excitations, &eri](Eigen::Index row, Eigen::Index col) {
+                const auto [sigma, i, a] = excitations[row];
                 const auto [tau, j, b] = excitations[col];
-
-                // Coulomb contribution: (ai|jb)
+                // Both spin channels contribute to Coulomb, only like spins to exchange.
                 double value = eri.get(sigma, a, i, tau, j, b);
-
-                // Exchange contribution: -(ab|ji)
-                if (sigma == tau)
-                    value -= eri.get(sigma, a, b, tau, j, i);
-
-                // Canonical Fock contribution
-                if (row == col)
+                if (sigma == tau) value -= eri.get(sigma, a, b, tau, j, i);
+                if (row == col) {
+                    const auto& eps = sigma == Spin::Alpha ? hf.eigenvalsplus : hf.eigenvalsminus;
                     value += eps(a) - eps(i);
+                }
+                if (!std::isfinite(value)) throw std::runtime_error("Non-finite UCIS matrix element");
+                return value;
+            } };
+    }
 
-                if (!std::isfinite(value))
-                    throw std::runtime_error("Non-finite UCIS matrix element");
+    Eigen::MatrixXd UnrestrictedConfigurationInteractionSingles::buildA(
+        const std::vector<Excitation>& excitations, MOIntegrals& eri) const
+    {
+        return hamiltonian(excitations, eri).matrix();
+    }
 
-                A(row, col) = A(col, row) = value;
-            }
-        }
-
-        return A;
+    CISRoots UnrestrictedConfigurationInteractionSingles::unrestrictedRoots(Spectral::ExcitationLimits limits) const
+    {
+        const auto excitations = getExcitations();
+        MOIntegrals eri(m_HartreeFock);
+        return hamiltonian(excitations, eri).solve(CISRoots::Channel::Unrestricted, limits);
     }
 
     UnrestrictedConfigurationInteractionSingles::UTDHFBlocks UnrestrictedConfigurationInteractionSingles::getUTDHFBlocks() const
@@ -180,26 +171,17 @@ namespace HartreeFock {
         };
     }
 
-    Eigen::MatrixXd UnrestrictedConfigurationInteractionSingles::buildB(const std::vector<Excitation>& excitations, MOIntegrals& eri) const
+    auto UnrestrictedConfigurationInteractionSingles::coupling(
+        const std::vector<Excitation>& excitations, MOIntegrals& eri) const
     {
-        const auto m = static_cast<Eigen::Index>(excitations.size());
-
-        Eigen::MatrixXd B = Eigen::MatrixXd::Zero(m, m);
-
-        for (Eigen::Index row = 0; row < m; ++row)
-        {
-            if (m_HartreeFock.terminate)
-                throw std::runtime_error("UTDHF matrix construction cancelled");
-
-            const auto [sigma, i, a] = excitations[row];
-
-			for (Eigen::Index col = row + 1; col < m; ++col) // upper triangle only, B is symmetric
-            {
+        return CISOperator{ static_cast<Eigen::Index>(excitations.size()), m_HartreeFock.terminate,
+            [&excitations,&eri](Eigen::Index row, Eigen::Index col) {
+                const auto [sigma, i, a] = excitations[row];
                 const auto [tau, j, b] = excitations[col];
 
                 // Equal-spin direct and exchange terms cancel.
                 if (sigma == tau && (i == j || a == b))
-                    continue;
+                    return 0.;
 
                 // (ai|bj) = (ai|jb) for real orbitals.
                 // Reuse the Coulomb integral cached by buildA().
@@ -212,11 +194,13 @@ namespace HartreeFock {
                 if (!std::isfinite(value))
                     throw std::runtime_error("Non-finite UTDHF B matrix element");
 
-                B(row, col) = B(col, row) = value;
-            }
-        }
+                return value;
+            } };
+    }
 
-        return B;
+    Eigen::MatrixXd UnrestrictedConfigurationInteractionSingles::buildB(const std::vector<Excitation>& excitations, MOIntegrals& eri) const
+    {
+        return coupling(excitations,eri).matrix();
     }
 
     Eigen::MatrixXd UnrestrictedConfigurationInteractionSingles::getOccupiedVirtualPositionMatrix() const
@@ -418,19 +402,13 @@ namespace HartreeFock {
     Spectral::ElectronicSpectrum UnrestrictedConfigurationInteractionSingles::buildUCISSpectrum(bool withDoubles, Eigen::VectorXd* spinSquared, Spectral::ExcitationLimits limits, bool lastParentOnly) const
     {
         limits.validate();
+        if (m_HartreeFock.terminate) throw std::runtime_error("UCIS calculation cancelled");
         Spectral::ElectronicSpectrum spectrum;
 
         spectrum.reference = Spectral::ElectronicSpectrum::captureReference(m_HartreeFock);
 
-        // Only UCIS(D) needs transformed integrals after constructing A.
-        std::optional<MOIntegrals> eri;
-
-        if (withDoubles)
-            eri.emplace(m_HartreeFock);
-
-        const auto A = eri ? buildA(getExcitations(), *eri) : getUCISMatrix();
-
-        if (A.rows() == 0)
+        const auto excitations = getExcitations();
+        if (excitations.empty())
         {
             if (spinSquared)
                 spinSquared->resize(0);
@@ -438,18 +416,23 @@ namespace HartreeFock {
             return spectrum;
         }
 
-        const CISRoots roots(A, CISRoots::Channel::Unrestricted);
-        const auto& solver = roots.solver;
-        const auto& energies = solver.eigenvalues();
+        // The optional spin vector is indexed by every original root, even
+        // when only a few transitions are requested.
+        if (spinSquared) limits.cisAlgorithm = Spectral::CISAlgorithm::Dense;
+        MOIntegrals eri(m_HartreeFock);
+        const auto roots = hamiltonian(excitations, eri).solve(CISRoots::Channel::Unrestricted, limits);
+        spectrum.cisAlgorithm = roots.algorithm;
+        const auto& energies = roots.eigenvalues();
 
         const auto ov = getOccupiedVirtualPositionMatrix();
 
-        appendUnrestrictedTransitions(spectrum, ov, energies, solver.eigenvectors(), limits, roots.first);
+        limits.cutoffEV = roots.cutoff(limits);
+        appendUnrestrictedTransitions(spectrum, ov, energies, roots.eigenvectors(), limits, roots.first);
 
         if (spinSquared)
-            *spinSquared = buildUCISSpinSquared(spectrum.reference, solver.eigenvectors()); 
+            *spinSquared = buildUCISSpinSquared(spectrum.reference, roots.eigenvectors());
 
-        if (!eri || spectrum.transitions.empty())
+        if (!withDoubles || spectrum.transitions.empty())
             return spectrum;
 
         // A scan follows the requested positive parent, before the
@@ -460,7 +443,7 @@ namespace HartreeFock {
             spectrum.transitions.erase(spectrum.transitions.begin(), spectrum.transitions.end() - 1);
         }
 
-        SpinOrbitalMP2 mp2(m_HartreeFock, *eri);
+        SpinOrbitalMP2 mp2(m_HartreeFock, eri);
 
         const CISAmplitudeMap map(mp2.space(), *this);
 
@@ -473,7 +456,7 @@ namespace HartreeFock {
 
             const Eigen::Index k = static_cast<Eigen::Index>(tr.upperState) - 1;
 
-            const auto b = map.expand(solver.eigenvectors().col(k));
+            const auto b = map.expand(roots.eigenvectors().col(k));
 
             try
             {
@@ -545,17 +528,28 @@ namespace HartreeFock {
         Spectral::ExcitationLimits limits) const
     {
         limits.validate();
+        if (m_HartreeFock.terminate) throw std::runtime_error("UTDHF calculation cancelled");
         Spectral::ElectronicSpectrum spectrum;
 
         spectrum.reference = Spectral::ElectronicSpectrum::captureReference(m_HartreeFock);
 
-        auto [A, B] = getUTDHFBlocks();
-
-        if (A.rows() == 0)
-            return spectrum;
-
+        const auto excitations = getExcitations();
+        if (excitations.empty()) return spectrum;
+        MOIntegrals eri(m_HartreeFock);
+        const auto a = hamiltonian(excitations,eri);
+        const auto b = coupling(excitations,eri);
         auto ov = getOccupiedVirtualPositionMatrix();
-
+        if (auto result = TDHF::selected({a.size,a.cancel,a.element,b.element},limits,&ov)) {
+            spectrum.cisAlgorithm = Spectral::CISAlgorithm::Davidson;
+            if (!result->modes.energies.size()) return spectrum;
+            limits.cutoffEV = result->cutoffEV;
+            appendUnrestrictedTransitions(spectrum, ov, result->modes.energies,
+                result->modes.xPlusY, limits, 0, result->skipped);
+            return spectrum;
+        }
+        spectrum.cisAlgorithm = Spectral::CISAlgorithm::Dense;
+        auto A = a.matrix();
+        auto B = b.matrix();
         const auto skipped = removeDarkZeroModes(A, B, ov);
 
         if (A.rows() == 0)

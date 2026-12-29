@@ -29,6 +29,7 @@
 #include "HartreeFockDoc.h"
 #include "HartreeFockView.h"
 #include "CISettingsDialog.h"
+#include "ElectronicSolverPolicy.h"
 #include "PropertyDialog.h"
 
 #include <algorithm>
@@ -395,6 +396,12 @@ namespace {
 	};
 	static_assert(_countof(spectrumLabels) == static_cast<int>(Spectral::SpectrumUnit::Count));
 
+	bool usesSpectrumSolver(SpectrumMethod method)
+	{
+		return method == SpectrumMethod::CIS || method == SpectrumMethod::CISD || method == SpectrumMethod::TDHF ||
+			method == SpectrumMethod::EOMCCSD || method == SpectrumMethod::EOMCCSDTaStar;
+	}
+
 	class SpectrumDialog final : public CDialog
 	{
 	public:
@@ -409,7 +416,7 @@ namespace {
 		{
 			run.bondAngstrom = o.spectrumBondAngstrom > 0.
 				? o.spectrumBondAngstrom : o.XMinBondLength;
-			run.limits = { o.spectrumMaxStates, o.spectrumCutoffEV };
+			run.limits = { o.spectrumMaxStates, o.spectrumCutoffEV, o.spectrumCISAlgorithm };
 			run.ci = o.spectrumCI;
 			run.delta.holeOffset = o.spectrumHoleOffset;
 			run.delta.particleOffset = o.spectrumParticleOffset;
@@ -441,6 +448,7 @@ namespace {
 					o.spectrumCISGuided = run.delta.cisGuided;
 					if (run.delta.cisGuided)
 					{
+						o.spectrumCISAlgorithm = run.delta.cisAlgorithm;
 						o.spectrumCISRoot = run.delta.cisRoot;
 						o.spectrumGuidedSpin = guidedSpin;
 					}
@@ -456,6 +464,7 @@ namespace {
 				}
 				else if (run.method == SpectrumMethod::NOCI)
 				{
+					o.spectrumCISAlgorithm = run.noci.cisAlgorithm;
 					o.spectrumNOCIRoots = run.noci.cisRoots;
 					o.spectrumNOCISpin = run.noci.autoSpin ? 0 : run.noci.alpha ? 1 : 2;
 					o.spectrumNOCIUseMOM = run.noci.tracking == HartreeFock::OccupationTracking::MOM;
@@ -464,6 +473,8 @@ namespace {
 				else
 				{
 					if (IsCISpectrum(run.method)) o.spectrumCI = run.ci;
+					if (usesSpectrumSolver(run.method))
+						o.spectrumCISAlgorithm = run.limits.cisAlgorithm;
 					o.spectrumMaxStates = run.limits.maxStates;
 					o.spectrumCutoffEV = run.limits.cutoffEV;
 				}
@@ -508,6 +519,62 @@ namespace {
 			return SpectrumMethod::CIS;
 		}
 
+		CString SolverHint()
+		{
+			using Spectral::CISAlgorithm;
+			using Block = HartreeFock::ElectronicBlock;
+			const auto solver = static_cast<CISAlgorithm>(SendDlgItemMessage(IDC_SPECTRUM_CIS_SOLVER, CB_GETCURSEL));
+			const bool eom = IsDlgButtonChecked(IDC_SPECTRUM_EOMCCSD) || IsDlgButtonChecked(IDC_SPECTRUM_EOMCCSD_TA_STAR);
+			const bool noci = IsDlgButtonChecked(IDC_SPECTRUM_NOCI) == BST_CHECKED;
+			const bool targets = noci || IsDlgButtonChecked(IDC_SPECTRUM_DELTA);
+			// Preview the initial window. The actual dimension is unknown until
+			// SCF, and cutoff searches and zero modes can widen the window.
+			int k = 0;
+			if (targets)
+			{
+				int last;
+				if (noci)
+				{
+					CString text;
+					GetDlgItemText(IDC_NOCI_ROOTS, text);
+					std::vector<int> roots;
+					if (!Options::ParseNOCIRoots(text, roots))
+						return L"Enter distinct positive CIS roots.";
+					last = *(std::max_element)(roots.begin(), roots.end());
+				}
+				else if (!TryReadInteger(IDC_DELTA_ROOT, last, 1))
+					return L"Enter a positive CIS root.";
+				const auto& o = theApp.options;
+				const bool atomic = !IsDlgButtonChecked(IDC_RADIO1) &&
+					o.enforceAtomicSymmetry && o.useDIIS && o.maxDIISiterations > 0;
+				k = HartreeFock::cisGuessWindow(last, atomic);
+			}
+			else
+			{
+				double cutoff;
+				if (!TryReadInteger(IDC_SPECTRUM_MAX_STATES, k) || !TryReadCutoff(cutoff))
+					return L"Enter valid state and energy limits.";
+				if (cutoff && (!k || k > 8)) k = 8;
+			}
+			if (!k && eom) return L"All states need no CIS seeds.";
+			if (solver == CISAlgorithm::Dense) return L"Dense computes all roots before selection.";
+			if (solver == CISAlgorithm::Davidson) return k ? L"Davidson-Liu searches for the lowest roots." :
+				L"Davidson-Liu uses Dense for all states.";
+			if (!k) return L"Automatic uses Dense for all states.";
+			const bool restricted = HasRestrictedParent(theApp.options);
+			const bool response = IsDlgButtonChecked(IDC_RADIO5);
+			const Block block = eom ? (restricted ? Block::RestrictedSeed : Block::UnrestrictedSeed) :
+				response ? (restricted ? Block::TDHF : Block::UTDHF) :
+				(restricted ? Block::Singlet : Block::UCIS);
+			const auto threshold = HartreeFock::automaticDavidsonThreshold(block, k);
+			if (!threshold) return L"Automatic uses Dense for these CIS seeds.";
+			if (threshold > INT_MAX) return L"Automatic uses Dense for this many states.";
+			CString hint;
+			hint.Format(eom ? L"Automatic seeds use Davidson-Liu at %d+ singles." :
+				L"Automatic starts Davidson-Liu at %d+ excitations.", static_cast<int>(threshold));
+			return hint;
+		}
+
 		void UpdateFields()
 		{
 			const auto& o = theApp.options;
@@ -532,6 +599,13 @@ namespace {
 			const bool delta = IsDlgButtonChecked(IDC_SPECTRUM_DELTA) == BST_CHECKED;
 			const bool guided = delta && IsDlgButtonChecked(IDC_DELTA_GUIDED) == BST_CHECKED;
 			const bool noci = IsDlgButtonChecked(IDC_SPECTRUM_NOCI) == BST_CHECKED;
+			const bool spectrumSolver = IsDlgButtonChecked(IDC_RADIO4) || IsDlgButtonChecked(IDC_RADIO5) ||
+				IsDlgButtonChecked(IDC_SPECTRUM_CISD);
+			const bool eom = IsDlgButtonChecked(IDC_SPECTRUM_EOMCCSD) || IsDlgButtonChecked(IDC_SPECTRUM_EOMCCSD_TA_STAR);
+			SetDlgItemText(IDC_SPECTRUM_CIS_SOLVER_LABEL, eom ? L"Seeds" : L"Sol&ver");
+			SetDlgItemText(IDC_SPECTRUM_SOLVER_HINT, SolverHint());
+			for (int id : { IDC_SPECTRUM_CIS_SOLVER_LABEL, IDC_SPECTRUM_CIS_SOLVER, IDC_SPECTRUM_SOLVER_HINT })
+				GetDlgItem(id)->ShowWindow(spectrumSolver || eom || guided || noci ? SW_SHOW : SW_HIDE);
 			const bool restricted = (delta || noci) && HasRestrictedParent(o);
 			const wchar_t* title = L"Calculation limits (0 = no limit)";
 			if (noci)
@@ -584,6 +658,10 @@ namespace {
 				hint = L"Dark states count. Try 5 states. Use 0 only for small systems.";
 			else if (IsDlgButtonChecked(IDC_SPECTRUM_EOMCCSD_TA_STAR))
 				hint = L"Dark states count. Try 5 states. Limits apply before the final shift.";
+			if (eom)
+				hint += L"\r\nThe Seeds menu controls CIS guesses for iterative EOM.";
+			if (spectrumSolver)
+				hint += L"\r\nAll states use Dense. Set a limit for Davidson-Liu.";
 			SetDlgItemText(IDC_SPECTRUM_LIMIT_HINT, hint);
 		}
 
@@ -608,6 +686,13 @@ namespace {
 			for (const auto& labels : spectrumLabels)
 				SendDlgItemMessage(IDC_SPECTRUM_UNIT, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(labels.axis));
 			SendDlgItemMessage(IDC_SPECTRUM_UNIT, CB_SETCURSEL, unit);
+			// The combo order also determines the saved profile values.
+			using Spectral::CISAlgorithm;
+			static_assert(static_cast<int>(CISAlgorithm::Automatic) == 0 &&
+				static_cast<int>(CISAlgorithm::Dense) == 1 && static_cast<int>(CISAlgorithm::Davidson) == 2);
+			for (const wchar_t* solver : { L"Automatic", L"Dense", L"Davidson-Liu" })
+				SendDlgItemMessage(IDC_SPECTRUM_CIS_SOLVER, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(solver));
+			SendDlgItemMessage(IDC_SPECTRUM_CIS_SOLVER, CB_SETCURSEL, static_cast<int>(run.limits.cisAlgorithm));
 			CheckDlgButton(IDC_DELTA_GUIDED, run.delta.cisGuided ? BST_CHECKED : BST_UNCHECKED);
 			CheckDlgButton(IDC_DELTA_SPIN_ADAPT, run.delta.spinAdaptDipole ? BST_CHECKED : BST_UNCHECKED);
 			CheckDlgButton(IDC_NOCI_MIX_GROUND, run.noci.mixGround ? BST_CHECKED : BST_UNCHECKED);
@@ -632,6 +717,14 @@ namespace {
 		BOOL OnCommand(WPARAM w, LPARAM l) override
 		{
 			const auto id = LOWORD(w);
+			if (HIWORD(w) == EN_CHANGE && (id == IDC_SPECTRUM_MAX_STATES || id == IDC_SPECTRUM_CUTOFF ||
+				id == IDC_DELTA_ROOT || id == IDC_NOCI_ROOTS))
+				SetDlgItemText(IDC_SPECTRUM_SOLVER_HINT, SolverHint());
+			if (id == IDC_SPECTRUM_CIS_SOLVER && HIWORD(w) == CBN_SELCHANGE)
+			{
+				UpdateFields();
+				return TRUE;
+			}
 			if (id == IDC_SPECTRUM_UNIT && HIWORD(w) == CBN_SELCHANGE)
 			{
 				// Parse the current bounds in the old unit. Only refresh the two range fields.
@@ -688,7 +781,7 @@ namespace {
 			return CDialog::OnCommand(w, l);
 		}
 
-		int ReadInteger(CDataExchange* dx, int id, const wchar_t* message, int minimum = 0)
+		bool TryReadInteger(int id, int& result, int minimum = 0)
 		{
 			// Reject partial numbers and overflow. An accidental zero removes a limit.
 			CString text;
@@ -697,13 +790,32 @@ namespace {
 			text.Trim();
 			errno = 0;
 			const long value = std::wcstol(text, &end, 10);
-			if (text.IsEmpty() || *end || errno == ERANGE || value < minimum)
+			if (text.IsEmpty() || *end || errno == ERANGE || value < minimum) return false;
+			result = static_cast<int>(value);
+			return true;
+		}
+
+		int ReadInteger(CDataExchange* dx, int id, const wchar_t* message, int minimum = 0)
+		{
+			int value = 0;
+			if (!TryReadInteger(id, value, minimum))
 			{
 				AfxMessageBox(message);
 				dx->PrepareEditCtrl(id);
 				dx->Fail();
 			}
-			return static_cast<int>(value);
+			return value;
+		}
+
+		bool TryReadCutoff(double& cutoff)
+		{
+			CString text;
+			wchar_t* end;
+			GetDlgItemText(IDC_SPECTRUM_CUTOFF, text);
+			text.Trim();
+			errno = 0;
+			cutoff = std::wcstod(text, &end);
+			return !text.IsEmpty() && !*end && errno != ERANGE && std::isfinite(cutoff) && cutoff >= 0.;
 		}
 
 		void ExchangeCalculation(CDataExchange* dx)
@@ -719,6 +831,8 @@ namespace {
 				return;
 			}
 
+			const auto algorithm = static_cast<Spectral::CISAlgorithm>(
+				SendDlgItemMessage(IDC_SPECTRUM_CIS_SOLVER, CB_GETCURSEL));
 			if (method == static_cast<int>(SpectrumMethod::NOCI))
 			{
 				CString text;
@@ -729,6 +843,7 @@ namespace {
 					dx->PrepareEditCtrl(IDC_NOCI_ROOTS);
 					dx->Fail();
 				}
+				run.noci.cisAlgorithm = algorithm;
 				const auto spin = SendDlgItemMessage(IDC_NOCI_SPIN, CB_GETCURSEL);
 				run.noci.autoSpin = spin == 0;
 				run.noci.alpha = spin != 2;
@@ -743,6 +858,7 @@ namespace {
 				run.delta.cisGuided = IsDlgButtonChecked(IDC_DELTA_GUIDED) == BST_CHECKED;
 				if (run.delta.cisGuided)
 				{
+					run.delta.cisAlgorithm = algorithm;
 					run.delta.cisRoot = ReadInteger(dx, IDC_DELTA_ROOT,
 						L"Enter a positive whole number for the CIS or UCIS root.", 1);
 					guidedSpin = static_cast<int>(SendDlgItemMessage(IDC_DELTA_GUIDED_SPIN, CB_GETCURSEL));
@@ -780,19 +896,15 @@ namespace {
 
 			const int states = ReadInteger(dx, IDC_SPECTRUM_MAX_STATES,
 				L"Enter a positive whole number of states or 0 for no limit.");
-			CString text;
-			wchar_t* end;
-			GetDlgItemText(IDC_SPECTRUM_CUTOFF, text);
-			text.Trim();
-			errno = 0;
-			const double cutoff = std::wcstod(text, &end);
-			if (text.IsEmpty() || *end || errno == ERANGE || !std::isfinite(cutoff) || cutoff < 0.)
+			double cutoff = 0.;
+			if (!TryReadCutoff(cutoff))
 			{
 				AfxMessageBox(L"Enter a positive, finite energy cutoff in eV or 0 for no limit.");
 				dx->PrepareEditCtrl(IDC_SPECTRUM_CUTOFF);
 				dx->Fail();
 			}
 			run.limits = { states, cutoff };
+			if (usesSpectrumSolver(selected)) run.limits.cisAlgorithm = algorithm;
 		}
 
 		void DoDataExchange(CDataExchange* dx) override
@@ -1116,7 +1228,18 @@ void CHartreeFockDoc::StopThreads(bool cancel)
 	else {
 		SetChartData();
 		mainPropertySession.reset();
-		SetTitle(L"Finished");
+		// Report the solver actually used, including full-spectrum fallback and replot.
+		CString title = L"Finished";
+		if (spectrumRun && spectrumRun->spectrum.cisAlgorithm != Spectral::CISAlgorithm::Automatic)
+		{
+			title += spectrumRun->spectrum.cisAlgorithm == Spectral::CISAlgorithm::Davidson
+				? L"  |  Davidson-Liu solver" : L"  |  Dense solver";
+			if (spectrumRun->method == SpectrumMethod::DeltaSCF || spectrumRun->method == SpectrumMethod::NOCI)
+				title += L" for CIS targets";
+			if (spectrumRun->method == SpectrumMethod::EOMCCSD || spectrumRun->method == SpectrumMethod::EOMCCSDTaStar)
+				title += L" for CIS seeds";
+		}
+		SetTitle(title);
 	}
 
 	if (view) view->Invalidate();

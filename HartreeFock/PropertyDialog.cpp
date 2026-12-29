@@ -3,6 +3,7 @@
 #include "HartreeFockDoc.h"
 #include "PropertyDialog.h"
 #include "PropertyJob.h"
+#include "VibrationalSolverPolicy.h"
 #include "CISettingsDialog.h"
 #include <charconv>
 #include <chrono>
@@ -46,6 +47,7 @@ namespace {
 	using ForceFieldOptions = HartreeFock::ForceFieldOptions;
 	using AnharmonicOptions = HartreeFock::AnharmonicOptions;
 	using AnharmonicMethod = HartreeFock::AnharmonicMethod;
+	using Spectral::CISAlgorithm;
 	using Method = HartreeFock::PostHFMethod;
 	using Derivative = HartreeFock::DerivativeMethod;
 	using Dipole = HartreeFock::DipoleMethod;
@@ -248,6 +250,52 @@ namespace {
 		}
 	};
 
+	const wchar_t* solverName(CISAlgorithm solver)
+	{
+		return solver == CISAlgorithm::Davidson ? L"Davidson-Liu" : L"Dense";
+	}
+
+	CString radialSolvers(CISAlgorithm lower, CISAlgorithm upper)
+	{
+		if (lower == upper) return solverName(lower);
+		CString summary;
+		summary.Format(L"lower %s, upper %s", solverName(lower), solverName(upper));
+		return summary;
+	}
+
+	CString vciPreview(int modes, int quanta, int levels, CISAlgorithm solver)
+	{
+		CString text;
+		// With automatic mode selection the dimension isn't known until
+		// the rigid translations and rotations have been projected out.
+		if (!modes) {
+			if (!levels) return L"All levels use Dense.";
+			if (solver == CISAlgorithm::Automatic)
+				text.Format(L"Automatic uses Davidson-Liu from %d basis states.",
+					HartreeFock::automaticVCIThreshold(levels));
+			else
+				text.Format(L"Partial spectra use %s. All levels use Dense.", solverName(solver));
+			return text;
+		}
+		// Very large, syntactically valid edits can exceed the occupation
+		// counter's own limit before it returns the product-space dimension.
+		constexpr auto oversized = L"Over 20,000 basis states. Reduce the basis quanta or mode count.";
+		std::size_t size;
+		try { size = HartreeFock::VibronicStateCount(modes, quanta, true); }
+		catch (const std::length_error&) { return oversized; }
+		if (size > HartreeFock::maxVCIBasisStates) return oversized;
+		if (size > HartreeFock::maxAnharmonicStates && (!levels || solver == CISAlgorithm::Dense))
+			text.Format(L"%zu basis states. Choose Automatic or Davidson-Liu and limit the levels.", size);
+		else {
+			text.Format(L"%zu basis states. %s for %s.", size,
+				solverName(HartreeFock::selectVCIAlgorithm(int(size), levels, solver)),
+				!levels || size_t(levels) >= size ? L"all levels" : L"selected levels");
+			if (solver == CISAlgorithm::Automatic && levels > 0 && size_t(levels) < size)
+				text.AppendFormat(L" Automatic switches at %d states.", HartreeFock::automaticVCIThreshold(levels));
+		}
+		return text;
+	}
+
 	class AnharmonicDialog final : public CDialog
 	{
 	public:
@@ -274,11 +322,75 @@ namespace {
 			return text.GetString();
 		}
 
+		std::vector<int> modes()
+		{
+			auto result = Parse::list<int>(value(IDC_ANH_MODES), "Separate harmonic mode numbers with commas.");
+			for (int& mode : result) {
+				if (mode < 1) throw std::invalid_argument("Mode numbers start at 1.");
+				--mode;
+			}
+			return result;
+		}
+
+		void readInputs(ForceFieldOptions& input, AnharmonicOptions& spectrum)
+		{
+			input.modes = modes();
+			if (!Parse::number(value(IDC_ANH_STEP), input.step))
+				throw std::invalid_argument("Enter a dimensionless normal-coordinate step.");
+			input.extrapolate = IsDlgButtonChecked(IDC_ANH_EXTRAP) == BST_CHECKED;
+			if (!numericalRequired) input.numerical = IsDlgButtonChecked(IDC_ANH_NUMERICAL) == BST_CHECKED;
+			ValidateForceFieldOptions(input);
+			if (!Parse::number(value(IDC_ANH_BASIS), spectrum.basisQuanta) ||
+				!Parse::number(value(IDC_ANH_FINAL), spectrum.maxQuanta) ||
+				!Parse::number(value(IDC_ANH_POPULATED), spectrum.populatedQuanta) ||
+				spectrum.populatedQuanta < 0 || spectrum.populatedQuanta >= spectrum.maxQuanta ||
+				spectrum.maxQuanta > spectrum.basisQuanta || spectrum.basisQuanta > 16)
+				throw std::invalid_argument("Enter total quanta with 0 <= populated < final <= basis <= 16.");
+			if (spectrum.method == AnharmonicMethod::VPT2) {
+				double window;
+				if (!Parse::number(value(IDC_ANH_RESONANCE), window) || !(window >= 0. && window <= 1000.))
+					throw std::invalid_argument("Enter a VPT2 resonance threshold from 0 to 1000 cm^-1.");
+				spectrum.resonanceCm = window;
+				spectrum.algorithm = CISAlgorithm::Automatic;
+				spectrum.maxStates = 0;
+			} else {
+				spectrum.algorithm = static_cast<CISAlgorithm>(SendDlgItemMessage(IDC_ANH_ALGORITHM, CB_GETCURSEL));
+				if (!Parse::number(value(IDC_ANH_MAX_STATES), spectrum.maxStates) ||
+					(spectrum.maxStates && (spectrum.maxStates < 2 || spectrum.maxStates > HartreeFock::maxAnharmonicStates)))
+					throw std::invalid_argument("Enter 2 to 600 VCI levels including ground, or 0 for all levels.");
+			}
+		}
+
+		CString preview()
+		{
+			try {
+				ForceFieldOptions input;
+				auto spectrum = options;
+				readInputs(input, spectrum);
+				return vciPreview(int(input.modes.size()), spectrum.basisQuanta, spectrum.maxStates, spectrum.algorithm);
+			} catch (const std::exception& e) {
+				return CString(e.what());
+			}
+		}
+
 		void selectSolver()
 		{
-			const bool vci = SendDlgItemMessage(IDC_ANH_SOLVER, CB_GETCURSEL) == 1;
+			const auto selection = SendDlgItemMessage(IDC_ANH_SOLVER, CB_GETCURSEL);
+			// Restoring the mode list sends EN_CHANGE before the model is selected.
+			if (selection == CB_ERR) return;
+			const bool vci = selection == 1;
 			options.method = vci ? AnharmonicMethod::VCI : AnharmonicMethod::VPT2;
 			GetDlgItem(IDC_ANH_RESONANCE)->EnableWindow(!vci);
+			GetDlgItem(IDC_ANH_ALGORITHM)->EnableWindow(vci);
+			GetDlgItem(IDC_ANH_MAX_STATES)->EnableWindow(vci);
+			CString hint = vci ?
+				L"0 selects all levels. Enter 2 to 600 for the lowest levels.\r\n"
+				L"Above 600 basis states, limit the levels and use Automatic or Davidson-Liu.\r\n"
+				L"VCI supports up to 20,000 basis states.\r\n" :
+				L"VPT2 uses the full basis and supports up to 600 states. For a larger basis, "
+				L"choose VCI and set a level limit.";
+			if (vci) hint += preview();
+			SetDlgItemText(IDC_ANH_SOLVER_HINT, hint);
 		}
 
 		BOOL OnInitDialog() override
@@ -292,45 +404,32 @@ namespace {
 			for (const auto* label : { L"VPT2", L"VCI" })
 				SendDlgItemMessage(IDC_ANH_SOLVER, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
 			SendDlgItemMessage(IDC_ANH_SOLVER, CB_SETCURSEL, options.method == AnharmonicMethod::VCI);
-			selectSolver();
+			for (const auto* label : { L"Automatic", L"Dense", L"Davidson-Liu" })
+				SendDlgItemMessage(IDC_ANH_ALGORITHM, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+			SendDlgItemMessage(IDC_ANH_ALGORITHM, CB_SETCURSEL, static_cast<int>(options.algorithm));
+			SetDlgItemInt(IDC_ANH_MAX_STATES, options.maxStates);
 			showNumber(IDC_ANH_RESONANCE, options.resonanceCm);
 			SetDlgItemInt(IDC_ANH_BASIS, options.basisQuanta);
 			SetDlgItemInt(IDC_ANH_FINAL, options.maxQuanta);
 			SetDlgItemInt(IDC_ANH_POPULATED, options.populatedQuanta);
+			selectSolver();
 			return TRUE;
 		}
 
 		BOOL OnCommand(WPARAM w, LPARAM l) override
 		{
-			if (LOWORD(w) == IDC_ANH_SOLVER && HIWORD(w) == CBN_SELCHANGE) selectSolver();
+			const int id = LOWORD(w);
+			if ((HIWORD(w) == CBN_SELCHANGE && (id == IDC_ANH_SOLVER || id == IDC_ANH_ALGORITHM)) ||
+				(HIWORD(w) == EN_CHANGE && (id == IDC_ANH_MODES || id == IDC_ANH_STEP || id == IDC_ANH_BASIS ||
+					id == IDC_ANH_FINAL || id == IDC_ANH_POPULATED || id == IDC_ANH_MAX_STATES)))
+				selectSolver();
 			return CDialog::OnCommand(w, l);
 		}
 
 		void OnOK() override
 		{
 			try {
-				field.modes = Parse::list<int>(value(IDC_ANH_MODES), "Separate harmonic mode numbers with commas.");
-				for (int& mode : field.modes) {
-					if (mode < 1) throw std::invalid_argument("Mode numbers start at 1.");
-					--mode;
-				}
-				if (!Parse::number(value(IDC_ANH_STEP), field.step))
-					throw std::invalid_argument("Enter a dimensionless normal-coordinate step.");
-				field.extrapolate = IsDlgButtonChecked(IDC_ANH_EXTRAP) == BST_CHECKED;
-				if (!numericalRequired) field.numerical = IsDlgButtonChecked(IDC_ANH_NUMERICAL) == BST_CHECKED;
-				ValidateForceFieldOptions(field);
-				if (!Parse::number(value(IDC_ANH_BASIS), options.basisQuanta) ||
-					!Parse::number(value(IDC_ANH_FINAL), options.maxQuanta) ||
-					!Parse::number(value(IDC_ANH_POPULATED), options.populatedQuanta) ||
-					options.populatedQuanta < 0 || options.populatedQuanta >= options.maxQuanta ||
-					options.maxQuanta > options.basisQuanta || options.basisQuanta > 16)
-					throw std::invalid_argument("Enter total quanta with 0 <= populated < final <= basis <= 16.");
-				if (options.method == AnharmonicMethod::VPT2) {
-					double window;
-					if (!Parse::number(value(IDC_ANH_RESONANCE), window) || !(window >= 0. && window <= 1000.))
-						throw std::invalid_argument("Enter a VPT2 resonance threshold from 0 to 1000 cm^-1.");
-					options.resonanceCm = window;
-				}
+				readInputs(field, options);
 				CDialog::OnOK();
 			} catch (const std::exception& e) {
 				AfxMessageBox(CString(e.what()), MB_ICONWARNING);
@@ -475,7 +574,7 @@ namespace {
 					IDC_PROP_STEP, IDC_PROP_FIELD_STEP, IDC_PROP_RANGE, IDC_PROP_LIMITS, IDC_PROP_ZEFF, IDC_PROP_SOURCE })
 				result.edits.emplace_back(id, value(id));
 			for (int id : { IDC_PROP_TASK, IDC_PROP_METHOD, IDC_PROP_UNIT, IDC_PROP_SCF, IDC_PROP_BASIS,
-					IDC_PROP_GRAD, IDC_PROP_HESS, IDC_PROP_DIPOLE })
+					IDC_PROP_GRAD, IDC_PROP_HESS, IDC_PROP_DIPOLE, IDC_PROP_CIS_SOLVER })
 				result.selections.emplace_back(id, index(id));
 			for (int id : { IDC_PROP_MIX, IDC_PROP_EXTRAP, IDC_PROP_SCALAR, IDC_PROP_APPROX })
 				result.checks.emplace_back(id, checked(id));
@@ -497,6 +596,7 @@ namespace {
 			ScreenToClient(originalReport);
 			fill(IDC_PROP_UNIT, { L"Angstrom", L"Bohr" });
 			fill(IDC_PROP_SCF, { L"Auto", L"RHF", L"UHF" }, options.restricted ? 0 : 2);
+			fill(IDC_PROP_CIS_SOLVER, { L"Automatic", L"Dense", L"Davidson-Liu" });
 			fill(IDC_PROP_TASK, { L"Single-point energy", L"Derivatives at input geometry",
 				L"Optimize geometry", L"Optimize and compute harmonic IR", L"Spin-orbit interaction",
 				L"Relaxation and vibronic emission", L"Diatomic radial IR", L"Diatomic radial emission",
@@ -509,6 +609,7 @@ namespace {
 			fill(IDC_PROP_AXIS, { axes[0], axes[1], axes[2], axes[3], axes[4] }, 2);
 			fill(IDC_PROP_PROFILE, { L"Sticks", L"Gaussian", L"Lorentzian" });
 			fill(IDC_PROP_IR_UNITS, { L"IR (relative)", L"IR (km/mol)" });
+			fill(IDC_PROP_RADIAL_SOLVER, { L"Automatic", L"Dense", L"Davidson-Liu" });
 			fill(IDC_PROP_RADIAL_MODEL, { L"Exact DVR", L"Fit + compare", L"Fitted positions" });
 			SetDlgItemText(IDC_PROP_RANGE, L"0.5, 6, 121");
 			SetDlgItemText(IDC_PROP_LIMITS, L"3, 1, 10");
@@ -532,12 +633,13 @@ namespace {
 				fillDipoles(savedDipole(saved->raw->job.surface));
 				if (task() == Task::Relaxation) relaxationMix = checked(IDC_PROP_MIX);
 				updateBasis();
-				updateHint();
 				const auto& d = saved->display;
 				select(IDC_PROP_AXIS, int(d.unit));
 				select(IDC_PROP_PROFILE, int(d.profile));
 				select(IDC_PROP_IR_UNITS, d.absoluteIR ? 1 : 0);
+				select(IDC_PROP_RADIAL_SOLVER, int(d.radialAlgorithm));
 				select(IDC_PROP_RADIAL_MODEL, int(d.radialModel));
+				updateHint();
 				rotor = d.rotor;
 				anharmonic = d.anharmonic;
 				forceField = saved->raw->job.forceField;
@@ -604,22 +706,30 @@ namespace {
 			const auto method = methods[methodIndex()];
 			SetDlgItemText(IDC_PROP_HINT, usesSOC(t) ? L"States" : L"Root");
 			SetDlgItemText(IDC_PROP_HELP, phosphorescence(t) ? L"Blank SOC populations give equal T1 weights." :
-				t == Task::SpinOrbit ? L"0 selects all states. CIS counts roots per spin." :
+				t == Task::SpinOrbit && method == Method::CIS ? L"CIS roots per spin. 0 solves all roots (dense)." :
+				t == Task::SpinOrbit ? L"0 selects all states." :
 				chooseDipole(t, method) ? (dipoleChoice() == DipoleChoice::Field ?
 					L"12 field probes per dipole at h and h/2." :
 					L"Choose a dipole for IR, then use Calculate.") :
 				method == Method::CIS ? L"CIS roots start at 1, including dark states." :
 				L"For CI, root 0 selects the ground state.");
 			SetDlgItemText(IDC_PROP_QUANTA_LABEL, checked(IDC_PROP_MIX) ? L"Total quanta" : L"Quanta per mode");
-			SetDlgItemText(IDC_PROP_BAND_HELP, t == Task::RadialIR ?
-				L"Spin weights for even, odd J. Default 1, 1.\r\nFit through max J + 1 using the saved curve." :
+			if (t == Task::RadialIR || t == Task::RadialEmission) {
+				CString grid;
+				grid.Format(L"Grid in bohr (min, max, count 5 to %d)",
+					static_cast<CISAlgorithm>(index(IDC_PROP_RADIAL_SOLVER)) == CISAlgorithm::Dense ?
+					HartreeFock::maxDenseRadialPoints + 2 : HartreeFock::maxRadialGridPoints);
+				SetDlgItemText(IDC_PROP_GRID_LABEL, grid);
+			}
+			CString bandHelp = t == Task::RadialIR ?
+				L"Even/odd J weights 1, 1. Fit to max J + 1.\r\nReplot to change the DVR solver or fit." :
 				t == Task::AnharmonicIR ?
 				L"Use Replot to switch between VPT2 and VCI,\r\nchange the cutoffs or add hot bands at T > 0 K." :
 				harmonicTask(t) ?
 				L"Spin weights for even, odd J or C2 symmetric,\r\nantisymmetric states. Use 1, 1 for equal weights." :
 				t == Task::RadialEmission ?
-				L"J = 0, initial v = 0. Replot to change levels.\r\nBroaden the bands to compare their peaks." :
-				L"Choose absorption, photon rate or power.\r\nBroaden the bands to compare their peaks.");
+				L"J = 0, initial v = 0. Replot to change levels\r\nor the DVR solver on the saved curves." :
+				L"Choose absorption, photon rate or power.\r\nBroaden the bands to compare their peaks.";
 			CString help;
 			if (t == Task::Relaxation)
 				help = L"Initial v = 0. Replot to change the cutoff.\r\nCalculate again to change mode mixing.";
@@ -635,6 +745,14 @@ namespace {
 				help = L"Use Calculate after changing isotope masses,\r\nactive modes or the normal-coordinate step.";
 			else
 				help = L"Enter an XYZ atom count and comment line.\r\nZero alpha and beta counts select a neutral system.";
+			if (method == Method::CIS && static_cast<CISAlgorithm>(index(IDC_PROP_CIS_SOLVER)) == CISAlgorithm::Automatic) {
+				// For radial emission the grid controls replace the model help.
+				auto& visibleHelp = t == Task::RadialEmission ? bandHelp : help;
+				visibleHelp += t == Task::SpinOrbit ?
+					L"\r\nAutomatic checks space size and roots per spin." :
+					L"\r\nAutomatic uses CIS space size and the target root.";
+			}
+			SetDlgItemText(IDC_PROP_BAND_HELP, bandHelp);
 			SetDlgItemText(IDC_PROP_MODEL_HELP, help);
 		}
 
@@ -672,12 +790,32 @@ namespace {
 				}
 			}
 			if (job.task != task()) return true;
+			// Effective charges enter the spin-orbit matrix. Its provenance
+			// also has to match the source printed with the saved result.
+			if (usesSOC(job.task)) {
+				const bool effective = job.soc.charge == HartreeFock::SpinOrbitCharge::Effective;
+				for (const auto& [id, original] : saved->inputs.edits)
+					if ((id == IDC_PROP_ZEFF || (effective && id == IDC_PROP_SOURCE)) && value(id) != original)
+						return false;
+			}
+			// The CIS solve belongs to the stored surface or spin-free parents.
+			// The radial solver works on the saved curves and may change on Replot.
+			const auto method = methods[methodIndex()];
+			const auto& s = job.surface;
+			if (s.method == Method::CIS || method == Method::CIS) {
+				const bool soc = usesSOC(job.task);
+				const auto algorithm = soc ? job.soc.cisAlgorithm : s.cisAlgorithm;
+				int root;
+				if (method != s.method || checked(IDC_PROP_SCALAR) != s.scalarCorrection ||
+					restricted(s.molecule) != s.restricted ||
+					static_cast<CISAlgorithm>(index(IDC_PROP_CIS_SOLVER)) != algorithm ||
+					!Parse::number(value(IDC_PROP_ROOT).GetString(), root) || root != (soc ? job.parents : s.root))
+					return false;
+			}
 			// A total cutoff and a per-mode cutoff have different meanings.
 			if (job.task == Task::Relaxation) return checked(IDC_PROP_MIX) == job.mixModes;
 			// The dipole model and field step belong to the expensive surface.
 			// Replot cannot apply either change to the saved derivatives or scan.
-			const auto method = methods[methodIndex()];
-			const auto& s = job.surface;
 			if (infraredTask(job.task) || (harmonicTask(job.task) && job.derivatives.dipoleJacobian != Derivative::None)) {
 				if (method != s.method || checked(IDC_PROP_SCALAR) != s.scalarCorrection ||
 					restricted(s.molecule) != s.restricted) return false;
@@ -708,7 +846,8 @@ namespace {
 					GetDlgItem(id)->EnableWindow(!busy);
 			for (int id : { IDC_PROP_LOWER, IDC_PROP_UPPER, IDC_PROP_QUANTA, IDC_PROP_SPIN_WEIGHTS,
 					IDC_PROP_DIPOLE_MODEL, IDC_PROP_FIELD_STEP, IDC_PROP_IR_UNITS,
-					IDC_PROP_ROTOR_MODEL, IDC_PROP_RADIAL_MODEL, IDC_PROP_ANH_MODEL })
+					IDC_PROP_ROTOR_MODEL, IDC_PROP_RADIAL_MODEL, IDC_PROP_ANH_MODEL, IDC_PROP_CIS_SOLVER,
+					IDC_PROP_RADIAL_SOLVER })
 				GetDlgItem(id)->EnableWindow(!busy);
 			GetDlgItem(IDOK)->EnableWindow(!busy);
 			CheckDlgButton(IDC_PROP_SHOW_MAIN, document.ShowingPropertyChart(saved) ? BST_CHECKED : BST_UNCHECKED);
@@ -739,8 +878,13 @@ namespace {
 			const bool model = chooseDipole(t, method);
 			visible(IDC_PROP_DIPOLE_MODEL, model);
 			GetDlgItem(IDC_PROP_DIPOLE_MODEL)->EnableWindow(model);
-			GetDlgItem(IDC_PROP_APPROX)->EnableWindow(!model && !soc);
-			for (int id : { IDC_PROP_HINT, IDC_PROP_ROOT, IDC_PROP_SETUP, IDC_PROP_APPROX }) visible(id, !model);
+			for (int id : { IDC_PROP_HINT, IDC_PROP_ROOT, IDC_PROP_SETUP }) visible(id, !model);
+			const bool cis = method == Method::CIS;
+			visible(IDC_PROP_CIS_SOLVER_LABEL, cis);
+			visible(IDC_PROP_CIS_SOLVER, cis);
+			GetDlgItem(IDC_PROP_CIS_SOLVER)->EnableWindow(cis);
+			visible(IDC_PROP_APPROX, !model && !cis);
+			GetDlgItem(IDC_PROP_APPROX)->EnableWindow(!model && !soc && !cis);
 			const bool field = model && dipoleChoice() == DipoleChoice::Field;
 			for (int id : { IDC_PROP_FIELD_LABEL, IDC_PROP_FIELD_STEP }) visible(id, field);
 			GetDlgItem(IDC_PROP_FIELD_STEP)->EnableWindow(field);
@@ -749,12 +893,17 @@ namespace {
 			GetDlgItem(IDC_PROP_IR_UNITS)->EnableWindow(vibrationalTask(t));
 			visible(IDC_PROP_RADIAL_MODEL, t == Task::RadialIR);
 			GetDlgItem(IDC_PROP_RADIAL_MODEL)->EnableWindow(t == Task::RadialIR);
+			visible(IDC_PROP_RADIAL_SOLVER_LABEL, radial);
+			visible(IDC_PROP_RADIAL_SOLVER, radial);
+			GetDlgItem(IDC_PROP_RADIAL_SOLVER)->EnableWindow(radial);
 			visible(IDC_PROP_ROTOR_MODEL, regular);
 			visible(IDC_PROP_ROTOR_STATUS, regular);
 			visible(IDC_PROP_ANH_MODEL, anh);
 			visible(IDC_PROP_ANH_STATUS, anh);
 			GetDlgItem(IDC_PROP_ANH_MODEL)->EnableWindow(anh);
 			CString status = anharmonic.method == AnharmonicMethod::VPT2 ? L"VPT2" : L"VCI";
+			if (anharmonic.method == AnharmonicMethod::VCI && anharmonic.maxStates)
+				status.AppendFormat(L", %d levels", anharmonic.maxStates);
 			status += forceField.modes.empty() ? L", all modes" : L", selected modes";
 			SetDlgItemText(IDC_PROP_ANH_STATUS, status);
 			const bool resolved = regular && checked(IDC_PROP_ROTATE);
@@ -766,11 +915,12 @@ namespace {
 				GetDlgItem(id)->EnableWindow(soc);
 			}
 			visible(IDC_PROP_BAND_HELP, pair || ir);
-			for (int id : { IDC_PROP_POP_LABEL, IDC_PROP_POPULATIONS }) visible(id, !ir);
+			for (int id : { IDC_PROP_POP_LABEL, IDC_PROP_POPULATIONS }) visible(id, soc);
+			GetDlgItem(IDC_PROP_POPULATIONS)->EnableWindow(soc);
 			for (int id : { IDC_PROP_WEIGHTS_LABEL, IDC_PROP_SPIN_WEIGHTS }) visible(id, ir && !anh);
 			GetDlgItem(IDC_PROP_SPIN_WEIGHTS)->EnableWindow(t == Task::RadialIR ||
 				(regular && checked(IDC_PROP_ROTATE)));
-			visible(IDC_PROP_ROTATE, !anh);
+			visible(IDC_PROP_ROTATE, !anh && !radial);
 			GetDlgItem(IDC_PROP_ROTATE)->EnableWindow(regular);
 			for (int id : { IDC_PROP_GRID_LABEL, IDC_PROP_RANGE }) visible(id, radial);
 			visible(IDC_PROP_MODEL_HELP, !radial);
@@ -783,6 +933,7 @@ namespace {
 			for (int id : { IDC_PROP_QUANTA_LABEL, IDC_PROP_QUANTA, IDC_PROP_MIX }) visible(id, usesQuanta(t));
 			GetDlgItem(IDC_PROP_MIX)->EnableWindow(t == Task::Relaxation);
 			GetDlgItem(IDC_PROP_REPLOT)->EnableWindow(canReplot());
+			updateSolverPreview();
 			for (int id : { IDC_PROP_APPLY, IDC_PROP_EXPORT }) GetDlgItem(id)->EnableWindow(saved != nullptr);
 		}
 
@@ -821,6 +972,120 @@ namespace {
 			if (dialog.DoModal() == IDOK) selected = dialog.settings;
 		}
 
+		std::vector<double> radialGrid()
+		{
+			auto grid = Parse::list<double>(value(IDC_PROP_RANGE).GetString(), "Expected min R, max R, grid count.");
+			if (grid.size() != 3 || !(grid[0] > 0. && grid[1] > grid[0] && std::isfinite(grid[1]) && grid[2] >= 5 &&
+				grid[2] <= HartreeFock::maxRadialGridPoints && grid[2] == std::floor(grid[2])))
+				throw std::invalid_argument("Use a positive increasing grid with 5 to 16386 points.");
+			return grid;
+		}
+
+		void readSpinWeights(HartreeFock::PropertyDisplay& d)
+		{
+			const char* message = "Enter two nonnegative nuclear spin weights, at least one positive.";
+			const auto weights = Parse::list<double>(value(IDC_PROP_SPIN_WEIGHTS).GetString(), message);
+			if (!weights.empty()) {
+				if (weights.size() != 2 || !std::isfinite(weights[0]) || !std::isfinite(weights[1]) ||
+					weights[0] < 0. || weights[1] < 0. || (weights[0] == 0. && weights[1] == 0.))
+					throw std::invalid_argument(message);
+				d.evenSpinWeight = weights[0];
+				d.oddSpinWeight = weights[1];
+			}
+		}
+
+		void readRadialSettings(HartreeFock::PropertyDisplay& d)
+		{
+			d.radialAlgorithm = static_cast<CISAlgorithm>(index(IDC_PROP_RADIAL_SOLVER));
+			if (task() == Task::RadialEmission) {
+				const char* message = "Check the DVR level counts. Supply at least one level on each surface.";
+				d.levels = number<int>(IDC_PROP_LOWER, message);
+				d.upperLevels = number<int>(IDC_PROP_UPPER, message);
+				if (!*d.levels || !*d.upperLevels) throw std::invalid_argument(message);
+			} else {
+				d.radialModel = static_cast<RadialModel>(index(IDC_PROP_RADIAL_MODEL));
+				readSpinWeights(d);
+				const char* message = "Check the DVR level counts. Use 1 <= populated < total and 0 <= J <= 10000.";
+				const auto limits = Parse::list<int>(value(IDC_PROP_LIMITS).GetString(), message);
+				if (limits.size() != 3 || limits[1] < 1 || limits[1] >= limits[0] ||
+					limits[2] < 0 || limits[2] > 10000) throw std::invalid_argument(message);
+				d.levels = limits[0];
+				d.populatedLevels = limits[1];
+				d.maxJ = limits[2];
+				if (!*d.maxJ && !d.evenSpinWeight)
+					throw std::invalid_argument("Odd-only populations require maximum J of at least 1.");
+				if (!*d.maxJ && d.radialModel != RadialModel::DVR)
+					throw std::invalid_argument("Fitting B and D requires a maximum lower J of at least 1.");
+			}
+			if (*d.levels > HartreeFock::maxRadialLevels || d.upperLevels.value_or(0) > HartreeFock::maxRadialLevels)
+				throw std::invalid_argument("Request at most 2048 DVR levels per surface.");
+		}
+
+		static void checkRadialSize(const HartreeFock::PropertyDisplay& d, int points, bool preview = false)
+		{
+			// The Hamiltonian excludes both endpoints. Replot uses the saved grid.
+			if (d.levels.value_or(0) > points - 2 || d.upperLevels.value_or(0) > points - 2)
+				throw std::invalid_argument(preview ? "Too many levels for the grid" :
+					"Too many levels for the grid. Allow two points for the fixed endpoints.");
+			if (d.radialAlgorithm == CISAlgorithm::Dense && points - 2 > HartreeFock::maxDenseRadialPoints)
+				throw std::invalid_argument(preview ? "Grid exceeds Dense limit" :
+					"Dense DVR allows up to 2050 grid points. Choose Automatic or Davidson-Liu.");
+		}
+
+		CString radialPreview()
+		{
+			HartreeFock::PropertyDisplay d;
+			try { readRadialSettings(d); }
+			catch (const std::invalid_argument& e) { return CString(e.what()); }
+			const auto solver = d.radialAlgorithm;
+			const bool ir = task() == Task::RadialIR;
+			const int lower = *d.levels, upper = d.upperLevels.value_or(lower);
+			// IR probes two additional levels. Emission solves each surface independently.
+			auto describe = [&](int points) -> CString {
+				try { checkRadialSize(d, points, true); }
+				catch (const std::invalid_argument& e) { return CString(e.what()); }
+				const int n = points - 2;
+				const auto first = HartreeFock::selectRadialAlgorithm(n, lower, solver, ir);
+				const auto second = ir ? first : HartreeFock::selectRadialAlgorithm(n, upper, solver, false);
+				CString info;
+				info.Format(L"%d points, %s", points, radialSolvers(first, second).GetString());
+				return info;
+			};
+			// Replot keeps the original electronic scan even during a grid edit.
+			int points = 0;
+			try { points = int(radialGrid()[2]); }
+			catch (const std::invalid_argument&) {}
+			const int cached = saved && saved->raw->job.task == task() && saved->raw->curve && canReplot() ?
+				int(saved->raw->curve->radiiBohr.size()) : 0;
+			CString text = points ? describe(points) : CString(L"Enter a valid grid");
+			if (cached && points != cached)
+				return L"Calculate  " + text + L"  |  Replot  " + describe(cached);
+			if (solver == CISAlgorithm::Automatic && lower == upper && points > lower + 2)
+				text.AppendFormat(L". Automatic uses Davidson-Liu at %d+ points.",
+					HartreeFock::automaticRadialThreshold(lower, ir) + 2);
+			return L"DVR preview    " + text;
+		}
+
+		void updateSolverPreview()
+		{
+			CString text;
+			if (task() == Task::RadialIR || task() == Task::RadialEmission)
+				text = radialPreview();
+			else if (task() == Task::AnharmonicIR && anharmonic.method == AnharmonicMethod::VCI) {
+				int modes = int(forceField.modes.size());
+				text = L"VCI preview    ";
+				// For automatic mode selection the new equilibrium can change
+				// dimensionality. Only the saved field has a known mode count.
+				if (!modes && saved && saved->raw->forceField && canReplot()) {
+					modes = int(saved->raw->forceField->frequenciesCm.size());
+					text = L"Replot VCI    ";
+				}
+				text += vciPreview(modes, anharmonic.basisQuanta, anharmonic.maxStates, anharmonic.algorithm);
+			}
+			SetDlgItemText(IDC_PROP_SOLVER_PREVIEW, text);
+			GetDlgItem(IDC_PROP_SOLVER_PREVIEW)->ShowWindow(text.IsEmpty() ? SW_HIDE : SW_SHOW);
+		}
+
 		HartreeFock::PropertyDisplay displaySettings(Task t, bool hessian, bool dipole)
 		{
 			HartreeFock::PropertyDisplay d;
@@ -837,15 +1102,17 @@ namespace {
 				if (t == task()) d.maxQuanta = number<int>(IDC_PROP_QUANTA, "Enter a nonnegative quantum cutoff.");
 				else d.maxQuanta = saved->display.maxQuanta;
 			}
-			if (t == Task::RadialEmission) {
-				if (t == task()) {
-					d.levels = number<int>(IDC_PROP_LOWER, "Enter a positive lower level count.");
-					d.upperLevels = number<int>(IDC_PROP_UPPER, "Enter a positive upper level count.");
-					if (!*d.levels || !*d.upperLevels)
-						throw std::invalid_argument("Supply at least one level on each surface.");
-				} else {
+			if (t == Task::RadialIR || t == Task::RadialEmission) {
+				if (t == task()) readRadialSettings(d);
+				else {
+					d.radialAlgorithm = saved->display.radialAlgorithm;
+					d.radialModel = saved->display.radialModel;
 					d.levels = saved->display.levels;
 					d.upperLevels = saved->display.upperLevels;
+					d.populatedLevels = saved->display.populatedLevels;
+					d.maxJ = saved->display.maxJ;
+					d.evenSpinWeight = saved->display.evenSpinWeight;
+					d.oddSpinWeight = saved->display.oddSpinWeight;
 				}
 			}
 			if (harmonic && !dipole) return d;
@@ -862,42 +1129,11 @@ namespace {
 				d.observable = HartreeFock::Observation::Photons;
 			d.resolveRotation = harmonic && (t == task() ? checked(IDC_PROP_ROTATE) : saved->display.resolveRotation);
 			if (harmonic) d.rotor = t == task() ? rotor : saved->display.rotor;
-			if (t == Task::RadialIR || d.resolveRotation) {
-				if (t == task()) {
-					const char* message = "Enter two nonnegative nuclear spin weights, at least one positive.";
-					const auto weights = Parse::list<double>(value(IDC_PROP_SPIN_WEIGHTS).GetString(), message);
-					if (!weights.empty()) {
-						if (weights.size() != 2 || !std::isfinite(weights[0]) || !std::isfinite(weights[1]) ||
-							weights[0] < 0. || weights[1] < 0. || (weights[0] == 0. && weights[1] == 0.))
-							throw std::invalid_argument(message);
-						d.evenSpinWeight = weights[0];
-						d.oddSpinWeight = weights[1];
-					}
-				} else {
+			if (d.resolveRotation) {
+				if (t == task()) readSpinWeights(d);
+				else {
 					d.evenSpinWeight = saved->display.evenSpinWeight;
 					d.oddSpinWeight = saved->display.oddSpinWeight;
-				}
-			}
-			if (t == Task::RadialIR) {
-				d.radialModel = t == task() ? static_cast<RadialModel>(index(IDC_PROP_RADIAL_MODEL)) :
-					saved->display.radialModel;
-				if (t == task()) {
-					const char* message = "Enter total levels, populated levels and maximum lower J. "
-						"Use 1 <= populated < total and 0 <= J <= 10000.";
-					const auto limits = Parse::list<int>(value(IDC_PROP_LIMITS).GetString(), message);
-					if (limits.size() != 3 || limits[1] < 1 || limits[1] >= limits[0] ||
-						limits[2] < 0 || limits[2] > 10000) throw std::invalid_argument(message);
-					if (!limits[2] && !d.evenSpinWeight)
-						throw std::invalid_argument("Odd-only populations require maximum J of at least 1.");
-					if (!limits[2] && d.radialModel != RadialModel::DVR)
-						throw std::invalid_argument("Fitting B and D requires a maximum lower J of at least 1.");
-					d.levels = limits[0];
-					d.populatedLevels = limits[1];
-					d.maxJ = limits[2];
-				} else {
-					d.levels = saved->display.levels;
-					d.populatedLevels = saved->display.populatedLevels;
-					d.maxJ = saved->display.maxJ;
 				}
 			}
 			const auto range = Parse::list<double>(value(IDC_PROP_WINDOW).GetString(), "Expected lower, upper in inverse cm.");
@@ -955,6 +1191,10 @@ namespace {
 					break;
 				case DipoleChoice::Relaxed: s.dipoleMethod = Dipole::RelaxedMP2; break;
 				}
+			} else if (s.method == Method::CIS) {
+				const auto algorithm = static_cast<CISAlgorithm>(index(IDC_PROP_CIS_SOLVER));
+				if (usesSOC(j.task)) j.soc.cisAlgorithm = algorithm;
+				else s.cisAlgorithm = algorithm;
 			} else s.allowReferenceDipole = !usesSOC(j.task) && checked(IDC_PROP_APPROX);
 			s.ci = usesSOC(j.task) ? socCI : ci;
 			s.seedFromAnchor = phosphorescence(j.task);
@@ -990,10 +1230,8 @@ namespace {
 				}
 			}
 			if (j.task == Task::RadialIR || j.task == Task::RadialEmission) {
-				const auto grid = Parse::list<double>(value(IDC_PROP_RANGE).GetString(), "Expected min R, max R, grid count.");
-				if (grid.size() != 3 || !(grid[0] > 0. && grid[1] > grid[0] && grid[2] >= 5 && grid[2] <= 2050 &&
-					grid[2] == std::floor(grid[2])))
-					throw std::invalid_argument("Use a positive increasing grid with 5 to 2050 points.");
+				const auto grid = radialGrid();
+				checkRadialSize(display, int(grid[2]));
 				j.radiiBohr = Eigen::VectorXd::LinSpaced(int(grid[2]), grid[0], grid[1]);
 				if (j.task == Task::RadialIR) {
 					j.levels = display.levels.value();
@@ -1044,8 +1282,10 @@ namespace {
 				replot ? saved->raw->job.derivatives.dipoleJacobian != Derivative::None : index(IDC_PROP_DIPOLE) != 0);
 			next->basis = replot ? saved->basis : basis;
 			HartreeFock::PropertyJob job;
-			if (replot) next->raw = saved->raw;
-			else job = settings(next->display);
+			if (replot) {
+				next->raw = saved->raw;
+				if (next->raw->curve) checkRadialSize(next->display, int(next->raw->curve->radiiBohr.size()));
+			} else job = settings(next->display);
 			estimate = replot ? CString(L"Replotting the saved result...") : cost(job);
 			progress = std::make_shared<Progress>();
 			if (!SetTimer(1, 150, nullptr)) throw std::runtime_error("Cannot monitor the calculation.");
@@ -1069,18 +1309,21 @@ namespace {
 						// Keep expensive raw data even if the first spectrum fails.
 						// A failed replot keeps the last good preview.
 						const bool radial = next->raw->curve.has_value();
+						const bool soc = next->raw->soc.has_value();
 						const bool anh = next->raw->job.task == Task::AnharmonicIR;
 						const auto& request = next->raw->job.derivatives;
 						const bool harmonic = harmonicTask(next->raw->job.task) &&
 							request.hessian != Derivative::None && request.dipoleJacobian != Derivative::None;
-						if (!fresh || p->stop || (!radial && !anh && !harmonic)) throw;
+						if (!fresh || p->stop || (!radial && !soc && !anh && !harmonic)) throw;
 						next->needsReplot = true;
 						next->output.report = std::string(anh ? "Saved anharmonic force field. " :
+							soc ? "Saved spin-orbit calculation. " :
 							radial ? "Saved diatomic scan. " : "Saved Cartesian derivatives. ")
 							+ "Spectrum unavailable.\n" + e.what() + "\n"
 							+ (anh ? "Adjust the solver or quanta in Anharmonic settings and choose Replot."
-								: next->raw->job.task == Task::RadialEmission ? "Adjust the lower or upper levels and choose Replot."
-								: radial ? "Check levels, J and spin weights or choose Exact DVR and Replot. Changing the grid requires Calculate."
+								: soc ? "Check the SOC populations, temperature and plot settings and choose Replot."
+								: next->raw->job.task == Task::RadialEmission ? "Adjust the DVR solver or level counts and choose Replot."
+								: radial ? "Check the DVR solver, levels, J and spin weights and choose Replot. Changing the grid requires Calculate."
 								: display.resolveRotation ? "Check the rotor model and spin weights or turn off Resolve rotation and choose Replot."
 								: "Check the plot range or width and choose Replot.");
 					}
@@ -1153,8 +1396,12 @@ namespace {
 			case Task::SpinOrbit: spectrum = L"Spin-orbit"; break;
 			case Task::Relaxation: spectrum = result.raw->job.mixModes ? L"Duschinsky" : L"IMDHO"; break;
 			case Task::RadialEmission: spectrum = L"Diatomic bands"; break;
-			case Task::AnharmonicIR: spectrum = display.anharmonic.method == AnharmonicMethod::VCI ?
-				L"Anharmonic IR (VCI)" : L"Anharmonic IR (VPT2)"; break;
+			case Task::AnharmonicIR:
+				spectrum = display.anharmonic.method == AnharmonicMethod::VCI ?
+					L"Anharmonic IR (VCI)" : L"Anharmonic IR (VPT2)";
+				if (output.anharmonic && output.anharmonic->levels.size() < size_t(output.anharmonic->basis.rows()))
+					spectrum.AppendFormat(L"  |  Lowest %zu levels", output.anharmonic->levels.size());
+				break;
 			case Task::RadialIR: spectrum = display.radialModel == RadialModel::Fitted ?
 				L"Diatomic IR (fitted positions)" : L"Diatomic IR"; break;
 			case Task::Phosphorescence: spectrum = L"Vertical phosphorescence"; break;
@@ -1240,6 +1487,22 @@ namespace {
 			CString status;
 			status.Format(L"Saved result   |   %s   |   %zu lines", saved->basis.GetString(), output.lines.size());
 			if (saved->needsReplot) status += L"   |   Adjust settings and replot";
+			if (output.anharmonic && saved->display.anharmonic.method == AnharmonicMethod::VCI) {
+				const auto& s = *output.anharmonic;
+				status.AppendFormat(L"   |   %s", solverName(s.algorithm));
+				const auto basisSize = size_t(s.basis.rows());
+				if (s.levels.size() < basisSize) {
+					status.AppendFormat(L"   |   Partial VCI, %zu/%zu levels", s.levels.size(), basisSize);
+					if (saved->display.temperatureK > 0.)
+						status.AppendFormat(L"   |   Estimated omitted population up to %.3g%%", 100. * s.omittedPopulation);
+				}
+			}
+			if (output.radialIR)
+				status.AppendFormat(L"   |   DVR %s", solverName(output.radialIR->algorithm));
+			if (output.radialEmissionAlgorithms) {
+				const auto& [lower, upper] = *output.radialEmissionAlgorithms;
+				status += L"   |   DVR " + radialSolvers(lower, upper);
+			}
 			if (output.radialCutoffWarning) status += L"   |   Check radial cutoffs in the report";
 			if (output.bands) {
 				const auto& b = *output.bands;
@@ -1332,10 +1595,22 @@ namespace {
 		{
 			const int id = LOWORD(w);
 			if (HIWORD(w) == CBN_SELCHANGE && id == IDC_PROP_BASIS) updateBasis();
+			if (HIWORD(w) == CBN_SELCHANGE && id == IDC_PROP_RADIAL_SOLVER) {
+				updateHint();
+				updateSolverPreview();
+			}
+			if ((HIWORD(w) == CBN_SELCHANGE && id == IDC_PROP_RADIAL_MODEL) ||
+				(HIWORD(w) == EN_CHANGE && (id == IDC_PROP_RANGE || id == IDC_PROP_LIMITS ||
+				id == IDC_PROP_LOWER || id == IDC_PROP_UPPER || id == IDC_PROP_ROOT || id == IDC_PROP_FIELD_STEP ||
+				id == IDC_PROP_SPIN_WEIGHTS || id == IDC_PROP_MASSES)))
+				updateSolverPreview();
 			if (HIWORD(w) == CBN_SELCHANGE && (id == IDC_PROP_PROFILE || id == IDC_PROP_SCF)) enable();
-			if (HIWORD(w) == CBN_SELCHANGE && id == IDC_PROP_DIPOLE_MODEL) { updateHint(); enable(); }
+			if (HIWORD(w) == CBN_SELCHANGE && (id == IDC_PROP_DIPOLE_MODEL || id == IDC_PROP_CIS_SOLVER)) {
+				updateHint();
+				enable();
+			}
 			if (HIWORD(w) == EN_CHANGE && (id == IDC_PROP_FIELD_STEP || id == IDC_PROP_MASSES ||
-				id == IDC_PROP_ROOT) && !worker.valid() && saved)
+				id == IDC_PROP_ROOT || id == IDC_PROP_ZEFF || id == IDC_PROP_SOURCE) && !worker.valid() && saved)
 				GetDlgItem(IDC_PROP_REPLOT)->EnableWindow(canReplot());
 			if (HIWORD(w) == CBN_SELCHANGE && (id == IDC_PROP_TASK || id == IDC_PROP_METHOD))
 				defaults(id == IDC_PROP_TASK);

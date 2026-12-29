@@ -24,6 +24,7 @@ namespace HartreeFock {
         double clusterHartree = 1.e-8;            // complete the parent root window
         double degeneracyHartree = 1.e-11;        // equal populations, no zero-energy lines
         int cisRootsPerSpin = 0;                  // zero retains all singlets and triplets
+        Spectral::CISAlgorithm cisAlgorithm = Spectral::CISAlgorithm::Automatic;
     };
 
     struct SpinOrbitIntegrals {
@@ -73,6 +74,10 @@ namespace HartreeFock {
         // common electronic energy. Synthetic results may omit this vector.
         Eigen::VectorXd excitationHartree;
         double degeneracyHartree = 0.;
+        // The two CIS parent windows may expand by different amounts.
+        // Automatic indicates a non-CIS parent manifold.
+        Spectral::CISAlgorithm singletAlgorithm = Spectral::CISAlgorithm::Automatic;
+        Spectral::CISAlgorithm tripletAlgorithm = Spectral::CISAlgorithm::Automatic;
         double excitationEnergy(int index) const;
         void setBoltzmannPopulations(double temperatureK);
         double getAbsorptionWeight(const SpinOrbitLine&) const;

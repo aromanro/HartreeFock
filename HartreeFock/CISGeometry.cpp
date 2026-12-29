@@ -3,7 +3,9 @@
 #include "CISRoots.h"
 #include "CITracking.h"
 #include <Eigen/LU>
+#include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace HartreeFock {
 namespace {
@@ -43,7 +45,8 @@ namespace {
     }
 }
 
-CISGeometry EvaluateCISGeometry(const RestrictedHartreeFock& hf,int root,const CISGeometry* accepted)
+CISGeometry EvaluateCISGeometry(const RestrictedHartreeFock& hf,int root,const CISGeometry* accepted,
+                                Spectral::CISAlgorithm algorithm)
 {
     const auto mol=hf.integralsRepository.getMolecule();
     if(!mol || hf.terminate || !hf.converged || !std::isfinite(hf.GetTotalEnergy()) ||
@@ -74,33 +77,59 @@ CISGeometry EvaluateCISGeometry(const RestrictedHartreeFock& hf,int root,const C
             throw std::invalid_argument("CIS surface requires canonical ground-state occupations");
     RestrictedConfigurationIInteractionSingles cis(&hf);
     if(!cis.Init()) throw std::runtime_error("CIS initialization failed");
-    CISRoots roots(cis.getSpinAdaptedCISSinglet(),CISRoots::Channel::Singlet);
-    const auto& X=roots.solver.eigenvectors();
-    const auto& E=roots.solver.eigenvalues();
-    CISGeometry state;
-    Eigen::Index index=root-1;
-    double phase=1.;
+    V projected;
     if(accepted) {
         const auto cross=CICrossOverlap(accepted->molecule,*mol,&hf.terminate);
-        const V scores=X.transpose()*project(*accepted,cross,hf.C,no,hf.terminate);
-        state.overlap=scores.cwiseAbs().maxCoeff(&index);
-        if (!(state.overlap>=.5 && state.overlap<=1.+1.e-6))
-            throw std::runtime_error("Lost CIS root. Reduce the step.");
-        for(int j=0;j<scores.size();++j)
-            if(j!=index && std::abs(scores[j])>=state.overlap-1.e-3)
-                throw std::runtime_error("Ambiguous CIS root assignment. Reduce the step.");
-        phase=scores[index]<0. ? -1. : 1.;
+        projected=project(*accepted,cross,hf.C,no,hf.terminate);
+        if (!projected.allFinite()) throw std::runtime_error("Nonfinite CIS projection");
     }
-    for(int j=0;j<E.size();++j)
-        if(j!=index && std::abs(E[index]-E[j])<1.e-8)
+    const Eigen::Index dimension=Eigen::Index(no)*nv;
+    if(dimension>(std::numeric_limits<int>::max)()) throw std::length_error("CIS space too large");
+    const int size=static_cast<int>(dimension);
+    // Keep an upper neighbor for the derivative's nondegeneracy check.
+    int count=root+(root<size);
+    constexpr double gapTolerance=1.e-8, ambiguity=1.e-3;
+    for(;;) {
+        const auto roots=cis.singletRoots({count,0.,algorithm});
+        const auto& X=roots.eigenvectors();
+        const auto& E=roots.eigenvalues();
+        CISGeometry state;
+        state.cisAlgorithm=roots.algorithm;
+        Eigen::Index index=root-1;
+        double phase=1.;
+        if(accepted) {
+            const V scores=X.transpose()*projected;
+            state.overlap=scores.cwiseAbs().maxCoeff(&index);
+            if(E.size()<size) {
+                // A crossing can move the tracked root outside the current
+                // prefix. The projection left outside the complete clusters
+                // bounds every unseen overlap, even in a split last cluster.
+                Eigen::Index complete=E.size()-1;
+                while(complete && E[complete]-E[complete-1]<gapTolerance) --complete;
+                const double bound=(projected-X.leftCols(complete)*scores.head(complete)).norm();
+                if(index>=complete || bound+1.e-9>=state.overlap-ambiguity) {
+                    count+=(std::min)(count,size-count);
+                    continue;
+                }
+            }
+            if (!(state.overlap>=.5 && state.overlap<=1.+1.e-6))
+                throw std::runtime_error("Lost CIS root. Reduce the step.");
+            for(Eigen::Index j=0;j<scores.size();++j)
+                if(j!=index && std::abs(scores[j])>=state.overlap-ambiguity)
+                    throw std::runtime_error("Ambiguous CIS root assignment. Reduce the step.");
+            phase=scores[index]<0. ? -1. : 1.;
+        }
+        if((index>0 && E[index]-E[index-1]<gapTolerance) ||
+           (index+1<E.size() && E[index+1]-E[index]<gapTolerance))
             throw std::runtime_error("A degenerate CIS root has no unique single-state derivative");
-    state.gapHartree=E[index];
-    state.root=int(index+1);
-    state.molecule=*mol;
-    state.orbitals=hf.C;
-    state.amplitudes=phase*Eigen::Map<const M>(X.col(index).data(),nv,no).transpose();
-    state.transitionDipole=-std::sqrt(2.)*phase*cis.getOccupiedVirtualPositionMatrix().transpose()*X.col(index);
-    if(!state.transitionDipole.allFinite()) throw std::runtime_error("Nonfinite CIS transition dipole");
-    return state;
+        state.gapHartree=E[index];
+        state.root=int(index+1);
+        state.molecule=*mol;
+        state.orbitals=hf.C;
+        state.amplitudes=phase*Eigen::Map<const M>(X.col(index).data(),nv,no).transpose();
+        state.transitionDipole=-std::sqrt(2.)*phase*cis.getOccupiedVirtualPositionMatrix().transpose()*X.col(index);
+        if(!state.transitionDipole.allFinite()) throw std::runtime_error("Nonfinite CIS transition dipole");
+        return state;
+    }
 }
 }

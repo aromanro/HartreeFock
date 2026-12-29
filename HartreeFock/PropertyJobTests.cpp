@@ -1,4 +1,5 @@
 #include "PropertyJob.h"
+#include "VibrationalSolverPolicy.h"
 #include <filesystem>
 #include <iostream>
 #include <limits>
@@ -139,6 +140,19 @@ namespace {
         const auto compared=PresentProperties(saved,d);
         d.radialModel=RadialModel::Fitted;
         const auto fitted=PresentProperties(saved,d);
+        d.radialAlgorithm=Spectral::CISAlgorithm::Davidson;
+        const auto sparseFit=PresentProperties(saved,d);
+        if(!sparseFit.radialFit || !sparseFit.radialIR || !sparseFit.radialIR->products ||
+           sparseFit.radialFit->algorithm!=Spectral::CISAlgorithm::Davidson ||
+           sparseFit.report.find("Radial eigensolver Davidson-Liu")==std::string::npos ||
+           fitted.report.find("Radial eigensolver Dense")==std::string::npos ||
+           sparseFit.lines.size()!=fitted.lines.size())
+            throw std::runtime_error("Missing radial Davidson replot or fit diagnostic");
+        for(size_t i=0;i<fitted.lines.size();++i)
+            if(std::abs(sparseFit.lines[i].energyHartree-fitted.lines[i].energyHartree)>1.e-10 ||
+               std::abs(sparseFit.lines[i].weight-fitted.lines[i].weight)>1.e-12)
+                throw std::runtime_error("Fitted IR lines changed with radial solver");
+        d.radialAlgorithm=Spectral::CISAlgorithm::Automatic;
         if(wide.radialFit || !compared.radialFit || !fitted.radialFit ||
             compared.lines.size()!=wide.lines.size() || fitted.lines.size()!=wide.lines.size() ||
             compared.report.find("DVR line positions")==std::string::npos ||
@@ -284,10 +298,40 @@ namespace {
                 !(std::abs(out.lines.front().energyHartree-.1651637453)<1.e-8) ||
                 !(std::abs(out.lines.front().weight-19252548.)<2.))
                 throw std::runtime_error("Tracked LiH radial origin or rate failed to converge.");
+            // Both surfaces request two levels. Compare Automatic against
+            // the opposite solver on the very same saved electronic curves.
+            const int interior=int(grid[2])-2;
+            const bool iterative=interior>=automaticRadialThreshold(j.levels);
+            PropertyDisplay alternate;
+            alternate.radialAlgorithm=iterative ? Spectral::CISAlgorithm::Dense : Spectral::CISAlgorithm::Davidson;
+            const auto other=PresentProperties(result,alternate);
+            const auto expected=iterative ? Spectral::CISAlgorithm::Davidson : Spectral::CISAlgorithm::Dense;
+            if(other.lines.size()!=out.lines.size() ||
+               out.radialEmissionAlgorithms!=std::array{expected,expected} ||
+               other.radialEmissionAlgorithms!=std::array{alternate.radialAlgorithm,alternate.radialAlgorithm} ||
+               out.report.find(iterative ? "Radial eigensolver Davidson-Liu" : "Radial eigensolver Dense")==std::string::npos ||
+               other.report.find(iterative ? "Radial eigensolver Dense" : "Radial eigensolver Davidson-Liu")==std::string::npos ||
+               std::abs(other.lines[0].energyHartree-out.lines[0].energyHartree)>1.e-11 ||
+               std::abs(other.lines[0].weight/out.lines[0].weight-1.)>1.e-9)
+                throw std::runtime_error("Radial emission changed with the eigensolver");
             PropertyDisplay d;
             d.levels=2;
             d.upperLevels=1;
             auto cold=PresentProperties(result,d);
+            if(interior==159) {
+                // At this resolution the two surfaces favor different
+                // solvers when the lower window is widened to three.
+                auto mixed=d;
+                mixed.levels=3;
+                const auto separate=PresentProperties(result,mixed);
+                if(separate.lines.size()!=3 ||
+                   separate.radialEmissionAlgorithms!=std::array{Spectral::CISAlgorithm::Dense,Spectral::CISAlgorithm::Davidson} ||
+                   separate.report.find("Lower radial eigensolver Dense")==std::string::npos ||
+                   separate.report.find("Upper radial eigensolver Davidson-Liu")==std::string::npos ||
+                   std::abs(separate.lines[0].energyHartree-out.lines[0].energyHartree)>1.e-11 ||
+                   std::abs(separate.lines[0].weight/out.lines[0].weight-1.)>1.e-9)
+                    throw std::runtime_error("Independent radial solvers changed the emission origin or report");
+            }
             if(cold.lines.size()!=2 || !(std::abs(cold.lines[0].weight/out.lines[0].weight-1.)<1.e-12) ||
                cold.report.find("Lower levels 2   upper levels 1")==std::string::npos ||
                result.curve->matchedRoots.size()!=j.radiiBohr.size())
@@ -375,6 +419,27 @@ namespace {
            warm.lines.size()<=cold.lines.size() || warm.plot.points.empty() ||
            warm.anharmonic->levels[0].population>=1. || warm.anharmonic->levels[0].energyCm==levels[0].energyCm)
             throw std::runtime_error("Thermal VCI replot of the saved anharmonic field");
+        d.anharmonic.maxStates=8;
+        const auto automatic=PresentProperties(raw,d);
+        if(!automatic.anharmonic || automatic.anharmonic->algorithm!=Spectral::CISAlgorithm::Dense ||
+           automatic.anharmonic->levels.size()!=8 || automatic.anharmonic->products ||
+           automatic.report.find("VCI eigensolver Dense")==std::string::npos ||
+           automatic.report.find("levels returned 8 of 35")==std::string::npos)
+            throw std::runtime_error("Automatic partial VCI replot lost the dense solver or level limit");
+        d.anharmonic.algorithm=Spectral::CISAlgorithm::Davidson;
+        const auto partial=PresentProperties(raw,d);
+        if(warm.report.find("VCI eigensolver Dense")==std::string::npos ||
+           warm.report.find("Partial VCI")!=std::string::npos ||
+           !partial.anharmonic || partial.anharmonic->levels.size()!=8 || partial.plot.points.empty() ||
+           partial.report.find("VCI eigensolver Davidson-Liu")==std::string::npos ||
+           partial.report.find("Partial VCI spectrum")==std::string::npos ||
+           partial.report.find("levels returned 8 of 35")==std::string::npos ||
+           partial.report.find("upper estimate")==std::string::npos ||
+           partial.report.find("Hot band")==std::string::npos)
+            throw std::runtime_error("Partial VCI report lost truncation, thermal or solver information");
+        for(int i=0;i<8;++i)
+            if(std::abs(partial.anharmonic->levels[i].energyCm-warm.anharmonic->levels[i].energyCm)>1.e-6)
+                throw std::runtime_error("Water VCI levels changed when switching solver on replot");
         std::cout<<"Water harmonic / VPT2 / VCI bend (cm^-1) "<<harmonic<<"  "<<bend<<"  "
                  <<warm.anharmonic->levels[1].energyCm-warm.anharmonic->levels[0].energyCm<<'\n';
     }
@@ -656,6 +721,15 @@ void runPropertyTests(const std::filesystem::path& sto) {
     spec.method=PostHFMethod::CIS;
     const auto soc=CalculateProperties(job);
     const auto absorption=PresentProperties(soc,display);
+    auto limited=job;
+    limited.parents=1;
+    limited.soc.cisAlgorithm=Spectral::CISAlgorithm::Davidson;
+    const auto selected=PresentProperties(CalculateProperties(limited),display);
+    if(absorption.report.find("CIS singlet eigensolver Dense")==std::string::npos ||
+       absorption.report.find("CIS triplet eigensolver Dense")==std::string::npos ||
+       selected.report.find("CIS singlet eigensolver Davidson-Liu")==std::string::npos ||
+       selected.report.find("CIS triplet eigensolver Davidson-Liu")==std::string::npos)
+        throw std::runtime_error("Incorrect spin-orbit parent solver report");
     display.populations.assign(soc.soc->totalHartree.size(),1.);
     display.observable=Observation::Photons;
     auto photons=PresentProperties(soc,display);

@@ -14,6 +14,9 @@ namespace HartreeFock::EOM {
 		Eigen::MatrixXd right, left;
 	};
 
+	// Dense solves do not use CIS starting vectors.
+	bool usesDenseSolver(Eigen::Index dimension, Eigen::Index roots);
+
 	// Lowest algebraic roots. Zero requests the whole spectrum on small problems.
 	// diagonal is a preconditioner in the same packed, orthonormal coordinates.
 	Eigenstates diagonalize(const Action& right, const Action& transpose,

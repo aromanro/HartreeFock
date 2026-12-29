@@ -3,8 +3,15 @@
 #include "HartreeFockEigenABI.h"
 #include <cstddef>
 #include <functional>
+#include <stdexcept>
 
 namespace HartreeFock::CI {
+
+    // Only nonconvergence permits a bounded retry with a different solver.
+    // Cancellation, instability and failed physical checks must propagate.
+    struct DavidsonConvergenceError : std::runtime_error {
+        using std::runtime_error::runtime_error;
+    };
 
     struct Eigenstates {
         Eigen::VectorXd energies;
@@ -18,7 +25,11 @@ namespace HartreeFock::CI {
 
     // Return the lowest roots of a real symmetric operator. The caller checks
     // cancellation in apply and requests more roots for spin/cluster coverage.
+    // A positive energyTolerance also requires stable successive Ritz values.
+    // An optional fixed approximate inverse filters seeds and preconditions
+    // residuals in place for operators with a poor diagonal approximation.
     Eigenstates davidson(const std::function<Eigen::VectorXd(const Eigen::VectorXd&)>& apply,
         const Eigen::VectorXd& diagonal, int roots, double tolerance, std::size_t workspaceBytes,
-        int maxSubspace = 0, int maxIterations = 200, const Eigen::MatrixXd& guesses = {});
+        int maxSubspace = 0, int maxIterations = 200, const Eigen::MatrixXd& guesses = {},
+        double energyTolerance = 0., const std::function<void(Eigen::VectorXd&)>& inverse = {});
 }

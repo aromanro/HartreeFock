@@ -1,6 +1,7 @@
 #pragma once
 
 #include "SpinOrbital.h"
+#include "ElectronicSpectrum.h"
 #include <Eigen/Core>
 #include <optional>
 #include <vector>
@@ -16,6 +17,7 @@ namespace HartreeFock {
         Spin spin = Spin::Alpha;
         double weight = 0.;
         double energyHartree = 0.;
+        Spectral::CISAlgorithm cisAlgorithm = Spectral::CISAlgorithm::Automatic;
     };
 
     struct CISGuessRequest {
@@ -23,16 +25,18 @@ namespace HartreeFock {
         std::optional<Spin> spin;
     };
 
-    // One diagonalization per reference. Returned pairs follow request order.
+    // All requested pairs share one root space, in request order.
     std::vector<CISInitialGuess> MakeCISInitialGuesses(const RestrictedHartreeFock& hf,
-        const std::vector<CISGuessRequest>& requests);
+        const std::vector<CISGuessRequest>& requests,
+        Spectral::CISAlgorithm algorithm = Spectral::CISAlgorithm::Automatic);
     std::vector<CISInitialGuess> MakeCISInitialGuesses(const UnrestrictedHartreeFock& hf,
-        const std::vector<CISGuessRequest>& requests);
+        const std::vector<CISGuessRequest>& requests,
+        Spectral::CISAlgorithm algorithm = Spectral::CISAlgorithm::Automatic);
 
     // One-based positive root number, including dark states. Omitting spin
     // selects the strongest single pair across the two spin channels.
     CISInitialGuess MakeCISInitialGuess(const RestrictedHartreeFock& hf, int root,
-        std::optional<Spin> spin = {});
+        std::optional<Spin> spin = {}, Spectral::CISAlgorithm algorithm = Spectral::CISAlgorithm::Automatic);
     CISInitialGuess MakeCISInitialGuess(const UnrestrictedHartreeFock& hf, int root,
-        std::optional<Spin> spin = {});
+        std::optional<Spin> spin = {}, Spectral::CISAlgorithm algorithm = Spectral::CISAlgorithm::Automatic);
 }

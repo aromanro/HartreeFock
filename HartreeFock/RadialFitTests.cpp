@@ -1,4 +1,5 @@
 #include "Vibrations.h"
+#include "VibrationalSolverPolicy.h"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -32,6 +33,15 @@ void runRadialFitTests()
     // A fit needs only the potential. Fix the v=0 origin and verify every
     // term against independent DVR solves, including the unpopulated shells.
     const auto fit = FitRadialConstants(curve,mass,levels,maxJ);
+    const auto direct = FitRadialConstants(curve,mass,levels,maxJ,nullptr,Spectral::CISAlgorithm::Davidson);
+    require(fit.algorithm==Spectral::CISAlgorithm::Dense &&
+        direct.algorithm==Spectral::CISAlgorithm::Davidson && direct.levels.size()==levels,
+        "Radial fit solver selection");
+    for (int v=0;v<levels;++v)
+        require(std::abs(direct.levels[v].originCm-fit.levels[v].originCm)<1.e-7 &&
+            std::abs(direct.levels[v].bCm-fit.levels[v].bCm)<1.e-8 &&
+            std::abs(direct.levels[v].dCm-fit.levels[v].dCm)<1.e-9,
+            "Iterative radial fit differs from dense DVR");
     require(fit.maxJ == maxJ && fit.levels.size() == levels && fit.levels[0].originCm == 0. &&
         std::abs(fit.levels[1].originCm-.01*cm) < 1.e-6, "Incorrect radial band origin or J range.");
     Eigen::MatrixXd terms(maxJ+1,levels);
@@ -102,6 +112,36 @@ void runRadialFitTests()
                 std::abs(predicted-line.energyHartree*cm) < .04, "Fitted and exact P/R line positions.");
         }
     }
+    // The IR cutoff diagnostics probe two more levels. A standalone fit
+    // and IR without diagnostics only need the requested levels. The final
+    // J population probe must not overwrite the choice for the whole band.
+    using Spectral::CISAlgorithm;
+    constexpr int requested = 5;
+    for (int n : {160, 216, 256}) {
+        DiatomicCurve well;
+        well.radiiBohr = Eigen::VectorXd::LinSpaced(n+2,1.,7.);
+        well.permanentDipole = well.radiiBohr.array()-4.;
+        well.lowerHartree = .05*well.permanentDipole.array().square()-3.;
+        const auto plain = FitRadialConstants(well,mass,requested,3);
+        RadialFit unprobed, probed;
+        RadialDiagnostics diagnostics;
+        const auto exact = RadialInfrared(well,mass,requested,2,2,1250.,nullptr,1.,1.,nullptr,&unprobed);
+        const auto checked = RadialInfrared(well,mass,requested,2,2,1250.,nullptr,1.,1.,&diagnostics,&probed);
+        const auto expected = n>=automaticRadialThreshold(requested,true) ? CISAlgorithm::Davidson : CISAlgorithm::Dense;
+        require(plain.algorithm==(n>=automaticRadialThreshold(requested) ? CISAlgorithm::Davidson : CISAlgorithm::Dense) &&
+            unprobed.algorithm==plain.algorithm && probed.algorithm==expected && diagnostics.algorithm==expected &&
+            (diagnostics.products>0)==(expected==CISAlgorithm::Davidson) &&
+            diagnostics.jCheckComplete && diagnostics.levelCheckComplete && diagnostics.secondLevelWeight &&
+            checked.size()==exact.size() && !checked.empty(), "Automatic radial fit or cutoff solver selection");
+        for (int v=0; v<requested; ++v)
+            require(std::abs(probed.levels.at(v).termCm(3)-plain.levels.at(v).termCm(3))<1.e-6,
+                "Automatic radial cutoff probes changed the fitted terms");
+        for (size_t i=0; i<exact.size(); ++i)
+            require(std::abs(exact[i].energyHartree-checked[i].energyHartree)<1.e-11 &&
+                std::abs(exact[i].weight-checked[i].weight)<1.e-12,
+                "Automatic radial cutoff probes changed IR frequencies or intensities");
+    }
+
     reject([&]{ FitRadialConstants(curve,mass,levels,1); });
     reject([&]{ FitRadialConstants(curve,mass,levels,10002); });
     reject([&]{ FitRadialConstants(curve,mass,0,maxJ); });

@@ -3,6 +3,7 @@
 #include "CISAmplitudeMap.h"
 #include "CISRoots.h"
 #include "CISDCorrection.h"
+#include "TDHFDavidson.h"
 
 #include <algorithm>
 #include <cmath>
@@ -113,6 +114,59 @@ namespace HartreeFock {
     }
 
 
+    auto RestrictedConfigurationIInteractionSingles::spinAdaptedHamiltonian(
+        const std::vector<std::pair<int, int>>& pairs, SpinChannel channel) const
+    {
+        if (!m_molecularEEintegrals || !m_spinOrbitalBasisIntegrals)
+            throw std::logic_error("Call cis.Init() first");
+        return CISOperator{ static_cast<Eigen::Index>(pairs.size()), m_HartreeFock->terminate,
+            [this, &pairs, channel](Eigen::Index row, Eigen::Index col) {
+                const auto [i, a] = pairs[row];
+                const auto [j, b] = pairs[col];
+                const auto& c = m_HartreeFock->C;
+                double value = -m_molecularEEintegrals->getElectronElectron(a, b, j, i, c);
+                if (channel == SpinChannel::Singlet)
+                    value += 2. * m_molecularEEintegrals->getElectronElectron(a, i, j, b, c);
+                // Retain off-diagonal Fock terms for noncanonical orbitals.
+                if (i == j) value += f(2*a, 2*b);
+                if (a == b) value -= f(2*i, 2*j);
+                return value;
+            } };
+    }
+
+    Eigen::MatrixXd RestrictedConfigurationIInteractionSingles::getSpinAdaptedCISSinglet()
+    {
+        const auto pairs = getSpatialExcitations();
+        return spinAdaptedHamiltonian(pairs, SpinChannel::Singlet).matrix();
+    }
+
+    Eigen::MatrixXd RestrictedConfigurationIInteractionSingles::getSpinAdaptedCISTriplet()
+    {
+        const auto pairs = getSpatialExcitations();
+        return spinAdaptedHamiltonian(pairs, SpinChannel::Triplet).matrix();
+    }
+
+    CISRoots RestrictedConfigurationIInteractionSingles::singletRoots(Spectral::ExcitationLimits limits)
+    {
+        return spinAdaptedRoots(limits, SpinChannel::Singlet);
+    }
+
+    CISRoots RestrictedConfigurationIInteractionSingles::tripletRoots(Spectral::ExcitationLimits limits)
+    {
+        return spinAdaptedRoots(limits, SpinChannel::Triplet);
+    }
+
+    CISRoots RestrictedConfigurationIInteractionSingles::spinAdaptedRoots(
+        Spectral::ExcitationLimits limits, SpinChannel channel)
+    {
+        const auto pairs = getSpatialExcitations();
+        if (numberOfSpinOrbitals != 2 * m_HartreeFock->numberOfOrbitals ||
+            numberOfOccupiedSpinOrbitals != 2 * static_cast<int>(m_HartreeFock->nrOccupiedLevels))
+            throw std::logic_error("RHF dimensions changed. Repeat cis.Init()");
+        const auto kind = channel == SpinChannel::Triplet ? CISRoots::Channel::Triplet : CISRoots::Channel::Singlet;
+        return spinAdaptedHamiltonian(pairs, channel).solve(kind, limits);
+    }
+
     Eigen::MatrixXd RestrictedConfigurationIInteractionSingles::getOccupiedVirtualPositionMatrix() const
     {
         const auto pairs = getSpatialExcitations();
@@ -182,6 +236,7 @@ namespace HartreeFock {
         limits.validate();
         if (!m_molecularEEintegrals || !m_spinOrbitalBasisIntegrals)
             throw std::logic_error("Call cis.Init() first");
+        if (m_HartreeFock->terminate) throw std::runtime_error("CIS calculation cancelled");
 
         const auto ov = getOccupiedVirtualPositionMatrix();
         auto& hf = *m_HartreeFock;
@@ -195,12 +250,13 @@ namespace HartreeFock {
         if (ov.rows() == 0)
             return spectrum;
 
-        const CISRoots roots(getSpinAdaptedCISSinglet(), CISRoots::Channel::Singlet);
-        const auto& solver = roots.solver;
-        const auto& energies = solver.eigenvalues();
+        const auto roots = singletRoots(limits);
+        spectrum.cisAlgorithm = roots.algorithm;
+        const auto& energies = roots.eigenvalues();
 
         // Select before building MP2 intermediates or evaluating any doubles denominators.
-        appendSingletTransitions(spectrum, ov, energies, solver.eigenvectors(), limits);
+        limits.cutoffEV = roots.cutoff(limits);
+        appendSingletTransitions(spectrum, ov, energies, roots.eigenvectors(), limits);
 
         if (!withDoubles || spectrum.transitions.empty())
             return spectrum;
@@ -225,7 +281,7 @@ namespace HartreeFock {
             const Eigen::Index k =
                 static_cast<Eigen::Index>(tr.upperState) - 1;
 
-            const auto b = map.expand(solver.eigenvectors().col(k));
+            const auto b = map.expand(roots.eigenvectors().col(k));
 
             // Keep the CIS transition dipole and original state number.
             try
@@ -265,12 +321,12 @@ namespace HartreeFock {
     }
 
 
-    Eigen::MatrixXd RestrictedConfigurationIInteractionSingles::getSpinAdaptedB(SpinChannel channel)
+    auto RestrictedConfigurationIInteractionSingles::coupling(
+        const std::vector<std::pair<int,int>>& pairs, SpinChannel channel) const
     {
         if (!m_molecularEEintegrals || !m_spinOrbitalBasisIntegrals)
             throw std::logic_error("Call cis.Init() first");
 
-        const auto pairs = getSpatialExcitations();
         const auto& hf = *m_HartreeFock;
         const auto& C = hf.C;
         const int n = hf.numberOfOrbitals;
@@ -284,15 +340,9 @@ namespace HartreeFock {
             throw std::logic_error("RHF dimensions changed. Repeat cis.Init()");
 
         auto& eri = *m_molecularEEintegrals;
-        const Eigen::Index m = static_cast<Eigen::Index>(pairs.size());
-        Eigen::MatrixXd B(m, m);
-
-        for (Eigen::Index p = 0; p < m; ++p)
-        {
-            const auto [i, a] = pairs[p];
-
-            for (Eigen::Index q = 0; q <= p; ++q)
-            {
+        return CISOperator{ static_cast<Eigen::Index>(pairs.size()), hf.terminate,
+            [&pairs, &eri, &C, channel](Eigen::Index q, Eigen::Index p) {
+                const auto [i, a] = pairs[p];
                 const auto [j, b] = pairs[q];
 
                 // Chemist's notation. Both spin channels contain -(aj|bi).
@@ -303,11 +353,14 @@ namespace HartreeFock {
                 if (!std::isfinite(value))
                     throw std::runtime_error("Non-finite TDHF B matrix element");
 
-                B(p, q) = B(q, p) = value;
-            }
-        }
+                return value;
+            } };
+    }
 
-        return B;
+    Eigen::MatrixXd RestrictedConfigurationIInteractionSingles::getSpinAdaptedB(SpinChannel channel)
+    {
+        const auto pairs = getSpatialExcitations();
+        return coupling(pairs,channel).matrix();
     }
 
     RestrictedConfigurationIInteractionSingles::TDHFModes RestrictedConfigurationIInteractionSingles::solveSymmetricTDHF(const Eigen::MatrixXd& A, const Eigen::MatrixXd& B)
@@ -369,16 +422,21 @@ namespace HartreeFock {
     Spectral::ElectronicSpectrum RestrictedConfigurationIInteractionSingles::getSingletTDHFSpectrum(Spectral::ExcitationLimits limits)
     {
         limits.validate();
-        // The B builder checks Init(), RHF convergence, dimensions and occupations.
-        const auto B = getSpinAdaptedSingletB();
-        const auto A = getSpinAdaptedCISSinglet();
-        const auto modes = solveSymmetricTDHF(A, B);
-
+        if (m_HartreeFock && m_HartreeFock->terminate)
+            throw std::runtime_error("TDHF calculation cancelled");
+        // The B operator checks Init(), RHF convergence, dimensions and occupations.
+        const auto pairs = getSpatialExcitations();
+        const auto b = coupling(pairs,SpinChannel::Singlet);
+        const auto a = spinAdaptedHamiltonian(pairs, SpinChannel::Singlet);
         Spectral::ElectronicSpectrum spectrum;
         spectrum.reference = Spectral::ElectronicSpectrum::captureReference(*m_HartreeFock);
-        if (modes.energies.size() == 0)
-            return spectrum;
+        if (!a.size) return spectrum;
 
+        auto selection = TDHF::selected({a.size,a.cancel,a.element,b.element},limits);
+        spectrum.cisAlgorithm = selection ? Spectral::CISAlgorithm::Davidson : Spectral::CISAlgorithm::Dense;
+        if (selection) limits.cutoffEV = selection->cutoffEV;
+        const auto modes = selection ? std::move(selection->modes) : solveSymmetricTDHF(a.matrix(),b.matrix());
+        if (m_HartreeFock->terminate) throw std::runtime_error("TDHF calculation cancelled");
         const auto ov = getOccupiedVirtualPositionMatrix();
         appendSingletTransitions(spectrum, ov, modes.energies, modes.xPlusY, limits);
 

@@ -10,6 +10,8 @@
 
 namespace HartreeFock {
 
+    struct CISRoots;
+
     class UnrestrictedConfigurationInteractionSingles
     {
     public:
@@ -30,6 +32,7 @@ namespace HartreeFock {
         double getGroundStateSpinSquared() const;
 
         Eigen::MatrixXd getUCISMatrix() const;
+        CISRoots unrestrictedRoots(Spectral::ExcitationLimits limits) const;
 
         struct UTDHFBlocks
         {
@@ -54,6 +57,8 @@ namespace HartreeFock {
 
     private:
         Eigen::MatrixXd getAlphaBetaOverlap() const;
+        auto hamiltonian(const std::vector<Excitation>& excitations, MOIntegrals& eri) const;
+        auto coupling(const std::vector<Excitation>& excitations, MOIntegrals& eri) const;
         Eigen::MatrixXd buildA(const std::vector<Excitation>& excitations, MOIntegrals& eri) const;
         Eigen::MatrixXd buildB(const std::vector<Excitation>& excitations, MOIntegrals& eri) const;
         Eigen::VectorXd buildUCISSpinSquared(const Spectral::SpectrumReference& ref, const Eigen::MatrixXd& X) const;

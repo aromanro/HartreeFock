@@ -14,6 +14,7 @@ namespace HartreeFock {
         OccupationTracking tracking = OccupationTracking::IMOM;
         bool mixGround = true;
         double overlapTolerance = 1.e-8;
+        Spectral::CISAlgorithm cisAlgorithm = Spectral::CISAlgorithm::Automatic;
     };
 
     struct NOCIResult {

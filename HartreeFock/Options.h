@@ -2,6 +2,7 @@
 
 #include "BondLengthScan.h"
 #include "PostHF.h"
+#include "ElectronicSpectrum.h"
 
 #include <cfloat>
 #include <utility>
@@ -127,6 +128,7 @@ public:
 	SpectrumTarget spectrumTarget = SpectrumTarget::Molecule;
 	Options ForSpectrum(SpectrumTarget target) const;
 	SpectrumMethod spectrumMethod = SpectrumMethod::CIS;
+	Spectral::CISAlgorithm spectrumCISAlgorithm = Spectral::CISAlgorithm::Automatic;
 	int spectrumMaxStates = 0;        // 0 selects all states
 	double spectrumCutoffEV = 0.;    // 0 disables the excitation cutoff
 	int spectrumHoleOffset = 0;      // HOMO minus this many occupied orbitals

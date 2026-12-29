@@ -194,13 +194,20 @@ namespace HartreeFock {
             std::vector<CISInitialGuess> guesses(const std::vector<DeltaSCFOptions>& targets) const
             {
                 std::vector<CISGuessRequest> requests;
+                auto algorithm = Spectral::CISAlgorithm::Automatic;
                 for (const auto& options : targets) {
                     if (!options.cisGuided) continue;
+                    if (options.cisAlgorithm != Spectral::CISAlgorithm::Automatic) {
+                        if (algorithm != Spectral::CISAlgorithm::Automatic && algorithm != options.cisAlgorithm)
+                            throw std::invalid_argument("Guided targets must share a CIS solver.");
+                        algorithm = options.cisAlgorithm;
+                    }
                     std::optional<Spin> spin;
                     if (!options.autoSpin) spin = options.alpha ? Spin::Alpha : Spin::Beta;
                     requests.push_back({ options.cisRoot, spin });
                 }
-                return rhf ? MakeCISInitialGuesses(*rhf, requests) : MakeCISInitialGuesses(*uhf, requests);
+                return rhf ? MakeCISInitialGuesses(*rhf, requests, algorithm)
+                           : MakeCISInitialGuesses(*uhf, requests, algorithm);
             }
         };
 
@@ -227,6 +234,7 @@ namespace HartreeFock {
                     state.cisRoot = options.cisRoot;
                     state.cisPairWeight = guess->weight;
                     state.cisEnergyHartree = guess->energyHartree;
+                    state.cisAlgorithm = guess->cisAlgorithm;
                     state.hole = placeOrbital(c, guess->hole);
                     state.particle = placeOrbital(c, guess->particle);
                 } else {
@@ -313,6 +321,7 @@ namespace HartreeFock {
 
         DeltaSCFResult result;
         result.spectrum.reference = parent.ref;
+        result.spectrum.cisAlgorithm = state.cisAlgorithm;
         result.excitedReference = relaxed.excitedReference;
         result.alpha = state.alpha;
         result.hole = state.hole;

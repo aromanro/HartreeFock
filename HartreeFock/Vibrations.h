@@ -109,21 +109,27 @@ namespace HartreeFock {
         Eigen::VectorXi matchedRoots;
         Eigen::VectorXd lowerSpinSquared, upperSpinSquared;
         FieldDiagnostics field;
+        std::vector<Spectral::CISAlgorithm> cisAlgorithms; // actual solver per excited CIS point
     };
     DiatomicCurve ScanDiatomic(const SurfaceSpec&, const Eigen::VectorXd& radiiBohr,
         const std::atomic_bool* cancel = nullptr, const Eigen::VectorXd& massesU = {});
 
+    inline constexpr int maxRadialGridPoints = 16386; // two Dirichlet walls included
+    inline constexpr int maxDenseRadialPoints = 2048; // interior points
+    inline constexpr int maxRadialLevels = 2048; // per electronic surface and J
     struct RadialLevels {
         Eigen::VectorXd radiiBohr, energiesHartree, edgeProbability;
         Eigen::MatrixXd wavefunctions; // quadrature-normalized, one column per state
         double reducedMass = 0.; // electron masses
         int J = 0;
+        Spectral::CISAlgorithm algorithm = Spectral::CISAlgorithm::Dense;
+        int products = 0, restarts = 0;
     };
     // Both endpoints are Dirichlet walls outside the turning points. The edge
     // check covers the outermost 3% on either side of the uniform grid.
     RadialLevels SolveRadial(const Eigen::VectorXd& radiiBohr, const Eigen::VectorXd& potentialHartree,
         double reducedMass, int count, int J = 0, const std::atomic_bool* cancel = nullptr,
-        double maxEdgeProbability = 1.e-6);
+        double maxEdgeProbability = 1.e-6, Spectral::CISAlgorithm algorithm = Spectral::CISAlgorithm::Automatic);
     Eigen::MatrixXd RadialOverlaps(const RadialLevels& lower, const RadialLevels& upper);
 
     struct RadialTransition {
@@ -138,10 +144,11 @@ namespace HartreeFock {
     struct RadialFit {
         int maxJ = 0; // highest included shell, including upper states
         std::vector<RadialFitLevel> levels;
+        Spectral::CISAlgorithm algorithm = Spectral::CISAlgorithm::Dense;
         double transitionCm(int lowerV, int upperV, int lowerJ, int upperJ) const;
     };
     RadialFit FitRadialConstants(const DiatomicCurve&, double reducedMass, int levels, int maxJ,
-        const std::atomic_bool* cancel = nullptr);
+        const std::atomic_bool* cancel = nullptr, Spectral::CISAlgorithm algorithm = Spectral::CISAlgorithm::Automatic);
     // Changes on extending a finite calculation, not bounds on the full tail.
     // Ratios use the included partition sum. Weight includes both branches.
     struct RadialDiagnostics {
@@ -151,6 +158,8 @@ namespace HartreeFock {
         // The first omitted overtone can be dark. Check the following one
         // too when the DVR resolves it on every contributing branch.
         std::optional<double> secondLevelWeight;
+        Spectral::CISAlgorithm algorithm = Spectral::CISAlgorithm::Dense;
+        int products = 0, restarts = 0;
     };
     // Lower levels through maxLowerJ and populatedLevels-1 form the thermal
     // ensemble. Increase both until the spectrum converges. Includes overtones.
@@ -158,7 +167,8 @@ namespace HartreeFock {
     std::vector<RadialTransition> RadialInfrared(const DiatomicCurve&, double reducedMass,
         int levels, int populatedLevels, int maxLowerJ, double temperatureK,
         const std::atomic_bool* cancel = nullptr, double evenSpinWeight = 1.,
-        double oddSpinWeight = 1., RadialDiagnostics* diagnostics = nullptr, RadialFit* fit = nullptr);
+        double oddSpinWeight = 1., RadialDiagnostics* diagnostics = nullptr, RadialFit* fit = nullptr,
+        Spectral::CISAlgorithm algorithm = Spectral::CISAlgorithm::Automatic);
     // For J=0 on both electronic surfaces, return radial band origins without
     // rotational resolution. A one-row moment is the Condon approximation.
     // Upper populations are supplied per level, defaulting to pure v'=0.

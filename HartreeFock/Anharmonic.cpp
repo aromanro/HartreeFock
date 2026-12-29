@@ -1,4 +1,7 @@
 #include "Anharmonic.h"
+#include "VibrationalSolverPolicy.h"
+#include "CISolver.h"
+#include "CI.h"
 #include "Constants.h"
 #include <Eigen/Eigenvalues>
 #include <Eigen/Geometry>
@@ -17,6 +20,7 @@ namespace {
     using Sparse = Eigen::SparseMatrix<double>;
     using Stop = const std::atomic_bool*;
     using Spectral::wavenumberPerHartree;
+    using Spectral::CISAlgorithm;
 
     void check(Stop cancel)
     {
@@ -35,8 +39,21 @@ namespace {
             o.populatedQuanta<0 || o.populatedQuanta>=o.maxQuanta || o.maxQuanta>o.basisQuanta || o.basisQuanta>16)
             throw std::invalid_argument("Check the anharmonic method, temperature and resonance window. "
                 "Use 0 <= populated < final <= basis quanta <= 16.");
-        if (VibronicStateCount(int(n),o.basisQuanta,true)>maxAnharmonicStates)
-            throw std::length_error("Anharmonic basis exceeds 600 states. Reduce the basis cutoff or active modes.");
+        const auto size=VibronicStateCount(int(n),o.basisQuanta,true);
+        if (o.algorithm!=CISAlgorithm::Automatic && o.algorithm!=CISAlgorithm::Dense &&
+            o.algorithm!=CISAlgorithm::Davidson)
+            throw std::invalid_argument("Unknown vibrational eigensolver.");
+        if (o.method==AnharmonicMethod::VPT2 && (o.maxStates || o.algorithm==CISAlgorithm::Davidson))
+            throw std::invalid_argument("Partial levels and Davidson require VCI.");
+        if (o.maxStates && (o.maxStates<2 || o.maxStates>maxAnharmonicStates))
+            throw std::invalid_argument("Request 2 to 600 VCI levels including ground, or 0 for all levels.");
+        if (size>maxAnharmonicStates) {
+            if (o.method!=AnharmonicMethod::VCI || o.algorithm==CISAlgorithm::Dense || !o.maxStates)
+                throw std::length_error("Dense or complete anharmonic basis exceeds 600 states. "
+                    "Reduce the basis or use VCI with Davidson and a level limit.");
+            if (size>maxVCIBasisStates)
+                throw std::length_error("VCI basis exceeds 20000 states. Reduce the basis cutoff or active modes.");
+        }
         auto valid=[](const MatrixXd& x,Eigen::Index rows,Eigen::Index cols) {
             return x.rows()==rows && x.cols()==cols && x.allFinite();
         };
@@ -131,15 +148,26 @@ namespace {
 
         // Project after the complete monomial acts. Multiplying individually
         // truncated q matrices would give incorrect moments at the boundary.
-        Sparse matrix(const Polynomial& terms,int rows,int cols) const
+        Sparse matrix(const Polynomial& terms,int rows,int cols,bool upper=false,
+                      std::size_t workspace=CIWorkspaceLimit({})) const
         {
             Sparse result(rows,cols);
             if (terms.empty()) return result;
             VectorXd column(rows);
+            std::vector<int> seen(rows,-1), touched;
+            int i=0;
             auto apply=[&](auto& self,Key key,const Term& term,int d,double value)->void {
                 if (d==term.order) {
                     const auto pos=indices.find(key);
-                    if (pos!=indices.end() && pos->second<rows) column[pos->second]+=value;
+                    if (pos!=indices.end() && pos->second<rows && (!upper || pos->second<=i)) {
+                        const int j=pos->second;
+                        if(seen[j]!=i) {
+                            seen[j]=i;
+                            touched.push_back(j);
+                            column[j]=0.;
+                        }
+                        column[j]+=value;
+                    }
                     return;
                 }
                 const int mode=term.modes[d],v=number(key,mode);
@@ -147,18 +175,36 @@ namespace {
                 const double raised=value*std::sqrt(.5*(v+1));
                 self(self,key+quantum(mode),term,d+1,term.derivative && d+1==term.order ? -raised : raised);
             };
-            for (int i=0;i<cols;++i) {
+            for (;i<cols;++i) {
                 check(cancel);
-                column.setZero();
+                touched.clear();
                 for (const auto& t:terms) apply(apply,keys[i],t,0,t.coefficient);
                 result.startVec(i);
-                for (int j=0;j<rows;++j)
+                // Allow for geometric growth and copying the old storage.
+                if (std::size_t(result.data().size())+touched.size()>workspace/(3*(sizeof(double)+sizeof(int))))
+                    throw std::length_error("Vibrational operator exceeds workspace. Reduce the basis cutoff.");
+                std::sort(touched.begin(),touched.end());
+                for (int j:touched) {
+                    if (!std::isfinite(column[j])) throw std::runtime_error("Nonfinite vibrational matrix element.");
                     if (column[j]) result.insertBack(j,i)=column[j];
+                }
             }
             result.finalize();
             return result;
         }
     };
+
+    Sparse angularMomentum(const AnharmonicField& f,const Basis& basis,int axis,int cols,
+                           std::size_t workspace=CIWorkspaceLimit({}))
+    {
+        const int n=int(f.frequenciesCm.size());
+        Polynomial terms;
+        for (int i=0;i<n;++i) for (int j=0;j<n;++j) {
+            const double z=f.coriolis[axis](i,j);
+            if (z) terms.push_back({{i,j},2,z*std::sqrt(f.frequenciesCm[j]/f.frequenciesCm[i]),true});
+        }
+        return basis.matrix(terms,int(basis.keys.size()),cols,false,workspace);
+    }
 
     MatrixXd secondOrder(const AnharmonicField& f,const Basis& basis,int rows,int cols)
     {
@@ -168,12 +214,7 @@ namespace {
         // pi=-i L and pi^2=L^T L. Keep the two extra intermediate shells.
         for (int axis=0;axis<3;++axis) {
             if (!f.rotationalCm[axis]) continue;
-            Polynomial terms;
-            for (int i=0;i<n;++i) for (int j=0;j<n;++j) {
-                const double z=f.coriolis[axis](i,j);
-                if (z) terms.push_back({{i,j},2,z*std::sqrt(f.frequenciesCm[j]/f.frequenciesCm[i]),true});
-            }
-            const auto L=basis.matrix(terms,int(basis.keys.size()),rows);
+            const auto L=angularMomentum(f,basis,axis,rows);
             result+=f.rotationalCm[axis]*MatrixXd(L.transpose()*L.leftCols(cols));
         }
         if (f.rotationalCm.minCoeff()>0.) result.diagonal().array()-=.25*f.rotationalCm.sum();
@@ -198,6 +239,134 @@ namespace {
             m+=MatrixXd(basis.matrix(polynomial(f.dipole3,n,3,a),size,size));
         }
         return op;
+    }
+
+    // Include the complete multiplet at a level cutoff. Keep a guard root
+    // beyond it to bound the omitted Boltzmann sum within this finite basis.
+    int retained(const VectorXd& energies,int requested)
+    {
+        int keep=requested;
+        while (keep<energies.size() && energies[keep]-energies[keep-1]<=1.e-6) ++keep;
+        if (keep>maxAnharmonicStates)
+            throw std::length_error("VCI multiplet crosses the 600-level limit. Request fewer levels.");
+        return keep;
+    }
+
+    void append(Polynomial& terms,const Polynomial& extra)
+    {
+        terms.insert(terms.end(),extra.begin(),extra.end());
+    }
+
+    // Exactly degenerate states can rotate between solvers. Resolve different
+    // total quanta before assigning lower and upper cutoffs, e.g. a fundamental
+    // coincident with an overtone. Leave distinct physical energies alone.
+    void resolveQuanta(AnharmonicSpectrum& out,const VectorXd& energies,Stop cancel)
+    {
+        const VectorXd quanta=out.basis.rowwise().sum().cast<double>();
+        const VectorXd order=VectorXd::LinSpaced(out.basis.rows(),0.,double(out.basis.rows()-1));
+        const int count=int(out.coefficients.cols());
+        for (int first=0;first<count;) {
+            int end=first+1;
+            while (end<count && energies[end]-energies[first]<=1.e-8) ++end;
+            if (end>first+1) {
+                check(cancel);
+                auto block=out.coefficients.middleCols(first,end-first);
+                const MatrixXd projected=block.transpose()*(quanta.asDiagonal()*block);
+                Eigen::SelfAdjointEigenSolver<MatrixXd> eigen(projected);
+                if (eigen.info()!=Eigen::Success) throw std::runtime_error("VCI quanta assignment failed.");
+                if (eigen.eigenvalues().maxCoeff()-eigen.eigenvalues().minCoeff()>1.e-8)
+                    block=(block*eigen.eigenvectors()).eval();
+                // Equal quanta still leave the individual mode labels and
+                // dipoles arbitrary. Use the harmonic product order to orient
+                // only these tied subspaces, preserving the total-quanta cuts.
+                for (int j=0;j<block.cols();) {
+                    int k=j+1;
+                    while (k<block.cols() && eigen.eigenvalues()[k]-eigen.eigenvalues()[j]<=1.e-8) ++k;
+                    if (k>j+1) {
+                        check(cancel);
+                        auto tied=block.middleCols(j,k-j);
+                        const MatrixXd labels=tied.transpose()*(order.asDiagonal()*tied);
+                        Eigen::SelfAdjointEigenSolver<MatrixXd> axes(labels);
+                        if (axes.info()!=Eigen::Success) throw std::runtime_error("VCI mode assignment failed.");
+                        tied=(tied*axes.eigenvectors()).eval();
+                    }
+                    j=k;
+                }
+            }
+            first=end;
+        }
+    }
+
+    // Cache only connected product states. Apply the Watson contribution
+    // as two sparse products so its denser square is never assembled.
+    std::optional<VectorXd> iterativeVCI(const AnharmonicField& f,const Basis& basis,int size,int requested,
+                                         CISAlgorithm algorithm,AnharmonicSpectrum& out)
+    {
+        const int n=int(f.frequenciesCm.size());
+        std::size_t budget=CIWorkspaceLimit({});
+        auto charge=[&](const Sparse& op) {
+            const auto bytes=std::size_t(op.data().allocatedSize())*(sizeof(double)+sizeof(int))
+                +std::size_t(op.outerSize()+1)*sizeof(int);
+            if (bytes>=budget) throw std::length_error("VCI sparse operators exceed workspace.");
+            budget-=bytes;
+        };
+        auto terms=polynomial(f.cubicCm,n,3);
+        append(terms,polynomial(f.quarticCm,n,4));
+        const Sparse potential=basis.matrix(terms,size,size,true,budget);
+        charge(potential);
+        VectorXd harmonic=basis.energies.head(size);
+        if (f.rotationalCm.minCoeff()>0.) harmonic.array()-=.25*f.rotationalCm.sum();
+        VectorXd diagonal=harmonic+potential.diagonal();
+        std::array<Sparse,3> L;
+        for (int a=0;a<3;++a) if (f.rotationalCm[a]) {
+            L[a]=angularMomentum(f,basis,a,size,budget);
+            charge(L[a]);
+            for (int i=0;i<size;++i) diagonal[i]+=f.rotationalCm[a]*L[a].col(i).squaredNorm();
+        }
+        auto action=[&](const VectorXd& x) {
+            check(basis.cancel);
+            VectorXd y=harmonic.cwiseProduct(x);
+            y+=potential.selfadjointView<Eigen::Upper>()*x;
+            for (int a=0;a<3;++a) if (f.rotationalCm[a]) {
+                const VectorXd tmp=L[a]*x;
+                y+=f.rotationalCm[a]*(L[a].transpose()*tmp);
+            }
+            return y;
+        };
+        int roots=requested+1;
+        for (;;) {
+            auto states=CI::davidson(action,diagonal,roots,1.e-7,budget,0,300,{},1.e-7);
+            out.products+=states.products;
+            out.restarts+=states.restarts;
+            const int count=retained(states.energies,requested);
+            if (count<roots || roots==size) {
+                out.coefficients=states.vectors.leftCols(count);
+                return states.energies;
+            }
+            roots=(std::min)({size,maxAnharmonicStates+1,roots+(std::max)(4,roots/2)});
+            // The crossover already includes a guard root. Reconsider the
+            // wider search before trying to complete a degenerate multiplet.
+            if (algorithm==CISAlgorithm::Automatic &&
+                selectVCIAlgorithm(size,roots-1,algorithm)==CISAlgorithm::Dense)
+                return std::nullopt;
+        }
+    }
+
+    MatrixXd projectedDipole(const AnharmonicField& f,const Basis& basis,int axis,const MatrixXd& c)
+    {
+        const int n=int(f.frequenciesCm.size()), size=int(c.rows()), count=int(c.cols());
+        auto terms=polynomial(f.dipole1,n,1,axis);
+        append(terms,polynomial(f.dipole2,n,2,axis));
+        append(terms,polynomial(f.dipole3,n,3,axis));
+        const Sparse mu=basis.matrix(terms,size,size,true);
+        MatrixXd result(count,count);
+        for (int j=0;j<count;j+=16) {
+            check(basis.cancel);
+            const int width=(std::min)(16,count-j);
+            const MatrixXd applied=mu.selfadjointView<Eigen::Upper>()*c.middleCols(j,width);
+            result.middleCols(j,width).noalias()=c.transpose()*applied;
+        }
+        return result;
     }
 
     // The linear dipole needs one extra shell. A 3:1 resonance can
@@ -335,16 +504,38 @@ AnharmonicSpectrum AnharmonicInfrared(const AnharmonicField& f,const AnharmonicO
     const Basis basis(f.frequenciesCm,o.basisQuanta+extra,cancel);
     const int size=basis.sizes[o.basisQuanta], n=int(f.frequenciesCm.size());
     AnharmonicSpectrum out;
-    Operators op=vpt ? perturbative(f,basis,o,out) : variational(f,basis,size);
-    check(cancel);
-    op.h.diagonal()+=basis.energies.head(size);
-    if (!op.h.allFinite()) throw std::runtime_error("Nonfinite anharmonic Hamiltonian.");
-    Eigen::SelfAdjointEigenSolver<MatrixXd> eigen(.5*(op.h+op.h.transpose()));
-    if (eigen.info()!=Eigen::Success || !eigen.eigenvalues().allFinite())
-        throw std::runtime_error("Anharmonic diagonalization failed.");
-    out.coefficients=eigen.eigenvectors();
+    const int requested=o.maxStates ? (std::min)(o.maxStates,size) : size;
+    Operators op;
+    VectorXd energies;
+    if (selectVCIAlgorithm(size,requested,o.algorithm)==CISAlgorithm::Davidson) {
+        try {
+            if (auto partial=iterativeVCI(f,basis,size,requested,o.algorithm,out)) {
+                energies=std::move(*partial);
+                out.algorithm=CISAlgorithm::Davidson;
+            }
+        } catch (const CI::DavidsonConvergenceError&) {
+            if (o.algorithm!=CISAlgorithm::Automatic || size>maxAnharmonicStates) throw;
+        }
+    }
+    const bool iterative=out.algorithm==CISAlgorithm::Davidson;
+    if (!iterative) {
+        check(cancel);
+        out.products=out.restarts=0;
+        op=vpt ? perturbative(f,basis,o,out) : variational(f,basis,size);
+        check(cancel);
+        op.h.diagonal()+=basis.energies.head(size);
+        if (!op.h.allFinite()) throw std::runtime_error("Nonfinite anharmonic Hamiltonian.");
+        Eigen::SelfAdjointEigenSolver<MatrixXd> eigen(.5*(op.h+op.h.transpose()));
+        if (eigen.info()!=Eigen::Success || !eigen.eigenvalues().allFinite())
+            throw std::runtime_error("Anharmonic diagonalization failed.");
+        energies=eigen.eigenvalues();
+        out.coefficients=eigen.eigenvectors().leftCols(retained(energies,requested));
+    }
+    const int count=int(out.coefficients.cols());
+    if (count<size) out.firstExcludedCm=energies[count]-energies[0];
     out.basis.resize(size,n);
     for (int i=0;i<size;++i) for (int k=0;k<n;++k) out.basis(i,k)=number(basis.keys[i],k);
+    if (!vpt) resolveQuanta(out,energies,cancel);
 
     // Apply cutoffs to the dominant product state, including in strongly
     // mixed blocks. Estimate the omitted fraction within this finite basis.
@@ -352,38 +543,41 @@ AnharmonicSpectrum AnharmonicInfrared(const AnharmonicField& f,const AnharmonicO
     const int last=size-basis.sizes[o.basisQuanta-1];
     double included=0.,omitted=0.;
     std::vector<int> quanta;
-    out.levels.resize(size);
-    for (int i=0;i<size;++i) {
+    out.levels.resize(count);
+    for (int i=0;i<count;++i) {
         const auto column=out.coefficients.col(i);
         Eigen::Index dominant;
         const double amplitude=column.cwiseAbs().maxCoeff(&dominant);
         auto& level=out.levels[i];
         level.character=amplitude*amplitude;
-        level.energyCm=eigen.eigenvalues()[i];
+        level.energyCm=energies[i];
         for (int k=0;k<n;++k) level.quanta.push_back(out.basis(dominant,k));
         quanta.push_back(out.basis.row(dominant).sum());
         if (!i && quanta.back())
             throw std::runtime_error("Excited state below the vibrational ground state. Check the local potential, basis and resonances.");
         if (quanta.back()<=o.maxQuanta)
             out.maxBoundaryWeight=(std::max)(out.maxBoundaryWeight,column.tail(last).squaredNorm());
-        const double p=kT>0. ? std::exp(-(level.energyCm-eigen.eigenvalues()[0])/kT) : (i==0 ? 1. : 0.);
+        const double p=kT>0. ? std::exp(-(level.energyCm-energies[0])/kT) : (i==0 ? 1. : 0.);
         if (quanta.back()<=o.populatedQuanta) {
             included+=p;
             level.population=p;
         } else omitted+=p;
     }
+    if (count<size && kT>0.) omitted+=(size-count)*std::exp(-out.firstExcludedCm/kT);
     out.omittedPopulation=omitted/(included+omitted);
     for (auto& level:out.levels) level.population/=included;
-    for (auto& m:op.mu) {
+    for (int a=0;a<3;++a) {
         check(cancel);
-        m=out.coefficients.transpose()*m*out.coefficients;
+        auto& m=op.mu[a];
+        if (iterative) m=projectedDipole(f,basis,a,out.coefficients);
+        else m=out.coefficients.transpose()*m*out.coefficients;
         if (!m.allFinite()) throw std::runtime_error("Nonfinite anharmonic transition dipole.");
     }
-    for (int i=0;i<size;++i) {
+    for (int i=0;i<count;++i) {
         check(cancel);
         const double p=out.levels[i].population;
         if (!p) continue;
-        for (int j=i+1;j<size;++j) {
+        for (int j=i+1;j<count;++j) {
             if (quanta[j]>o.maxQuanta) continue;
             const double gap=out.levels[j].energyCm-out.levels[i].energyCm;
             if (gap<=1.e-8) continue;

@@ -12,6 +12,15 @@
 namespace HartreeFock {
 namespace {
     using Stop=const std::atomic_bool*;
+    void solverReport(std::ostream& text,Spectral::CISAlgorithm algorithm,const char* label="CIS",
+                      int products=0,int restarts=0) {
+        if(algorithm!=Spectral::CISAlgorithm::Automatic)
+        {
+            text<<label<<" eigensolver "<<(algorithm==Spectral::CISAlgorithm::Dense ? "Dense" : "Davidson-Liu");
+            if(products) text<<"   products "<<products<<"   restarts "<<restarts;
+            text<<'\n';
+        }
+    }
     void check(Stop stop) {
         if (stop && *stop) throw std::runtime_error("Calculation cancelled");
     }
@@ -120,11 +129,26 @@ namespace {
             text<<"Richardson extrapolated. Max changes from h to h/2 for cubic and quartic (cm^-1) "
                 <<f.cubicChangeCm<<"  "<<f.quarticChangeCm<<", quadratic and cubic dipole (au) "
                 <<f.dipole2Change<<"  "<<f.dipole3Change<<'\n';
-        text<<"Basis "<<s.levels.size()<<" states   total quanta cuts (basis, final, populated) "
+        const bool partial=int(s.levels.size())<s.basis.rows();
+        if(!vpt) {
+            text<<"VCI eigensolver "<<(s.algorithm==Spectral::CISAlgorithm::Dense ? "Dense" : "Davidson-Liu")
+                <<"   levels returned "<<s.levels.size()<<" of "<<s.basis.rows();
+            if(s.products) text<<"   products "<<s.products<<"   restarts "<<s.restarts;
+            text<<'\n';
+            if(o.maxStates && int(s.levels.size())>o.maxStates)
+                text<<"Included all degenerate levels at the cutoff.\n";
+            if(partial)
+                text<<"Partial VCI spectrum. Transitions involving higher levels are omitted even within the quanta cuts.\n"
+                    <<"First excluded level above ground (cm^-1) "<<s.firstExcludedCm<<'\n';
+        }
+        text<<"Basis "<<s.basis.rows()<<" states   total quanta cuts (basis, final, populated) "
             <<o.basisQuanta<<", "<<o.maxQuanta<<", "<<o.populatedQuanta
             <<"\nActive-mode ZPE (cm^-1) "<<s.levels.front().energyCm
-            <<"\nTemperature (K) "<<d.temperatureK<<"   omitted population within basis "<<s.omittedPopulation<<'\n';
-        if(s.omittedPopulation>1.e-3) text<<"Warning: increase the populated cutoff and check thermal convergence.\n";
+            <<"\nTemperature (K) "<<d.temperatureK<<"   omitted population within basis "
+            <<(partial ? "(upper estimate) " : "")<<s.omittedPopulation<<'\n';
+        if(s.omittedPopulation>1.e-3)
+            text<<"Warning: increase the populated cutoff"<<(partial ? " or level limit" : "")
+                <<" and check thermal convergence.\n";
         if(vpt) {
             text<<"Resonance window (cm^-1) "<<o.resonanceCm<<"   coupled pairs "<<s.resonantPairs
                 <<"   max perturbative mixing ratio "<<s.maxMixingRatio<<'\n';
@@ -448,7 +472,9 @@ PropertyResult CalculateProperties(const PropertyJob& j,Stop cancel,
         bool excited=s.method==PostHFMethod::CIS || s.quantity==CIScanQuantity::ExcitedTotal;
         if (excited!=(j.task==PropertyTask::RadialEmission))
             throw std::invalid_argument("Choose a ground state for IR or a tracked excited root for emission.");
-        if (j.radiiBohr.size()>2050) throw std::length_error("At most 2050 radial grid points.");
+        if (j.radiiBohr.size()>maxRadialGridPoints) throw std::length_error("At most 16386 radial grid points.");
+        if (j.levels>maxRadialLevels || (excited && j.upperLevels>maxRadialLevels))
+            throw std::length_error("Request at most 2048 radial levels per surface.");
         if (j.levels<1 || j.levels>j.radiiBohr.size()-2 ||
             (excited && (j.upperLevels<0 || j.upperLevels>j.radiiBohr.size()-2)) ||
             (!excited && (j.populatedLevels<1 || j.populatedLevels>=j.levels || j.maxJ<0 || j.maxJ>10000)))
@@ -526,6 +552,7 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
     if(result.derivatives) {
         const auto& r=*result.derivatives;
         const auto& p=r.center;
+        solverReport(text,p.cisAlgorithm);
         text<<"Total energy "<<p.totalHartree<<" hartree    max residual "<<r.maxResidual
             <<"    evaluations "<<r.evaluations<<"\n";
         if(p.root) text<<"Root "<<p.root<<"   overlap "<<p.stateOverlap<<"    gap "<<p.gapHartree
@@ -617,6 +644,8 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
     }
     if(result.soc) {
         const auto& soc=*result.soc;
+        solverReport(text,soc.singletAlgorithm,"CIS singlet");
+        solverReport(text,soc.tripletAlgorithm,"CIS triplet");
         auto populations=display.populations;
         if(populations.empty()) {
             SpinOrbitResult thermal;
@@ -712,6 +741,7 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
         }
         const auto& emissionLines=absorption ? (r.radiantPower?converted:bands.lines) : out.lines;
         const auto& upper=r.excited.point;
+        solverReport(text,upper.cisAlgorithm);
         const auto count=VibronicStateCount(int(bands.groundModes.frequenciesCm.size()),cutoff,r.mixModes);
         text<<"Requested root "<<spec.root<<"   matched at lower minimum "<<r.excitedAtGround.root
             <<"   matched at upper minimum "<<upper.root
@@ -761,6 +791,13 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
         // Re-express a saved ionic dipole for the displayed isotopologue
         // without changing the original scan, even for equal reduced masses.
         auto curve=*result.curve;
+        if(!curve.cisAlgorithms.empty()) {
+            const auto dense=std::count(curve.cisAlgorithms.begin(),curve.cisAlgorithms.end(),Spectral::CISAlgorithm::Dense);
+            if(dense && dense<curve.radiiBohr.size())
+                text<<"CIS eigensolver Dense at "<<dense<<" points, Davidson-Liu at "
+                    <<curve.radiiBohr.size()-dense<<" points\n";
+            else solverReport(text,curve.cisAlgorithms.front());
+        }
         double mass=curve.reducedMass;
         if(display.massesU.size()) {
             const auto& u=display.massesU;
@@ -797,7 +834,9 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
                 <<"\nSigned dipoles about the center of mass (atom 1 to 2).\n";
             auto& diagnostics=out.radialIR.emplace();
             transitions=RadialInfrared(curve,mass,levels,populated,maxJ,display.temperatureK,cancel,
-                display.evenSpinWeight,display.oddSpinWeight,&diagnostics,out.radialFit ? &*out.radialFit : nullptr);
+                display.evenSpinWeight,display.oddSpinWeight,&diagnostics,out.radialFit ? &*out.radialFit : nullptr,
+                display.radialAlgorithm);
+            solverReport(text,diagnostics.algorithm,"Radial",diagnostics.products,diagnostics.restarts);
             out.radialCutoffWarning=radialConvergence(text,diagnostics);
             if(out.radialFit) radialFitReport(text,*out.radialFit,display.radialModel==RadialModel::Fitted);
         } else {
@@ -805,8 +844,15 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
             const int nu=display.upperLevels.value_or(job.upperLevels ? job.upperLevels : nl);
             if(nl<1 || nu<1 || nl>curve.radiiBohr.size()-2 || nu>curve.radiiBohr.size()-2)
                 throw std::invalid_argument("Check lower and upper radial level counts.");
-            const auto lower=SolveRadial(curve.radiiBohr,curve.lowerHartree,mass,nl,0,cancel);
-            const auto upper=SolveRadial(curve.radiiBohr,curve.upperHartree,mass,nu,0,cancel);
+            const auto lower=SolveRadial(curve.radiiBohr,curve.lowerHartree,mass,nl,0,cancel,1.e-6,display.radialAlgorithm);
+            const auto upper=SolveRadial(curve.radiiBohr,curve.upperHartree,mass,nu,0,cancel,1.e-6,display.radialAlgorithm);
+            out.radialEmissionAlgorithms=std::array{lower.algorithm,upper.algorithm};
+            if(lower.algorithm==upper.algorithm)
+                solverReport(text,lower.algorithm,"Radial",lower.products+upper.products,lower.restarts+upper.restarts);
+            else {
+                solverReport(text,lower.algorithm,"Lower radial",lower.products,lower.restarts);
+                solverReport(text,upper.algorithm,"Upper radial",upper.products,upper.restarts);
+            }
             const auto overlaps=RadialOverlaps(lower,upper);
             out.ordinate=absorption ? "Oscillator strength" : emission;
             auto up=VibronicAbsorption(lower,upper,curve.transitionDipole);

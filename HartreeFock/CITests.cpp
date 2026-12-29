@@ -1,5 +1,6 @@
 #include "CIDetail.h"
 #include "CISolverTests.h"
+#include "ElectronicSolverPolicyTests.h"
 #include "CIDirectTests.h"
 #include "CASSCFTests.h"
 #include "CIBenchmark.h"
@@ -289,6 +290,7 @@ namespace {
     void checkDirectCI(const Chemistry::Basis& basis)
     {
         checkCISolver();
+        checkElectronicSolverPolicy();
         checkCIDirect();
         RestrictedHartreeFock hf;
         auto water=waterCI(basis);

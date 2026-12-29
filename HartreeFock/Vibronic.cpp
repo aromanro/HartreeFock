@@ -1,5 +1,7 @@
 #include "Vibrations.h"
 #include "EnergySurface.h"
+#include "RadialDVR.h"
+#include "VibrationalSolverPolicy.h"
 #include <Eigen/Eigenvalues>
 #include <Eigen/QR>
 #include <Eigen/SVD>
@@ -82,6 +84,7 @@ namespace HartreeFock {
     {
         checkCancel(cancel);
         spacing(r);
+        if (r.size()>maxRadialGridPoints) throw std::length_error("At most 16386 radial grid points.");
         if (s.molecule.atoms.size() != 2) throw std::invalid_argument("Radial scans require two nuclei.");
         const auto mass = massesU.size() ? massesU : IsotopeMasses(s.molecule);
         if (mass.size() != 2 || !(mass.minCoeff() > 0.) || !std::isfinite(mass.sum()))
@@ -124,6 +127,8 @@ namespace HartreeFock {
                 curve.lowerHartree[i] = p.totalHartree - p.gapHartree;
                 curve.transitionDipole.row(i) = p.transitionDipole.transpose();
                 curve.matchedRoots[i] = p.root;
+                if (p.cisAlgorithm!=Spectral::CISAlgorithm::Automatic)
+                    curve.cisAlgorithms.push_back(p.cisAlgorithm);
                 curve.lowerSpinSquared[i] = p.lowerSpinSquared;
                 curve.upperSpinSquared[i] = p.upperSpinSquared;
             } else {
@@ -141,73 +146,106 @@ namespace HartreeFock {
         return curve;
     }
 
-    // Reuse the full diagonalization for two possible extra upper levels.
-    // An unresolved probe must not reject the requested band.
+    // Optional cutoff probes can be outside the usable box. Only require
+    // resolution and convergence for the levels needed by the actual band.
     static RadialLevels solveRadial(const VectorXd& r, const VectorXd& potential, double mass,
-        int count, int J, const std::atomic_bool* cancel, double maxEdgeProbability, bool probe)
+        int count, int J, const std::atomic_bool* cancel, double maxEdgeProbability, bool probe,
+        Spectral::CISAlgorithm algorithm, const RadialLevels* previous=nullptr)
     {
+        using Spectral::CISAlgorithm;
         checkCancel(cancel);
-        const double h = spacing(r);
-        const auto n = r.size() - 2;
-        if (n > 2048) throw std::length_error("Dense radial DVR is limited to 2048 interior points.");
-        if (potential.size() != r.size() || !potential.allFinite() || !(mass > 0.) || !std::isfinite(mass) ||
-            J < 0 || count < 1 || count > n || !(maxEdgeProbability > 0. && maxEdgeProbability <= 1.))
-            throw std::invalid_argument("Invalid radial potential, mass, quantum numbers or edge tolerance.");
-        const VectorXd effective = potential.array() + J*(J+1.)/(2.*mass*r.array().square());
-        const double base = effective.minCoeff();
-        const double length = h * (n+1.);
-        const double pi = std::acos(-1.);
-        // Finite-interval sine DVR. The sine transform is orthogonal on the
-        // n interior points and exactly diagonalizes the box kinetic operator.
-        MatrixXd sine(n,n);
+        const double h=spacing(r);
+        const auto n=r.size()-2;
+        if (r.size()>maxRadialGridPoints) throw std::length_error("At most 16386 radial grid points.");
+        if (potential.size()!=r.size() || !potential.allFinite() || !(mass>0.) || !std::isfinite(mass) ||
+            J<0 || count<1 || count>n || !(maxEdgeProbability>0. && maxEdgeProbability<=1.) ||
+            (algorithm!=CISAlgorithm::Automatic && algorithm!=CISAlgorithm::Dense && algorithm!=CISAlgorithm::Davidson))
+            throw std::invalid_argument("Invalid radial potential, mass, quantum numbers, solver or edge tolerance.");
+        int candidates=probe ? (std::min)(count+2,int(n)) : count;
+        const bool iterative=selectRadialAlgorithm(int(n),count,algorithm,probe)==CISAlgorithm::Davidson;
+        if (!iterative && n>maxDenseRadialPoints)
+            throw std::length_error("Dense radial DVR is limited to 2048 interior points. Request fewer levels with Automatic or Davidson-Liu.");
+        if (count>maxRadialLevels)
+            throw std::length_error("Request at most 2048 radial levels.");
+        const VectorXd effective=potential.array()+J*(J+1.)/(2.*mass*r.array().square());
+        const double base=effective.minCoeff();
+        const VectorXd shifted=effective.segment(1,n).array()-base;
+        const double length=h*(n+1.);
+        const double pi=std::acos(-1.);
         VectorXd kinetic(n);
-        for (Eigen::Index k = 0; k < n; ++k) {
-            checkCancel(cancel);
-            const double p = pi*(k+1.) / length;
-            kinetic[k] = p*p / (2.*mass);
-            for (Eigen::Index i = 0; i < n; ++i)
-                sine(i,k) = std::sqrt(2./(n+1.)) * std::sin(pi*(k+1.)*(i+1.)/(n+1.));
+        for (Eigen::Index k=0;k<n;++k) {
+            const double p=pi*(k+1.)/length;
+            kinetic[k]=p*p/(2.*mass);
         }
-        MatrixXd H = sine * kinetic.asDiagonal() * sine.transpose();
-        H.diagonal().array() += effective.segment(1,n).array() - base;
-        if (!H.allFinite()) throw std::runtime_error("Non-finite radial Hamiltonian.");
-        checkCancel(cancel);
-        Eigen::SelfAdjointEigenSolver<MatrixXd> eig(H);
-        checkCancel(cancel);
-        if (eig.info() != Eigen::Success || !eig.eigenvalues().allFinite())
-            throw std::runtime_error("Radial Hamiltonian diagonalization failed.");
-
-        const int candidates = probe ? (std::min)(count+2,int(n)) : count;
-        const double wall = (std::min)(effective[0],effective[r.size()-1]);
-        const Eigen::Index edge = (std::max)(Eigen::Index(1), Eigen::Index(std::ceil(.03*(n+1.))));
-        const VectorXd edges = (eig.eigenvectors().topLeftCorner(edge,candidates).colwise().squaredNorm() +
-            eig.eigenvectors().bottomLeftCorner(edge,candidates).colwise().squaredNorm()).transpose();
-        if (eig.eigenvalues()[count-1] + base >= wall || edges.head(count).maxCoeff() > maxEdgeProbability)
-            throw std::runtime_error("Radial domain does not contain both turning points and tails. Extend it or request fewer levels.");
+        if (!effective.allFinite() || !shifted.allFinite() || !kinetic.allFinite() || !(kinetic[0]>0.))
+            throw std::runtime_error("Non-finite radial Hamiltonian.");
+        CI::Eigenstates eig;
+        VectorXd tail;
+        if (iterative) {
+            MatrixXd guesses;
+            if (previous)
+                guesses=previous->wavefunctions.block(1,0,n,(std::min)(int(previous->wavefunctions.cols()),candidates))*std::sqrt(h);
+            auto solve=[&] {
+                eig=DVR::davidson(shifted,kinetic,h,mass,candidates,tail,cancel,guesses);
+            };
+            if (candidates==count || !DVR::tryProbe(n,algorithm,cancel,solve)) {
+                candidates=count;
+                solve();
+            }
+        } else {
+            MatrixXd sine(n,n);
+            for (Eigen::Index k=0;k<n;++k) {
+                checkCancel(cancel);
+                for (Eigen::Index i=0;i<n;++i)
+                    sine(i,k)=std::sqrt(2./(n+1.))*std::sin(pi*(k+1.)*(i+1.)/(n+1.));
+            }
+            MatrixXd H=sine*kinetic.asDiagonal()*sine.transpose();
+            H.diagonal()+=shifted;
+            if (!H.allFinite()) throw std::runtime_error("Non-finite radial Hamiltonian.");
+            checkCancel(cancel);
+            Eigen::SelfAdjointEigenSolver<MatrixXd> dense(H);
+            checkCancel(cancel);
+            if (dense.info()!=Eigen::Success || !dense.eigenvalues().allFinite())
+                throw std::runtime_error("Radial Hamiltonian diagonalization failed.");
+            const bool reflect=DVR::symmetric(shifted);
+            const int solved=candidates+(reflect && candidates<n);
+            eig.energies=dense.eigenvalues().head(solved);
+            eig.vectors=dense.eigenvectors().leftCols(solved);
+            if (reflect) DVR::resolveParity(eig,kinetic[n-1]);
+            tail=(sine.rightCols((n+9)/10).transpose()*eig.vectors.leftCols(candidates)).colwise().squaredNorm().transpose();
+        }
+        const double wall=(std::min)(effective[0],effective[r.size()-1]);
+        const Eigen::Index edge=(std::max)(Eigen::Index(1), Eigen::Index(std::ceil(.03*(n+1.))));
+        const VectorXd edges=(eig.vectors.topRows(edge).colwise().squaredNorm() +
+            eig.vectors.bottomRows(edge).colwise().squaredNorm()).transpose();
+        if (eig.energies[count-1]+base>=wall || edges.head(count).maxCoeff()>maxEdgeProbability)
+            throw DVR::ResolutionError("Radial domain does not contain both turning points and tails. Extend it or request fewer levels.");
         // Localization at the center alone can also mean the grid is much
         // too coarse. Check the upper tenth of the sine-basis kinetic spectrum.
-        const Eigen::Index high = (n+9)/10;
-        const MatrixXd tail = sine.rightCols(high).transpose() * eig.eigenvectors().leftCols(candidates);
-        if (tail.leftCols(count).colwise().squaredNorm().maxCoeff() > 1.e-5)
-            throw std::runtime_error("Radial grid does not resolve the wavefunctions. Increase the point count at fixed endpoints.");
-        while (candidates > count && eig.eigenvalues()[count] + base < wall &&
-            edges[count] <= maxEdgeProbability && tail.col(count).squaredNorm() <= 1.e-5)
-            ++count;
+        if (tail.head(count).maxCoeff()>1.e-5)
+            throw DVR::ResolutionError("Radial grid does not resolve the wavefunctions. Increase the point count at fixed endpoints.");
+        while (candidates>count && eig.energies[count]+base<wall &&
+            edges[count]<=maxEdgeProbability && tail[count]<=1.e-5) ++count;
         RadialLevels levels;
-        levels.radiiBohr = r;
-        levels.J = J;
-        levels.reducedMass = mass;
-        levels.energiesHartree = eig.eigenvalues().head(count).array() + base;
-        levels.wavefunctions = MatrixXd::Zero(r.size(),count);
-        levels.wavefunctions.middleRows(1,n) = eig.eigenvectors().leftCols(count) / std::sqrt(h);
-        levels.edgeProbability = edges.head(count);
+        levels.algorithm=iterative ? CISAlgorithm::Davidson : CISAlgorithm::Dense;
+        levels.products=eig.products;
+        levels.restarts=eig.restarts;
+        levels.radiiBohr=r;
+        levels.J=J;
+        levels.reducedMass=mass;
+        levels.energiesHartree=eig.energies.head(count).array()+base;
+        levels.wavefunctions=MatrixXd::Zero(r.size(),count);
+        levels.wavefunctions.middleRows(1,n)=eig.vectors.leftCols(count)/std::sqrt(h);
+        levels.edgeProbability=edges.head(count);
         return levels;
     }
 
     RadialLevels SolveRadial(const VectorXd& r, const VectorXd& potential, double mass,
-        int count, int J, const std::atomic_bool* cancel, double maxEdgeProbability)
+        int count, int J, const std::atomic_bool* cancel, double maxEdgeProbability, Spectral::CISAlgorithm algorithm)
     {
-        return solveRadial(r,potential,mass,count,J,cancel,maxEdgeProbability,false);
+        return DVR::withRecovery(r.size()-2,algorithm,cancel,[&](Spectral::CISAlgorithm solver) {
+            return solveRadial(r,potential,mass,count,J,cancel,maxEdgeProbability,false,solver);
+        });
     }
 
     MatrixXd RadialOverlaps(const RadialLevels& lower, const RadialLevels& upper)
@@ -239,7 +277,7 @@ namespace HartreeFock {
         {
             // J=0 fixes the origin. Two distinct nonzero J values are needed
             // to separate B from D. The final R line can use J=10000+1.
-            if (maxJ < 2 || maxJ > 10001 || levels < 1 || levels > 2048)
+            if (maxJ < 2 || maxJ > 10001 || levels < 1 || levels > maxRadialLevels)
                 throw std::invalid_argument("Fit at least one vibrational level through J=2 or higher (maximum 10001).");
             return MatrixXd(maxJ+1,levels);
         }
@@ -282,20 +320,27 @@ namespace HartreeFock {
     }
 
     RadialFit FitRadialConstants(const DiatomicCurve& curve, double mass, int levels, int maxJ,
-        const std::atomic_bool* cancel)
+        const std::atomic_bool* cancel, Spectral::CISAlgorithm algorithm)
     {
-        checkCancel(cancel);
-        auto energies = fitTable(levels,maxJ);
-        for (int j = 0; j <= maxJ; ++j) {
-            const auto shell = SolveRadial(curve.radiiBohr,curve.lowerHartree,mass,levels,j,cancel);
-            energies.row(j) = shell.energiesHartree.transpose();
-        }
-        return fitTerms(energies,cancel);
+        return DVR::withRecovery(curve.radiiBohr.size()-2,algorithm,cancel,[&](Spectral::CISAlgorithm solver) {
+            checkCancel(cancel);
+            auto energies = fitTable(levels,maxJ);
+            RadialLevels shell;
+            for (int j = 0; j <= maxJ; ++j) {
+                shell = solveRadial(curve.radiiBohr,curve.lowerHartree,mass,levels,j,cancel,1.e-6,false,
+                    solver,j ? &shell : nullptr);
+                energies.row(j) = shell.energiesHartree.transpose();
+            }
+            auto fit = fitTerms(energies,cancel);
+            fit.algorithm = shell.algorithm;
+            return fit;
+        });
     }
 
-    std::vector<RadialTransition> RadialInfrared(const DiatomicCurve& curve, double mass,
+    static std::vector<RadialTransition> radialBand(const DiatomicCurve& curve, double mass,
         int levels, int populatedLevels, int maxLowerJ, double temperatureK, const std::atomic_bool* cancel,
-        double evenSpinWeight, double oddSpinWeight, RadialDiagnostics* diagnostics, RadialFit* fit)
+        double evenSpinWeight, double oddSpinWeight, RadialDiagnostics* diagnostics, RadialFit* fit,
+        Spectral::CISAlgorithm algorithm)
     {
         checkCancel(cancel);
         const double h = spacing(curve.radiiBohr);
@@ -319,12 +364,19 @@ namespace HartreeFock {
         if (fit) energies = fitTable(levels,maxLowerJ+1);
         // Stream adjacent J pairs. The transpose supplies the P branch for
         // J+1 -> J and avoids retaining or recomputing previous eigensystems.
-        const auto shell = [&](int j) {
-            auto state = solveRadial(curve.radiiBohr,curve.lowerHartree,mass,levels,j,cancel,1.e-6,diagnostics != nullptr);
+        const auto record = [&](const RadialLevels& state) {
+            stats.products += state.products;
+            stats.restarts += state.restarts;
+            stats.algorithm = state.algorithm;
+        };
+        const auto shell = [&](int j,const RadialLevels* previous) {
+            auto state = solveRadial(curve.radiiBohr,curve.lowerHartree,mass,levels,j,cancel,1.e-6,
+                diagnostics != nullptr,algorithm,previous);
+            record(state);
             if (fit) energies.row(j) = state.energiesHartree.head(levels).transpose();
             return state;
         };
-        auto current = shell(0), next = shell(1);
+        auto current = shell(0,nullptr), next = shell(1,&current);
         // Shift by the lowest allowed energy before dividing by kT. Remove
         // a common log weight so extremely large/small spin weights are safe.
         const double e0 = firstJ ? next.energiesHartree[0] : current.energiesHartree[0];
@@ -351,7 +403,7 @@ namespace HartreeFock {
         double partition = 0.;
         for (int j = 0; j <= lastJ; ++j) {
             if (exhausted(current)) break;
-            if (j) next = shell(j+1);
+            if (j) next = shell(j+1,&current);
             const MatrixXd moment = h * current.wavefunctions.transpose() *
                 curve.permanentDipole.asDiagonal() * next.wavefunctions;
             if (diagnostics) stats.nextVRatio += population(current,populatedLevels);
@@ -390,7 +442,7 @@ namespace HartreeFock {
         }
         // Zero temperature and spin exclusions can skip high shells in
         // the population sum. Fit a fixed range independent of populations.
-        if (fit) for (int j = current.J+1; j <= maxLowerJ+1; ++j) current = shell(j);
+        if (fit) for (int j = current.J+1; j <= maxLowerJ+1; ++j) current = shell(j,&current);
         if (diagnostics) {
             // Probe both parities. The R branch already supplies Jmax+1
             // unless the last requested lower shell has zero spin weight.
@@ -399,13 +451,15 @@ namespace HartreeFock {
                 if (exhausted(current)) break;
                 if (spin(j) == 0.) continue;
                 if (current.J != j) {
-                    try {
-                        current = SolveRadial(curve.radiiBohr,curve.lowerHartree,mass,populatedLevels,j,cancel);
-                    } catch (const std::runtime_error&) {
-                        checkCancel(cancel);
+                    const bool available = DVR::tryProbe(curve.radiiBohr.size()-2,algorithm,cancel,[&] {
+                        current = solveRadial(curve.radiiBohr,curve.lowerHartree,mass,populatedLevels,j,cancel,
+                            1.e-6,false,stats.algorithm,&current);
+                    });
+                    if (!available) {
                         stats.jCheckComplete = false;
                         continue;
                     }
+                    record(current);
                 }
                 for (int v = 0; v < populatedLevels; ++v)
                     stats.nextJRatio += population(current,v);
@@ -416,9 +470,23 @@ namespace HartreeFock {
             if (stats.secondLevelWeight) *stats.secondLevelWeight /= partition;
             checkCancel(cancel);
         }
-        if (fit) *fit = fitTerms(energies,cancel);
+        if (fit) {
+            *fit = fitTerms(energies,cancel);
+            fit->algorithm = stats.algorithm;
+        }
         if (diagnostics) *diagnostics = stats;
         return lines;
+    }
+
+    std::vector<RadialTransition> RadialInfrared(const DiatomicCurve& curve, double mass,
+        int levels, int populatedLevels, int maxLowerJ, double temperatureK, const std::atomic_bool* cancel,
+        double evenSpinWeight, double oddSpinWeight, RadialDiagnostics* diagnostics, RadialFit* fit,
+        Spectral::CISAlgorithm algorithm)
+    {
+        return DVR::withRecovery(curve.radiiBohr.size()-2,algorithm,cancel,[&](Spectral::CISAlgorithm solver) {
+            return radialBand(curve,mass,levels,populatedLevels,maxLowerJ,temperatureK,cancel,
+                evenSpinWeight,oddSpinWeight,diagnostics,fit,solver);
+        });
     }
 
     std::vector<RadialTransition> VibronicEmission(const RadialLevels& lower, const RadialLevels& upper,

@@ -228,6 +228,11 @@ namespace HartreeFock::EOM {
 		}
 	}
 
+	bool usesDenseSolver(Index dimension, Index roots)
+	{
+		return dimension <= 128 || (dimension <= denseLimit && 3 * roots >= dimension);
+	}
+
 	Eigenstates diagonalize(const Action& right, const Action& transpose,
 		const VectorXd& diagonal, int roots, const MatrixXd& guesses, bool forceIterative)
 	{
@@ -241,7 +246,7 @@ namespace HartreeFock::EOM {
 			throw std::length_error("Too many EOM roots. Specify a smaller excited-state count.");
 
 		Ritz r, l;
-		if (!forceIterative && (n <= 128 || (n <= denseLimit && 3 * k >= n)))
+		if (!forceIterative && usesDenseSolver(n, k))
 		{
 			MatrixXd matrix(n, n);
 			for (Index j = 0; j < n; ++j)

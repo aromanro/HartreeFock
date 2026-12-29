@@ -1,5 +1,6 @@
 #include "RelativityDetail.h"
 #include "CASSCF.h"
+#include "CISRoots.h"
 #include "RestrictedConfigurationIInteractionSingles.h"
 #include "SpinProjectedTransitionTests.h"
 #include "UnrestrictedHartreeFock.h"
@@ -351,8 +352,44 @@ namespace {
             levels.parents.spinOrbit.norm() < 1.e-12, "CASSCF triplet ladders or H2 strength");
     }
 
+    void compareCISParents(const RestrictedHartreeFock& hf,int perSpin,int expected,
+        double clusterHartree = 1.e-8)
+    {
+        using Spectral::CISAlgorithm;
+        SpinOrbitOptions options;
+        options.cisRootsPerSpin = perSpin;
+        options.clusterHartree = clusterHartree;
+        options.cisAlgorithm = CISAlgorithm::Dense;
+        const auto all = CalculateCISSpinOrbit(hf,options);
+        options.cisAlgorithm = CISAlgorithm::Davidson;
+        const auto low = CalculateCISSpinOrbit(hf,options);
+        require(all.singletAlgorithm == CISAlgorithm::Dense && all.tripletAlgorithm == CISAlgorithm::Dense &&
+            low.singletAlgorithm == CISAlgorithm::Davidson && low.tripletAlgorithm == CISAlgorithm::Davidson &&
+            low.totalHartree.size()==expected && all.totalHartree.size()==expected &&
+            (low.totalHartree-all.totalHartree).cwiseAbs().maxCoeff()<1.e-9,
+            "CIS SOC iterative parent selection, multiplicity or energy");
+        for (int i=0;i<expected;++i) {
+            const auto& a=all.parents.components[i];
+            const auto& b=low.parents.components[i];
+            require(a.parent==b.parent && a.twiceSpin==b.twiceSpin &&
+                a.twiceProjection==b.twiceProjection && std::abs(a.totalHartree-b.totalHartree)<1.e-9,
+                "Davidson CIS SOC lost a spin component");
+        }
+        // Eigensolvers may choose different axes in a degenerate multiplet.
+        for (int i=1;i<expected;) {
+            int j=i+1;
+            while(j<expected && all.excitationEnergy(j)-all.excitationEnergy(j-1)<1.e-8) ++j;
+            require(std::abs(summedStrength(all,i,j)-summedStrength(low,i,j)) < 1.e-8,
+                "CIS SOC multiplet strength differs between solvers");
+            i=j;
+        }
+        options.workspaceBytes=low.workspaceEstimate-1;
+        reject<std::length_error>("Davidson CIS SOC workspace",[&]{ CalculateCISSpinOrbit(hf,options); });
+    }
+
     void cisTests(const Chemistry::Basis& basis)
     {
+        using Spectral::CISAlgorithm;
         // Full CI for this basis overflows a 64-bit index, while restricted
         // CIS needs only 324 spatial excitations.
         const auto space = RelativityDetail::cisSpace(36,18);
@@ -364,6 +401,76 @@ namespace {
         solve(rhf,mol);
         RestrictedConfigurationIInteractionSingles cis(&rhf);
         require(cis.Init(),"CIS initialization");
+        const auto triplet=cis.getSpinAdaptedCISTriplet();
+        const auto low=cis.tripletRoots({3,0.,CISAlgorithm::Davidson});
+        Eigen::SelfAdjointEigenSolver<MatrixXd> dense(triplet);
+        require(low.algorithm==CISAlgorithm::Davidson && low.channel==CISRoots::Channel::Triplet &&
+            low.eigenvalues().isApprox(dense.eigenvalues().head(3),1.e-10) &&
+            (triplet*low.eigenvectors()-low.eigenvectors()*low.eigenvalues().asDiagonal()).norm()<1.e-9,
+            "Triplet CIS Davidson eigenvalues or residual");
+        compareCISParents(rhf,2,9);
+        // Be's three spatial P partners each carry three triplet projections.
+        // Roundoff must not split them even at a zero cluster tolerance.
+        auto atom=molecule(basis,{{4,{}}},2,2);
+        RestrictedHartreeFock be;
+        be.enforceAtomicSymmetry=true;
+        be.alpha=.3;
+        be.initGuess=0.;
+        solve(be,atom);
+        compareCISParents(be,1,13,0.);
+        SpinOrbitOptions partial;
+        partial.cisAlgorithm=CISAlgorithm::Davidson;
+        partial.cisRootsPerSpin=1;
+        // Put exactly one spin channel on an inclusive spacing boundary.
+        // Its partner must survive without also enlarging the other series.
+        const auto singlets=cis.singletRoots({});
+        const double ds=singlets.eigenvalues()[1]-singlets.eigenvalues()[0];
+        const double dt=dense.eigenvalues()[1]-dense.eigenvalues()[0];
+        auto boundary=partial;
+        boundary.clusterHartree=(std::min)(ds,dt);
+        const auto edge=CalculateCISSpinOrbit(rhf,boundary);
+        int singles=0, triplets=0;
+        for (const auto& c : edge.parents.components)
+            if (c.parent && !c.twiceProjection) (c.twiceSpin ? triplets : singles)++;
+        require(ds<dt ? (singles>=2 && triplets==1) : (triplets>=2 && singles==1),
+            "CIS SOC guard did not complete just the boundary spin channel");
+        rhf.terminate=true;
+        reject<std::runtime_error>("cancelled triplet Davidson",[&]{ cis.tripletRoots({2,0.,CISAlgorithm::Davidson}); });
+        reject<std::runtime_error>("cancelled Davidson CIS SOC",[&]{ CalculateCISSpinOrbit(rhf,partial); });
+        rhf.terminate=false;
+        auto stretched=molecule(basis,{{1,{}},{1,{0.,0.,4.}}},1,1);
+        // Add two virtual orbitals so both the lowest parent and its guard
+        // fit in a partial Davidson solve instead of falling back to dense.
+        for (auto& center : stretched.atoms) {
+            center.AddShell("S");
+            auto& shell = center.shells.back();
+            shell.AddGaussians(.1);
+            shell.Normalize();
+        }
+        stretched.Init();
+        RestrictedHartreeFock h2;
+        solve(h2,stretched);
+        RestrictedConfigurationIInteractionSingles unstable(&h2);
+        require(unstable.Init(),"Stretched H2 CIS initialization");
+        const auto signedRoots=unstable.tripletRoots({2,0.,CISAlgorithm::Davidson});
+        require(signedRoots.algorithm==CISAlgorithm::Davidson && signedRoots.eigenvalues()[0]<0. &&
+            std::abs(signedRoots.eigenvalues()[0]-unstable.tripletRoots({}).eigenvalues()[0])<1.e-10,
+            "Triplet stability analysis must retain signed roots");
+        reject<std::runtime_error>("unstable triplet CIS SOC",[&]{ CalculateCISSpinOrbit(h2,partial); });
+        // Both AO caching modes share the packed MO block. Charging a full
+        // spin-orbital tensor here alone would exceed this entire budget.
+        auto limited = partial;
+        limited.workspaceBytes = 288*1024;
+        const auto packed = CalculateCISSpinOrbit(rhf,limited);
+        RestrictedHartreeFock lowMemory;
+        lowMemory.integralsRepository.SetUseLotsOfMemory(false);
+        solve(lowMemory,mol);
+        const auto uncached = CalculateCISSpinOrbit(lowMemory,limited);
+        require(packed.totalHartree.size()==5 && packed.singletAlgorithm==CISAlgorithm::Davidson &&
+            packed.tripletAlgorithm==CISAlgorithm::Davidson && packed.workspaceEstimate<=limited.workspaceBytes &&
+            packed.workspaceEstimate==uncached.workspaceEstimate &&
+            packed.totalHartree.isApprox(uncached.totalHartree,1.e-10),
+            "CIS SOC workspace depends on AO cache settings or duplicate spin tensors");
         const auto reference = cis.getSingletCISSpectrum();
         SpinOrbitOptions off;
         off.charge = SpinOrbitCharge::Effective;
@@ -379,6 +486,11 @@ namespace {
             require(std::abs(f-target.getOscillatorStrength()) < 1.e-10,"CIS singlet strength at zero SOC");
         }
         const auto mixed = CalculateCISSpinOrbit(rhf);
+        partial.clusterHartree=1.e4;
+        const auto complete=CalculateCISSpinOrbit(rhf,partial);
+        require(complete.singletAlgorithm==CISAlgorithm::Dense && complete.tripletAlgorithm==CISAlgorithm::Dense &&
+            complete.totalHartree.isApprox(mixed.totalHartree,1.e-11),
+            "CIS SOC must switch to dense when a cluster covers the whole space");
         const auto& states = mixed.parents;
         require(states.spinOrbit.norm() > 1.e-8 && mixed.hermiticityResidual < 1.e-11 &&
             (mixed.parentWeights.colwise().sum().array()-1.).abs().maxCoeff() < 1.e-11,

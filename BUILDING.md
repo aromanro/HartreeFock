@@ -69,8 +69,8 @@ the boundary regression. The other existing CTest groups use `--ci`, `--mrpt2`,
 | `hartreefock_gaussian` | `--gaussian` | Gaussian center derivatives through second order, shifted powers, Coulomb centers, ERI permutations and Boys table growth |
 | `hartreefock_response` | `--response` | RHF and UHF response, Cartesian gradients, Hessians and permanent dipole Jacobians |
 | `hartreefock_structure` | `--structure` | Cartesian derivatives, relaxed MP2 vs finite fields, CCSD vs FCI dipoles and Jacobians, projected BFGS, trial rollback, corrected totals and two-surface LiH relaxation |
-| `hartreefock_soc` | `--soc` | Spin–orbit signs, multiplets, mixed strengths, Na splitting and scalar mass–velocity and Darwin terms |
-| `hartreefock_vibrations` | `--vibrations` | Normal modes, IR units, spin weights, [effective rotor and Coriolis tests](HartreeFock/RotorModelTests.cpp), [DVR fits](HartreeFock/RadialFitTests.cpp), radial cutoffs and Franck–Condon overlaps |
+| `hartreefock_soc` | `--soc` | Spin–orbit signs, singlet and triplet CIS parent solvers, unstable triplets, multiplet cutoffs, workspace limits, mixed strengths, Na splitting and scalar mass–velocity and Darwin terms |
+| `hartreefock_vibrations` | `--vibrations` | Normal modes, IR units, spin weights, [effective rotor and Coriolis tests](HartreeFock/RotorModelTests.cpp), dense and iterative [DVR fits](HartreeFock/RadialFitTests.cpp), a 16,386-point oscillator, double-well parity, energy rescaling, radial cutoffs and Franck–Condon overlaps |
 | `hartreefock_anharmonic` | `--anharmonic` | [VPT2, VCI, resonances and hot bands](HartreeFock/AnharmonicTests.cpp), [force fields](HartreeFock/AnharmonicFieldTests.cpp) for water, HD⁺ and MP2 HeH⁺ |
 | `hartreefock_emission` | `--emission` | CIS phase and root following, excited totals and analytical gradients against numerical and independent references |
 | `hartreefock_properties` | `--properties` | Job dispatch, MP2 IR, unit changes, water IR and vibronic bands, hydrogen fluoride cutoffs and fitted line positions, LiH band maxima, mass changes and cancellation |
@@ -80,7 +80,21 @@ the boundary regression. The other existing CTest groups use `--ci`, `--mrpt2`,
 For examples see [structure and derivatives](STRUCTURE.md), [relativistic
 corrections](RELATIVITY.md) and [vibrations and emission](VIBRATIONS.md).
 
+The optional [dense and Davidson–Liu benchmark](tests/dl_benchmark/README.md)
+compares elapsed time and peak process memory for matched roots. Build the
+`hartreefock_dl_benchmark` target explicitly to run it. The
+[larger electronic sweeps](tests/dl_benchmark/scale.md) use the opt-in
+`hartreefock_electronic_scale` and `hartreefock_eom_scale` targets to
+measure the crossovers used by Automatic.
+The [VCI and radial DVR calibration](tests/dl_benchmark/vibrational_scale.md)
+uses the original `hartreefock_dl_benchmark` target. Run
+`python -B tests/dl_benchmark/vibrational_scale.py --check --verify-solves`
+to check the stored choices against the compiled policy and compare the
+Automatic spectra with fresh dense results.
+
 ### Exercise the Windows dialogs
+
+Run `python -B tests/cis_spectrum_smoke.py` after building the x64 Release application to check the solver controls for CIS, CIS(D), UCIS, UCIS(D), TDHF, UTDHF, guided ΔSCF, NOCI and EOM seeds. It checks saved preferences, full-spectrum fallback and replot. Run the GUI tests one at a time because they share a test profile. The numerical `hartreefock_boundary` and `hartreefock_ci` groups check dense and Davidson results, selection limits, stability, zero modes, cancellation and corrected state ordering. For a larger water calculation, run `./tests/x64/Release/HartreeFockNumericsTests.exe ./HartreeFock/sto3g.txt --diffuse-water`.
 
 The native GUI build copies [hydrogen-et.nw](HartreeFock/hydrogen-et.nw) alongside the executable with the other basis files. Keep this file when distributing the application. To exercise the [hydrogen Lyman preset](README.md#hydrogen-lyman-series), run `python tests/hydrogen_spectrum_smoke.py` from the repository root in an interactive Windows session after building the x64 Release application. Pass a different executable path as the first argument if needed.
 
@@ -88,7 +102,7 @@ The hydrogen test sets `HARTREEFOCK_TEST_PROFILE` for its child process to keep 
 
 After building the native x64 Release solution, run `python tests/property_dialog_smoke.py` from the repository root in an interactive Windows session. The test launches a separate copy of the application in the GUI test profile with zero extra diffuse layers. It checks derivative sensitivity, radial scan recovery, spin weights, cutoff replots, main charts, export, cancellation and retention of results. It uses Python's standard library. Pass a different executable path as the first argument if needed. Run the property and hydrogen smoke tests sequentially because they share the test profile.
 
-The [Windows smoke test](tests/property_dialog_smoke.py) exercises the correlated dipole choices, field step, harmonic intensity units, rotor parameters and mode overrides, DVR fit comparison, **Show in main chart**, **Replot main spectrum**, and restoring the previous chart. It also checks recovery from an oversized anharmonic basis, VPT2 and VCI replots, water hot bands, saved settings and changes that require a new force field. It uses Windows `PrintWindow` to render its own document view off screen and checks for the plotted series in bright, dark and restored views. No desktop screenshot is needed.
+The [Windows smoke test](tests/property_dialog_smoke.py) exercises the CIS surface and spin–orbit parent solvers, correlated dipole choices, field step, harmonic intensity units, rotor parameters and mode overrides, DVR fit comparison, **Show in main chart**, **Replot main spectrum**, and restoring the previous chart. It switches DVR solvers on saved radial IR and emission curves. It also checks recovery from an oversized anharmonic basis, VPT2 and VCI replots, partial VCI warnings, water hot bands, saved settings and changes that require a new force field. It uses Windows `PrintWindow` to render its own document view off screen and checks for the plotted series in bright, dark and restored views. No desktop screenshot is needed.
 
 ### Regenerate the Phase 5 reference values
 
@@ -312,11 +326,14 @@ OpenMolcas within 10⁻⁷ hartree.
 
 After the Release build, the following optional test exercises the 97-function
 water case with two additional diffuse layers on d-aug-cc-pVDZ. It checks RHF
-convergence and the first two bright bands in CIS, TDHF and CIS(D). Allow a
-few minutes for the two-electron integrals.
+convergence and the first two bright bands in CIS, TDHF and CIS(D). It also
+compares the lowest five triplet CIS energies with a dense solve of all 460
+spatial excitations. Allow a few minutes for the two-electron integrals.
 
 ```powershell
 ./build-cmake/HartreeFock/Release/hartreefock_boundary_tests.exe ./HartreeFock/sto3g.txt --diffuse-water
 ```
 
-The native `HartreeFockNumericsTests.exe` accepts the same arguments.
+The native `HartreeFockNumericsTests.exe` accepts the same arguments. Use
+`--delta-cis-water` for the separate 61-orbital water check of guided ΔSCF
+roots, spin-adapted dipoles and singlet estimates in both SCF bases.

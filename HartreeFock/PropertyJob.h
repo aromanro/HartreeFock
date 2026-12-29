@@ -3,6 +3,8 @@
 #include "Relativity.h"
 #include "Phosphorescence.h"
 #include "Anharmonic.h"
+#include <array>
+#include <optional>
 
 namespace HartreeFock {
     enum class PropertyTask { Energy, Derivatives, Optimize, Infrared, SpinOrbit, Relaxation,
@@ -59,6 +61,7 @@ namespace HartreeFock {
         RotorModel rotor;
         RadialModel radialModel = RadialModel::DVR;
         AnharmonicOptions anharmonic;
+        Spectral::CISAlgorithm radialAlgorithm = Spectral::CISAlgorithm::Automatic;
     };
     struct MolecularBands {
         // Vibrational overlap sums before energy filtering, independent of display thresholds.
@@ -77,6 +80,8 @@ namespace HartreeFock {
         bool radialCutoffWarning = false;
         std::optional<RadialFit> radialFit;
         std::optional<AnharmonicSpectrum> anharmonic;
+        // Actual solvers after any retries, lower surface first.
+        std::optional<std::array<Spectral::CISAlgorithm,2>> radialEmissionAlgorithms;
     };
 
     PropertyResult CalculateProperties(const PropertyJob&, const std::atomic_bool* cancel=nullptr,

@@ -59,6 +59,8 @@
     <ClCompile Include="HFDerivatives.cpp" />
     <ClCompile Include="MP2Dipole.cpp" />
     <ClCompile Include="CISGeometry.cpp" />
+    <ClCompile Include="CISRoots.cpp" />
+    <ClCompile Include="TDHFDavidson.cpp" />
     <ClCompile Include="Relativity.cpp" />
     <ClCompile Include="SpinInteraction.cpp" />
     <ClCompile Include="EnergySurface.cpp" />
@@ -67,6 +69,7 @@
     <ClCompile Include="AnharmonicField.cpp" />
     <ClCompile Include="Anharmonic.cpp" />
     <ClCompile Include="Vibronic.cpp" />
+    <ClCompile Include="RadialDVR.cpp" />
     <ClCompile Include="Relaxation.cpp" />
     <ClCompile Include="Phosphorescence.cpp" />
     <ClCompile Include="PropertyJob.cpp" />
@@ -139,6 +142,7 @@
     <ClInclude Include="RelativityDetail.h" />
     <ClInclude Include="EnergySurface.h" />
     <ClInclude Include="Vibrations.h" />
+    <ClInclude Include="RadialDVR.h" />
     <ClInclude Include="Anharmonic.h" />
     <ClInclude Include="Relaxation.h" />
     <ClInclude Include="Phosphorescence.h" />
@@ -164,6 +168,7 @@
     <ClInclude Include="CCEquations.h" />
     <ClInclude Include="SpinOrbitalCCSD.h" />
     <ClInclude Include="EOMCCSD.h" />
+    <ClInclude Include="EOMCISGuess.h" />
     <ClInclude Include="EOMDavidson.h" />
     <ClInclude Include="EOMTriples.h" />
     <ClInclude Include="CCTriples.h" />
@@ -176,6 +181,9 @@
     <ClInclude Include="OccupationTracking.h" />
     <ClInclude Include="CISInitialGuess.h" />
     <ClInclude Include="CISRoots.h" />
+    <ClInclude Include="ElectronicSolverPolicy.h" />
+    <ClInclude Include="VibrationalSolverPolicy.h" />
+    <ClInclude Include="TDHFDavidson.h" />
     <ClInclude Include="DeltaSCF.h" />
     <None Include="HartreeFockBuild.props" />
   </ItemGroup>

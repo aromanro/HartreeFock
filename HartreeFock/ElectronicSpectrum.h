@@ -22,16 +22,23 @@ namespace Spectral {
     // Values are stored in the user's spectrum preferences.
     enum class SpectrumUnit { ElectronVolt, Nanometer, InverseCentimeter, Terahertz, HartreeEnergy, Count };
 
+    // Shared solver preference for CIS parents, TDHF, CIS seeds and VCI.
+    enum class CISAlgorithm { Automatic, Dense, Davidson };
+
     // Select positive roots in ascending energy order, including dark states.
     // Zero disables each limit independently. CIS(D) selects the parent CIS roots.
     struct ExcitationLimits {
         int maxStates = 0;
         double cutoffEV = 0.;
+        CISAlgorithm cisAlgorithm = CISAlgorithm::Automatic;
 
         void validate() const
         {
             if (maxStates < 0 || !std::isfinite(cutoffEV) || cutoffEV < 0.)
                 throw std::invalid_argument("Excitation limits must be finite and nonnegative");
+            if (cisAlgorithm != CISAlgorithm::Automatic && cisAlgorithm != CISAlgorithm::Dense &&
+                cisAlgorithm != CISAlgorithm::Davidson)
+                throw std::invalid_argument("Unknown excitation solver");
         }
 
         bool allows(std::size_t alreadySelected, double energyHartree) const
@@ -172,6 +179,9 @@ namespace Spectral {
         double fwhmHartree = 0.;
 
         SpectrumReference reference;
+        // Actual CIS or TDHF solver. For guided or EOM runs this describes
+        // the CIS seeds only. Automatic means no such solve was needed.
+        CISAlgorithm cisAlgorithm = CISAlgorithm::Automatic;
     };
 
     // Integrated weights can be IR intensities, photon rates, or other observables.

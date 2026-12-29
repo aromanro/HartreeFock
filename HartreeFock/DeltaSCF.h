@@ -27,6 +27,7 @@ namespace HartreeFock {
 
         // Project both states onto S = |M_S| for intensities only.
         bool spinAdaptDipole = false;
+        Spectral::CISAlgorithm cisAlgorithm = Spectral::CISAlgorithm::Automatic;
     };
 
     struct DeltaSCFResult {
@@ -64,6 +65,7 @@ namespace HartreeFock {
         bool alpha = true;
         int hole = -1, particle = -1;
         double cisPairWeight = 0., cisEnergyHartree = 0.;
+        Spectral::CISAlgorithm cisAlgorithm = Spectral::CISAlgorithm::Automatic;
     };
 
     // Returns the ground determinant followed by the requested targets in order.

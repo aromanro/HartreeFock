@@ -226,8 +226,9 @@ namespace HartreeFock {
             }
             if (s.method==PostHFMethod::CIS) {
                 next.cis=EvaluateCISGeometry(dynamic_cast<RestrictedHartreeFock&>(hf), s.root,
-                    old ? &old->cis.value() : nullptr);
+                    old ? &old->cis.value() : nullptr, s.cisAlgorithm);
                 const auto& cis=*next.cis;
+                p.cisAlgorithm=cis.cisAlgorithm;
                 p.gapHartree=cis.gapHartree;
                 p.totalHartree+=cis.gapHartree;
                 p.root=cis.root;

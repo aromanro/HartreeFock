@@ -1,6 +1,7 @@
 #pragma once
 
 #include "HartreeFockEigenABI.h"
+#include "ElectronicSpectrum.h"
 #include "HFDerivatives.h"
 #include "Molecule.h"
 #include "PostHF.h"
@@ -35,6 +36,7 @@ namespace HartreeFock {
         bool allowReferenceDipole = false; // opt in to HF/parent dipoles on corrected surfaces
         DipoleMethod dipoleMethod = DipoleMethod::Default; // explicit correlated model takes precedence
         double fieldStep = .001; // atomic units, independent of the Cartesian step
+        Spectral::CISAlgorithm cisAlgorithm = Spectral::CISAlgorithm::Automatic;
     };
 
     enum class DipoleSource { Unavailable, HF, CI, ReferenceHF, ParentCI, FiniteField, RelaxedMP2 };
@@ -60,6 +62,7 @@ namespace HartreeFock {
         // A trial never mutates its parent. Commit by retaining the returned point.
         std::shared_ptr<const SurfaceAnchor> anchor;
         FieldDiagnostics field;
+        Spectral::CISAlgorithm cisAlgorithm = Spectral::CISAlgorithm::Automatic; // actual solver at this point
     };
 
     Eigen::VectorXd CoordinatesBohr(const Systems::Molecule&);

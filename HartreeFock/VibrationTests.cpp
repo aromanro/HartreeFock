@@ -1,4 +1,6 @@
 #include "Vibrations.h"
+#include "VibrationalSolverPolicy.h"
+#include "RadialDVR.h"
 #include "EnergySurface.h"
 #include "RestrictedHartreeFock.h"
 #include <filesystem>
@@ -317,8 +319,81 @@ namespace {
         mustReject([&]{ CompareBands(absorb,emit,Shape::Gaussian,0.); },"Zero-width band comparison");
     }
 
+    void vibrationalSolverSelection()
+    {
+        using Solver=Spectral::CISAlgorithm;
+        const auto automatic=Solver::Automatic, dense=Solver::Dense, dl=Solver::Davidson;
+        auto vci=[&](int k, int n) {
+            require(automaticVCIThreshold(k)==n && selectVCIAlgorithm(n-1,k,automatic)==dense &&
+                selectVCIAlgorithm(n,k,automatic)==dl,"VCI preview or dispatch at crossover");
+        };
+        vci(2,64); vci(5,80); vci(10,128); vci(20,240); vci(40,464); vci(60,601);
+        auto dvr=[&](int k, int n, bool probe=false) {
+            require(automaticRadialThreshold(k,probe)==n && selectRadialAlgorithm(n-1,k,automatic,probe)==dense &&
+                selectRadialAlgorithm(n,k,automatic,probe)==dl,"Radial preview or dispatch at crossover");
+        };
+        dvr(1,112); dvr(2,144); dvr(4,188); dvr(5,208); dvr(5,224,true);
+        dvr(10,352); dvr(20,576); dvr(64,1216); dvr(96,1600); dvr(128,1984); dvr(256,2049);
+        require(!automaticVCIThreshold(0) && selectVCIAlgorithm(165,0,automatic)==dense &&
+            selectVCIAlgorithm(165,165,dl)==dense && selectVCIAlgorithm(165,10,dense)==dense &&
+            selectVCIAlgorithm(165,20,dl)==dl && selectVCIAlgorithm(680,600,automatic)==dl &&
+            selectRadialAlgorithm(512,512,dl)==dense && selectRadialAlgorithm(128,5,dl)==dl &&
+            selectRadialAlgorithm(512,5,dense)==dense && selectRadialAlgorithm(2049,300,automatic)==dl,
+            "Vibrational selection lost a complete request, override or dense limit");
+    }
+
+    void radialRecovery()
+    {
+        using Solver=Spectral::CISAlgorithm;
+        const auto automatic=Solver::Automatic, dense=Solver::Dense, dl=Solver::Davidson;
+        const auto stall=[] { throw CI::DavidsonConvergenceError("Iteration limit"); };
+        // Simulate a late probe failure independently of platform-specific
+        // numerical roundoff. Recovery must start the whole band again.
+        int attempts=0;
+        const auto recovered=DVR::withRecovery(maxDenseRadialPoints,automatic,nullptr,[&](Solver method) {
+            ++attempts;
+            const auto used=selectRadialAlgorithm(maxDenseRadialPoints,5,method,true);
+            require(DVR::tryProbe(maxDenseRadialPoints,method,nullptr,[&] { if (used==dl) stall(); }),
+                "Automatic discarded a recoverable cutoff probe");
+            return used;
+        });
+        require(recovered==dense && attempts==2,"Automatic did not retry the full radial band densely");
+        for (auto method : {dl,automatic}) {
+            const int n=maxDenseRadialPoints+int(method==automatic);
+            require(!DVR::tryProbe(n,method,nullptr,stall),"Unavailable radial probe reported as complete");
+            try {
+                DVR::withRecovery(n,method,nullptr,[&](Solver choice) {
+                    if (choice==method) stall();
+                });
+                throw std::runtime_error("Forced or oversized radial job retried densely");
+            } catch (const CI::DavidsonConvergenceError&) {}
+        }
+        require(!DVR::tryProbe(256,automatic,nullptr,[] { throw std::length_error("Probe workspace"); }),
+            "Optional radial probe exhausted the workspace");
+        struct InvalidResidual : std::runtime_error { using std::runtime_error::runtime_error; };
+        try {
+            DVR::withRecovery(256,automatic,nullptr,[&](Solver method) {
+                if (method==automatic)
+                    DVR::tryProbe(256,method,nullptr,[] { throw InvalidResidual("Failed residual check"); });
+            });
+            throw std::runtime_error("Radial probe concealed a failed physical residual check");
+        } catch (const InvalidResidual&) {}
+        std::atomic_bool stop{false};
+        bool cancelled=false;
+        attempts=0;
+        try {
+            DVR::withRecovery(256,automatic,&stop,[&](Solver method) {
+                ++attempts;
+                DVR::tryProbe(256,method,&stop,[&] { stop=true; stall(); });
+            });
+        } catch (const CI::DavidsonConvergenceError&) { throw; }
+        catch (const std::runtime_error&) { cancelled=true; }
+        require(cancelled && attempts==1,"Cancelled radial probe restarted the band");
+    }
+
     void radialTests()
     {
+        using Spectral::CISAlgorithm;
         constexpr double mass = 1000., omega = .01, shift = .4;
         const auto curve = [&](int n, double span) {
             DiatomicCurve c;
@@ -361,12 +436,111 @@ namespace {
             require(cold.size() == 1 && std::abs(cold[0].weight - 1./mass) < 1.e-5 &&
                 cold[0].energyHartree > omega, "Signed radial dipole and centrifugal term");
         }
+        // Even and odd DST lengths, including a prime number of intervals.
+        // Compare eigenvectors up to a sign on an asymmetric rotating surface.
+        for (int points : {62, 129, 158, 257}) {
+            auto c = curve(points,3.);
+            c.lowerHartree.array() += .004*(c.radiiBohr.array()-4.).cube();
+            auto solve = [&](CISAlgorithm algorithm) {
+                return SolveRadial(c.radiiBohr,c.lowerHartree,mass,5,7,nullptr,1.e-6,algorithm);
+            };
+            const auto dense = solve(CISAlgorithm::Dense);
+            const auto direct = solve(CISAlgorithm::Davidson);
+            const auto automatic = solve(CISAlgorithm::Automatic);
+            // Endpoints are walls. With five requested levels the 156-point
+            // interior is still dense, but the 255-point interior is iterative.
+            const bool iterative = points-2>=automaticRadialThreshold(5);
+            require(dense.algorithm==CISAlgorithm::Dense && !dense.products &&
+                direct.algorithm==CISAlgorithm::Davidson && direct.products>0 &&
+                automatic.algorithm==(iterative ? CISAlgorithm::Davidson : CISAlgorithm::Dense) &&
+                (automatic.products>0)==iterative &&
+                automatic.energiesHartree.isApprox(dense.energiesHartree,1.e-11),
+                "Radial eigensolver selection");
+            require((dense.energiesHartree-direct.energiesHartree).norm()<1.e-11 &&
+                (direct.edgeProbability-dense.edgeProbability).norm()<1.e-12 &&
+                (RadialOverlaps(dense,direct).cwiseAbs()-MatrixXd::Identity(5,5)).norm()<1.e-9 &&
+                (RadialOverlaps(direct,direct)-MatrixXd::Identity(5,5)).norm()<1.e-12,
+                "Radial Davidson energies, tails or wavefunctions differ from dense DVR");
+        }
+        // The lowest tunnel doublet is indistinguishable in double precision.
+        // A ground-state-only solve must return the same even wavefunction
+        // as a solve containing both members, including on an iterative-only grid.
+        for (int points : {257, 258, 2051}) {
+            const auto symmetric = curve(points,3.);
+            const auto& r = symmetric.radiiBohr;
+            const VectorXd well = .1*((r.array()-4.).square()-1.).square();
+            const auto single = SolveRadial(r,well,4000.,1,0,nullptr,1.e-6,CISAlgorithm::Davidson);
+            const auto pair = SolveRadial(r,well,4000.,2,0,nullptr,1.e-6,CISAlgorithm::Davidson);
+            auto checkParity = [&](const RadialLevels& levels) {
+                const auto psi = levels.wavefunctions.col(0);
+                require((psi-psi.reverse()).norm()<1.e-8 &&
+                    std::abs(std::abs(RadialOverlaps(single,levels)(0,0))-1.)<1.e-10,
+                    "Unresolved DVR doublet changed the ground-state Franck-Condon factor");
+                if (levels.wavefunctions.cols()>1) {
+                    const auto excited = levels.wavefunctions.col(1);
+                    require((excited+excited.reverse()).norm()<1.e-8,
+                        "Unresolved DVR doublet has the wrong excited-state parity");
+                }
+            };
+            checkParity(single);
+            checkParity(pair);
+            if (points<=maxDenseRadialPoints+2) {
+                checkParity(SolveRadial(r,well,4000.,2,0,nullptr,1.e-6,CISAlgorithm::Dense));
+                // A tiny tilt splits the doublet and localizes the ground state.
+                // Its small gap alone must not trigger a parity rotation.
+                const VectorXd tilted = well.array()+1.e-9*(r.array()-4.);
+                const auto ref = SolveRadial(r,tilted,4000.,2,0,nullptr,1.e-6,CISAlgorithm::Dense);
+                const auto localized = SolveRadial(r,tilted,4000.,2,0,nullptr,1.e-6,CISAlgorithm::Davidson);
+                require(localized.wavefunctions.col(0).tail(points/2).squaredNorm()*(r[1]-r[0])<1.e-8 &&
+                    std::abs(std::abs(RadialOverlaps(ref,localized)(0,0))-1.)<1.e-8,
+                    "DVR imposed reflection symmetry on a tilted well");
+            }
+        }
+        // Scaling both kinetic and potential energy must leave the wavefunctions
+        // invariant. A fixed tolerance in hartree accepts the initial Ritz vectors.
+        {
+            const auto c = curve(130,3.);
+            const auto x = c.radiiBohr.array()-4.;
+            const VectorXd potential = .05*x.square()+.000123*x.cube();
+            const auto ref = SolveRadial(c.radiiBohr,potential,mass,1,0,nullptr,1.e-6,CISAlgorithm::Dense);
+            const auto tiny = SolveRadial(c.radiiBohr,1.e-12*potential,1.e12*mass,1,0,nullptr,1.e-6,CISAlgorithm::Davidson);
+            require(std::abs(1.e12*tiny.energiesHartree[0]-ref.energiesHartree[0])<1.e-11 &&
+                std::abs(std::abs(tiny.wavefunctions.col(0).dot(ref.wavefunctions.col(0)))*
+                    (c.radiiBohr[1]-c.radiiBohr[0])-1.)<1.e-10,
+                "Radial Davidson converged prematurely at small energy scale");
+        }
+        // Two dense 16384-square arrays alone would exceed 4 GB.
+        const auto fine = curve(maxRadialGridPoints,3.);
+        const auto large = SolveRadial(fine.radiiBohr,fine.lowerHartree,mass,4);
+        require(large.algorithm==CISAlgorithm::Davidson && large.products>0 &&
+            large.wavefunctions.rows()==maxRadialGridPoints &&
+            std::abs(large.energiesHartree[3]+3.-3.5*omega)<1.e-10 &&
+            std::abs(RadialOverlaps(large,large)(0,0)-1.)<1.e-11,
+            "Large matrix-free sine DVR harmonic oscillator");
+        mustReject([&] { SolveRadial(fine.radiiBohr,fine.lowerHartree,mass,4,0,nullptr,1.e-6,CISAlgorithm::Dense); },
+            "Radial dense grid limit");
+        const auto huge = curve(maxRadialGridPoints+1,3.);
+        mustReject([&] { SolveRadial(huge.radiiBohr,huge.lowerHartree,mass,1); }, "Radial grid limit");
         // The extra probes must predict the effects of three separate
         // extensions without changing the displayed lines or partition.
         auto c = curve(61,3.);
         c.permanentDipole.array() += .5*(c.radiiBohr.array()-4.).square();
         RadialDiagnostics d;
         const auto band = RadialInfrared(c,mass,2,1,1,2000.,nullptr,1.,3.,&d);
+        RadialDiagnostics comparison;
+        const auto iterative = RadialInfrared(c,mass,2,1,1,2000.,nullptr,1.,3.,&comparison,nullptr,CISAlgorithm::Davidson);
+        require(comparison.algorithm==CISAlgorithm::Davidson && comparison.products>0 &&
+            comparison.jCheckComplete && comparison.levelCheckComplete &&
+            std::abs(comparison.nextJRatio-d.nextJRatio)<1.e-10 &&
+            std::abs(comparison.nextVRatio-d.nextVRatio)<1.e-10 &&
+            std::abs(comparison.nextLevelWeight-d.nextLevelWeight)<1.e-13 &&
+            comparison.secondLevelWeight && d.secondLevelWeight &&
+            std::abs(*comparison.secondLevelWeight-*d.secondLevelWeight)<1.e-13 && iterative.size()==band.size(),
+            "Iterative radial cutoff probes");
+        for (size_t i=0;i<band.size();++i)
+            require(std::abs(iterative[i].energyHartree-band[i].energyHartree)<1.e-11 &&
+                std::abs(iterative[i].weight-band[i].weight)<1.e-13,
+                "Iterative radial weights or frequencies");
         const auto moreJ = RadialInfrared(c,mass,2,1,3,2000.,nullptr,1.,3.);
         const auto moreV = RadialInfrared(c,mass,3,2,1,2000.,nullptr,1.,3.);
         const auto moreLevels = RadialInfrared(c,mass,3,1,1,2000.,nullptr,1.,3.);
@@ -405,10 +579,17 @@ namespace {
         mustReject([&]{ RadialInfrared(c,mass,2,1,1,0.,nullptr,-1.,1.); }, "Negative radial spin weight");
         std::atomic_bool stop{true};
         mustReject([&]{ RadialInfrared(c,mass,2,1,1,300.,&stop,1.,1.,&d); }, "Radial cancellation");
+        mustReject([&]{ SolveRadial(c.radiiBohr,c.lowerHartree,mass,2,0,&stop,1.e-6,CISAlgorithm::Davidson); },
+            "DVR Davidson cancellation");
+        mustReject([&]{ SolveRadial(c.radiiBohr,c.lowerHartree,mass,2,0,nullptr,1.e-6,CISAlgorithm(55)); },
+            "Invalid radial solver");
         const auto narrow = curve(61,1.4);
         const auto clipped = RadialInfrared(narrow,mass,2,1,0,300.,nullptr,1.,1.,&d);
         require(clipped.size()==1 && !d.levelCheckComplete && d.jCheckComplete,
             "Clipped diagnostic level invalidated a valid radial band");
+        const auto checkClipped = RadialInfrared(narrow,mass,2,1,0,300.,nullptr,1.,1.,&d,nullptr,CISAlgorithm::Davidson);
+        require(checkClipped.size()==1 && !d.levelCheckComplete && d.jCheckComplete,
+            "Iterative clipped diagnostic rejected a valid band");
         // A double well with a nearly degenerate J=1 pair. The outer wall
         // admits both levels at J=0,1 but fails for the J=2 population probe.
         auto shallow = curve(61,3.);
@@ -420,10 +601,14 @@ namespace {
             "Unavailable J probe discarded a valid line or the partial population check");
         auto bad = curve(61,.5);
         mustReject([&] { SolveRadial(bad.radiiBohr,bad.lowerHartree,mass,4); }, "Clipped turning points");
+        mustReject([&] { SolveRadial(bad.radiiBohr,bad.lowerHartree,mass,4,0,nullptr,1.e-6,CISAlgorithm::Davidson); },
+            "Iterative clipped turning points");
         bad = curve(9,3.);
         // A sampled delta-like state passes the spatial tail check alone
         // with an edge probability below 3e-7 but misses the ZPE by 47%.
         mustReject([&] { SolveRadial(bad.radiiBohr,bad.lowerHartree,mass,1); }, "Unresolved DVR grid");
+        mustReject([&] { SolveRadial(bad.radiiBohr,bad.lowerHartree,mass,1,0,nullptr,1.e-6,CISAlgorithm::Davidson); },
+            "Iterative unresolved DVR grid");
         auto compact = curve(25,3.);
         auto small = SolveRadial(compact.radiiBohr,compact.lowerHartree,mass,1);
         require(std::abs(small.energiesHartree[0]+3.-.005) < 1.e-8, "Resolved small DVR grid");
@@ -571,6 +756,8 @@ void runVibrationTests(const std::filesystem::path& sto)
         lih.intensities[0] > 1.e-8, "H2 curvature, dark H2 or bright LiH");
     modeCounts();
     rotationalTests(lih);
+    vibrationalSolverSelection();
+    radialRecovery();
     radialTests();
     vibronicTests(lih);
     scanTests(basis);

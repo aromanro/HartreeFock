@@ -1,6 +1,7 @@
 #include "RelativityDetail.h"
 #include "CIDetail.h"
 #include "CITracking.h"
+#include "CISRoots.h"
 #include "RestrictedConfigurationIInteractionSingles.h"
 #include <Eigen/Eigenvalues>
 #include <algorithm>
@@ -525,16 +526,49 @@ namespace HartreeFock {
     SpinOrbitResult CalculateCISSpinOrbit(const RestrictedHartreeFock& hf, const SpinOrbitOptions& options)
     {
         CI::check(&hf.terminate);
-        RelativityDetail::validateReference(hf,limit(options));
+        Spectral::ExcitationLimits{options.cisRootsPerSpin,0.,options.cisAlgorithm}.validate();
+        const auto budget = limit(options);
+        const auto* mol = hf.integralsRepository.getMolecule();
+        if (!mol) throw std::invalid_argument("Missing CIS SOC reference");
+        // The derivative kernels cache Boys tables by argument. Bound their
+        // number by unordered primitive pairs times nuclear centers, allowing
+        // for the map nodes, vectors and the nuclear recurrence matrices.
+        const double primitives = mol->CountNumberOfGaussians();
+        const double order = 1.+mol->GetMaxAngularMomentum();
+        auto cartesian = [](double l) { return (l+1.)*(l+2.)*(l+3.)/6.; };
+        const double scratch = .5*primitives*(primitives+1.)*mol->atoms.size()*(128.+16.*(2.*order+2.))
+            + 3.*sizeof(double)*cartesian(2.*order)*cartesian(order);
+        CI::checkedBytes(scratch+64.*hf.numberOfOrbitals*hf.numberOfOrbitals,budget);
+        RelativityDetail::validateReference(hf,budget);
         const int k = hf.numberOfOrbitals, occ = hf.nrOccupiedLevels;
         const auto space = RelativityDetail::cisSpace(k,occ);
         const double pairs = double(occ)*(k-occ);
-        const double tensor = 192.*std::pow(double(k),4)+128.*k*k+80.*pairs*pairs;
-        auto checkWindow = [&](double n) {
-            return preflight(options,n,tensor+(n+3.)*2.*pairs*(192.+8.*occ));
+        if (pairs > (std::numeric_limits<int>::max)())
+            throw std::length_error("CIS SOC excitation space too large");
+        const int dimension = static_cast<int>(pairs);
+        const int requested = options.cisRootsPerSpin ? (std::min)(dimension,options.cisRootsPerSpin) : dimension;
+        // Both AO cache settings leave a completed AO table on the HF object.
+        // Init uses a pair-by-pair half transform and a single packed spatial
+        // block shared by the spin view, with no active-space tensor. Allow
+        // extra space for the spin Fock matrix and AO/MO property matrices.
+        const double tensor = CI::transformWorkspace(k,0)+128.*k*k+scratch;
+        // The two parent solves run in sequence. Allow space for the larger
+        // solver and recheck both limits whenever a cluster extends a window.
+        double solverBytes = 0.;
+        auto reserveSolver = [&](int window, CISRoots::Channel channel) {
+            const bool dense = CISRoots::useDense(dimension,window,options.cisAlgorithm,false,channel);
+            const double bytes = dense
+                ? 80.*pairs*pairs : CI::davidsonWorkspace(dimension,window)+3.*pairs*sizeof(double);
+            solverBytes = (std::max)(solverBytes,bytes);
+            return dense;
         };
-        checkWindow(1.+4.*(options.cisRootsPerSpin ?
-            (std::min)(pairs,double(options.cisRootsPerSpin)) : pairs));
+        auto checkWindow = [&](double n) {
+            return preflight(options,n,tensor+solverBytes+(n+3.)*2.*pairs*(192.+8.*occ));
+        };
+        const int initial = requested+(requested<dimension);
+        reserveSolver(initial,CISRoots::Channel::Singlet);
+        reserveSolver(initial,CISRoots::Channel::Triplet);
+        checkWindow(1.+4.*requested);
         RestrictedConfigurationIInteractionSingles cis(&hf);
         const auto excitations = cis.getSpatialExcitations();
         if (excitations.size() != std::size_t(pairs) || !cis.Init())
@@ -549,23 +583,59 @@ namespace HartreeFock {
         states.append({{reference,1.}},{0,0,0,hf.GetTotalEnergy()});
         int parent = 1;
         std::size_t workspace = 0;
+        std::array<Spectral::CISAlgorithm,2> algorithms;
         for (int spin : {0,2}) {
-            CI::check(states.stop);
-            const MatrixXd a = spin ? cis.getSpinAdaptedCISTriplet() : cis.getSpinAdaptedCISSinglet();
-            if (!a.allFinite() || !a.isApprox(a.transpose(),1.e-10))
-                throw std::runtime_error("Invalid CIS Hamiltonian");
-            Eigen::SelfAdjointEigenSolver<MatrixXd> roots((a+a.transpose())*.5);
-            if (roots.info() != Eigen::Success || !roots.eigenvalues().allFinite() ||
-                !(roots.eigenvalues().minCoeff() > 1.e-10))
-                throw std::runtime_error("CIS SOC requires stable, positive singlet and triplet gaps");
-            const int take = completeWindow(roots.eigenvalues(),options.cisRootsPerSpin,options.clusterHartree);
-            const double n = states.components.size()+double(take)*(spin+1);
-            workspace = checkWindow(n);
+            // A guard root distinguishes a complete multiplet from a split
+            // one. Each spin channel can require a different number of roots.
+            const double other = states.components.size()+(spin ? 0. : 3.*requested);
+            int take = requested;
+            MatrixXd a;
+            auto solve = [&]() -> CISRoots {
+                for (int window=initial;;) {
+                    CI::check(states.stop);
+                    const auto channel = spin ? CISRoots::Channel::Triplet : CISRoots::Channel::Singlet;
+                    bool dense = reserveSolver(window,channel);
+                    checkWindow(other+double(take)*(spin+1));
+                    // A change to dense must pass the SOC workspace check
+                    // before allocating a matrix in either spin channel.
+                    const Spectral::ExcitationLimits limits{window,0.,Spectral::CISAlgorithm::Davidson};
+                    auto getRoots = [&]() -> CISRoots {
+                        if (!dense) {
+                            try {
+                                return spin ? cis.tripletRoots(limits) : cis.singletRoots(limits);
+                            } catch (const CI::DavidsonConvergenceError&) {
+                                CI::check(states.stop);
+                                if (options.cisAlgorithm != Spectral::CISAlgorithm::Automatic ||
+                                    dimension >= denseCISLimit) throw;
+                                dense = reserveSolver(dimension,channel);
+                                checkWindow(other+double(take)*(spin+1));
+                            }
+                        }
+                        a = spin ? cis.getSpinAdaptedCISTriplet() : cis.getSpinAdaptedCISSinglet();
+                        return CISRoots(a,channel);
+                    };
+                    auto roots = getRoots();
+                    const auto& gaps = roots.eigenvalues();
+                    if (!(gaps[0] > 1.e-10))
+                        throw std::runtime_error("CIS SOC requires stable, positive singlet and triplet gaps");
+                    // Keep the boundary inclusive across eigensolvers, even
+                    // when the user requests only exact degeneracies.
+                    const double rounding = 1.e-12*(std::max)(1.,gaps[requested-1]);
+                    take = completeWindow(gaps,requested,options.clusterHartree+rounding);
+                    workspace = checkWindow(other+double(take)*(spin+1));
+                    if (dense || take < window) return roots;
+                    window += (std::min)(window,dimension-window);
+                }
+            };
+            const auto roots = solve();
+            algorithms[spin/2] = roots.algorithm;
             for (int j = 0; j < take; ++j) {
                 CI::check(states.stop);
                 const auto x = roots.eigenvectors().col(j);
                 const double gap = roots.eigenvalues()[j];
-                if (!((a*x-gap*x).norm() <= 1.e-9*(1.+gap)))
+                // Davidson already recomputes each physical residual at
+                // 1e-11 Ha using the matrix-free action.
+                if (a.size() && !((a*x-gap*x).norm() <= 1.e-9*(1.+gap)))
                     throw std::runtime_error("CIS parent residual too large");
                 Expansion root;
                 for (int i = 0; i < int(excitations.size()); ++i) {
@@ -580,6 +650,9 @@ namespace HartreeFock {
                 states.multiplet(root,{parent++,spin,0,hf.GetTotalEnergy()+gap});
             }
         }
-        return contract(hf,hf.C,space,states,options,workspace);
+        auto result = contract(hf,hf.C,space,states,options,workspace);
+        result.singletAlgorithm = algorithms[0];
+        result.tripletAlgorithm = algorithms[1];
+        return result;
     }
 }

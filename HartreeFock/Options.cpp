@@ -5,7 +5,6 @@
 #include "BasisSets.h"
 #include "Basis.h"
 #include "ChemUtils.h"
-#include "ElectronicSpectrum.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -263,6 +262,9 @@ void Options::Load()
 		const UINT value = theApp.GetProfileInt(L"options", key, 0);
 		return value <= INT_MAX ? static_cast<int>(value) : 0;
 	};
+	const auto cisAlgorithm = theApp.GetProfileInt(L"options", L"SpectrumCISAlgorithm", 0);
+	spectrumCISAlgorithm = cisAlgorithm <= static_cast<UINT>(Spectral::CISAlgorithm::Davidson)
+		? static_cast<Spectral::CISAlgorithm>(cisAlgorithm) : Spectral::CISAlgorithm::Automatic;
 	spectrumMaxStates = nonnegative(L"SpectrumMaxStates");
 	spectrumHoleOffset = nonnegative(L"SpectrumHoleOffset");
 	spectrumParticleOffset = nonnegative(L"SpectrumParticleOffset");
@@ -361,6 +363,7 @@ void Options::Save()
 	// Absorption spectrum
 	theApp.WriteProfileInt(L"options", L"SpectrumTarget", static_cast<int>(spectrumTarget));
 	theApp.WriteProfileInt(L"options", L"SpectrumMethod", static_cast<int>(spectrumMethod));
+	theApp.WriteProfileInt(L"options", L"SpectrumCISAlgorithm", static_cast<int>(spectrumCISAlgorithm));
 	theApp.WriteProfileInt(L"options", L"SpectrumMaxStates", spectrumMaxStates);
 	theApp.WriteProfileInt(L"options", L"SpectrumHoleOffset", spectrumHoleOffset);
 	theApp.WriteProfileInt(L"options", L"SpectrumParticleOffset", spectrumParticleOffset);

@@ -1,6 +1,9 @@
 #include "EOMCCSD.h"
+#include "EOMCISGuess.h"
+#include "ElectronicSolverPolicy.h"
 #include "EOMDavidson.h"
 #include "EOMTriples.h"
+#include "CI.h"
 #include "RestrictedHartreeFock.h"
 #include "UnrestrictedHartreeFock.h"
 
@@ -12,6 +15,83 @@
 #include <stdexcept>
 
 namespace HartreeFock {
+    CI::Eigenstates EOM::cisGuesses(const Space& s, int roots, Spectral::CISAlgorithm algorithm)
+    {
+        using Eigen::VectorXd;
+        using Eigen::MatrixXd;
+        s.check();
+        Spectral::ExcitationLimits{roots, 0., algorithm}.validate();
+        const int n = s.restricted ? s.singles / 2 : s.singles;
+        const int k = (std::min)(roots, n);
+        if (!k) return {};
+
+        // RHF uses the same interleaved spin pairs and column order as
+        // Sector::q below. Symmetry gives (aa + ab + ba + bb)/2 = aa + ab.
+        // UHF retains all spin-conserving singles in their packed order.
+        std::vector<std::pair<int,int>> pairs;
+        if (s.restricted)
+            for (int i = 0; i < s.o; i += 2)
+                for (int a = 0; a < s.v; a += 2)
+                    pairs.emplace_back(s.single(i,a)-1, s.single(i+1,a+1)-1);
+        auto interaction = [&](int row, int col) {
+            const auto& x = s.states[row];
+            const auto& y = s.states[col];
+            return s.g(s.o + x.a, y.i, x.i, s.o + y.a);
+        };
+        auto element = [&](int row, int col) {
+            const int i = s.restricted ? pairs[row].first : row;
+            const int j = s.restricted ? pairs[col].first : col;
+            double value = interaction(i, j);
+            if (s.restricted) value += interaction(i, pairs[col].second);
+            if (row == col) value += s.gaps[i];
+            return value;
+        };
+        const auto block = s.restricted ? ElectronicBlock::RestrictedSeed : ElectronicBlock::UnrestrictedSeed;
+        if (k < n && (algorithm == Spectral::CISAlgorithm::Davidson ||
+            (algorithm == Spectral::CISAlgorithm::Automatic && automaticDavidson(block,n,k)))) {
+            VectorXd diag(n);
+            for (int i = 0; i < n; ++i) {
+                s.check();
+                diag[i] = element(i,i);
+            }
+            auto apply = [&](const VectorXd& x) {
+                VectorXd y = diag.cwiseProduct(x);
+                for (int i = 0; i < n; ++i) {
+                    s.check();
+                    for (int j = i + 1; j < n; ++j) {
+                        const double h = element(i,j);
+                        y[i] += h*x[j];
+                        y[j] += h*x[i];
+                    }
+                }
+                return y;
+            };
+            try {
+                auto initial = CI::davidson(apply, diag, k, 1.e-9, CIWorkspaceLimit({}), 0, 200, {}, 1.e-10);
+                s.check();
+                return initial;
+            } catch (const CI::DavidsonConvergenceError&) {
+                s.check(); // never retry cancellation
+                if (algorithm != Spectral::CISAlgorithm::Automatic) throw;
+            }
+        }
+        // When the optional dense seed exceeds the old size cap, the EOM
+        // eigensolver still supplies its orbital-gap and random starting block.
+        if (s.singles > 1600) return {};
+        MatrixXd cis(n,n);
+        for (int i = 0; i < n; ++i) {
+            s.check();
+            for (int j = 0; j <= i; ++j) cis(i,j) = cis(j,i) = element(i,j);
+        }
+        s.check();
+        if (!cis.allFinite()) throw std::runtime_error("Non-finite EOM initial CIS matrix");
+        Eigen::SelfAdjointEigenSolver<MatrixXd> solver(cis);
+        s.check();
+        if (solver.info() != Eigen::Success || !solver.eigenvalues().allFinite() || !solver.eigenvectors().allFinite())
+            throw std::runtime_error("EOM initial CIS solve failed");
+        return {solver.eigenvalues().head(k), solver.eigenvectors().leftCols(k)};
+    }
+
     namespace {
         using Eigen::VectorXd;
         using Eigen::MatrixXd;
@@ -80,26 +160,16 @@ namespace HartreeFock {
                 return q.transpose() * x;
             }
 
-            MatrixXd guesses(const Space& s, int roots) const {
-                if (gaps.size() <= 128 || !roots || s.singles > 1600 ||
-                    double(gaps.size()) * roots > 8.e6) return {};
-                // Project the (unperturbed) CIS matrix for initial search vectors.
-                MatrixXd cis = s.gaps.head(s.singles).asDiagonal();
-                for (int k = 0; k < s.singles; ++k)
-                    for (int l = 0; l < s.singles; ++l) {
-                        const auto& x = s.states[k];
-                        const auto& y = s.states[l];
-                        cis(k, l) += s.g(s.o + x.a, y.i, x.i, s.o + y.a);
-                    }
-                if (q.rows()) {
-                    const Eigen::SparseMatrix<double> block = q.topLeftCorner(s.singles, singles);
-                    cis = (block.transpose() * cis * block).eval();
-                }
-                Eigen::SelfAdjointEigenSolver<MatrixXd> solver(cis);
-                if (solver.info() != Eigen::Success) throw std::runtime_error("EOM initial CIS solve failed");
-                const int n = (std::min)(roots, singles);
-                MatrixXd guess = MatrixXd::Zero(gaps.size(), n);
-                guess.topRows(singles) = solver.eigenvectors().leftCols(n);
+            MatrixXd guesses(const Space& s, int roots, Spectral::CISAlgorithm algorithm,
+                             Spectral::CISAlgorithm& actual) const {
+                // A wider cutoff window can switch EOM to dense. In that case
+                // keep the last CIS solver that actually supplied seeds.
+                if (!roots || EOM::usesDenseSolver(gaps.size(), roots) || double(gaps.size()) * roots > 8.e6) return {};
+                const auto initial = EOM::cisGuesses(s, roots, algorithm);
+                if (!initial.vectors.cols()) return {};
+                actual = initial.products ? Spectral::CISAlgorithm::Davidson : Spectral::CISAlgorithm::Dense;
+                MatrixXd guess = MatrixXd::Zero(gaps.size(), initial.vectors.cols());
+                guess.topRows(singles) = initial.vectors;
                 return guess;
             }
         };
@@ -205,13 +275,22 @@ namespace HartreeFock {
         // root. Never report a silently truncated spectrum at the memory cap.
         int count = limits.cutoffEV ? (std::min)(requested, 8) : requested;
         EOM::Eigenstates roots;
+        auto selection = limits;
         while (true) {
-            roots = EOM::diagonalize(right, left, sector.gaps, count, sector.guesses(s, count));
-            if (count == requested || !limits.allows(count - 1, roots.energies[count - 1])) break;
+            if (count > 1024)
+                throw std::length_error("Too many EOM states. Specify a small excited-state count.");
+            const auto seeds = sector.guesses(s, count, limits.cisAlgorithm, result.cisAlgorithm);
+            roots = EOM::diagonalize(right, left, sector.gaps, count, seeds);
+            // Different starting blocks can round the same boundary root
+            // to opposite sides of its inclusive cutoff, as in iterative CIS.
+            selection.cutoffEV = limits.cutoffEV;
+            if (limits.cutoffEV && !EOM::usesDenseSolver(dimension,count))
+                selection.cutoffEV += 1.e-12*(std::max)(1.,limits.cutoffEV);
+            if (count == requested || !selection.allows(count - 1, roots.energies[count - 1])) break;
             count = (std::min)(requested, 2 * count);
         }
         int selected = 0;
-        while (selected < count && limits.allows(selected, roots.energies[selected])) ++selected;
+        while (selected < count && selection.allows(selected, roots.energies[selected])) ++selected;
         if (!selected) return result;
 
         // A bond scan needs only the requested energy, even for a dark

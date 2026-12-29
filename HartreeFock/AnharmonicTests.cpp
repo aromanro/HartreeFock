@@ -269,6 +269,145 @@ namespace {
         }
     }
 
+    void partialVCI()
+    {
+        using Spectral::CISAlgorithm;
+        auto f=field({713.,998.,1331.});
+        f.cubicCm(0,0)=90.;
+        f.cubicCm(0,1)=f.cubicCm(0,3)=f.cubicCm(1,0)=-34.;
+        f.quarticCm(0,0)=48.;
+        f.quarticCm(4,4)=21.;
+        f.rotationalCm<<7.,6.,4.;
+        for (int a=0;a<3;++a) {
+            f.coriolis[a].setZero(3,3);
+            f.coriolis[a](a,(a+1)%3)=.4;
+            f.coriolis[a]((a+1)%3,a)=-.4;
+        }
+        f.dipole1.setIdentity();
+        f.dipole2(1,1)=f.dipole2(1,3)=.23;
+        f.dipole3(0,0)=.7;
+        AnharmonicOptions o;
+        o.method=AnharmonicMethod::VCI;
+        o.basisQuanta=8;
+        o.maxQuanta=3;
+        const auto all=AnharmonicInfrared(f,o,1250.);
+        o.maxStates=10;
+        const auto low=AnharmonicInfrared(f,o,1250.);
+        o.algorithm=CISAlgorithm::Dense;
+        const auto dense=AnharmonicInfrared(f,o,1250.);
+        require(all.algorithm==CISAlgorithm::Dense && all.levels.size()==165 &&
+            dense.levels.size()==10 && dense.algorithm==CISAlgorithm::Dense &&
+            low.algorithm==CISAlgorithm::Davidson && low.products>0 && low.levels.size()==10 &&
+            low.coefficients.rows()==165 && low.coefficients.cols()==10 &&
+            std::abs(low.firstExcludedCm-(all.levels[10].energyCm-all.levels[0].energyCm))<1.e-6 &&
+            low.omittedPopulation>=all.omittedPopulation &&
+            std::abs(low.omittedPopulation-dense.omittedPopulation)<1.e-10,
+            "VCI solver selection, guard level or thermal bound");
+        for (int j=0;j<10;++j)
+            require(std::abs(low.levels[j].energyCm-all.levels[j].energyCm)<1.e-6 &&
+                std::abs(low.coefficients.col(j).dot(all.coefficients.col(j)))>1.-1.e-9 &&
+                std::abs(low.levels[j].population-dense.levels[j].population)<1.e-10,
+                "Sparse VCI levels or eigenvectors disagree with full diagonalization");
+        for (const auto& t:dense.lines) if (t.weight>1.e-15) {
+            const auto& u=line(low,t.lower,t.upper);
+            require(std::abs(u.weight-t.weight)<1.e-11 && std::abs(u.dipole.norm()-t.dipole.norm())<1.e-8,
+                "Projected VCI dipole or thermal line strength");
+        }
+
+        // On the same coupled field, doubling the requested window from
+        // ten to twenty levels makes the dense solver preferable.
+        o.algorithm=CISAlgorithm::Automatic;
+        o.maxStates=20;
+        const auto wider=AnharmonicInfrared(f,o,1250.);
+        require(wider.algorithm==CISAlgorithm::Dense && !wider.products && wider.levels.size()==20 &&
+            std::abs(wider.firstExcludedCm-(all.levels[20].energyCm-all.levels[0].energyCm))<1.e-6,
+            "Automatic VCI did not switch solver or retain the guard energy for a wider window");
+        for (int j=0;j<20;++j)
+            require(std::abs(wider.levels[j].energyCm-all.levels[j].energyCm)<1.e-6,
+                "Widening the Automatic VCI window changed the low-lying spectrum");
+
+        // Ten levels in a 210-state basis initially favor Davidson. A
+        // sixfold mode degeneracy pushes the two-quanta shell through
+        // level 28, so the enlarged window favors dense diagonalization.
+        auto shell=field({900.,900.,900.,900.,900.,900.});
+        shell.dipole2(0,0)=2.;
+        auto expanded=o;
+        expanded.basisQuanta=4;
+        expanded.maxStates=10;
+        for (auto solver:{CISAlgorithm::Automatic,CISAlgorithm::Davidson}) {
+            expanded.algorithm=solver;
+            const auto group=AnharmonicInfrared(shell,expanded);
+            double weight=0.;
+            for (const auto& t:group.lines) weight+=t.weight;
+            require(group.algorithm==(solver==CISAlgorithm::Automatic ? CISAlgorithm::Dense : solver) &&
+                ((group.products>0)==(solver==CISAlgorithm::Davidson)) &&
+                (solver==CISAlgorithm::Davidson || group.restarts==0) &&
+                group.levels.size()==28 && std::abs(group.firstExcludedCm-2700.)<1.e-6 &&
+                std::abs(weight-1800./cm)<1.e-11,
+                "VCI multiplet expansion lost the solver choice, guard level or overtone strength");
+        }
+
+        // A two-level request must retain both partners, with the next
+        // distinct energy setting the Boltzmann bound.
+        auto pair=field({900.,900.});
+        pair.dipole1(0,0)=pair.dipole1(1,1)=1.;
+        o.maxStates=2;
+        for (auto solver:{CISAlgorithm::Dense,CISAlgorithm::Davidson}) {
+            o.algorithm=solver;
+            const auto group=AnharmonicInfrared(pair,o);
+            require(group.levels.size()==3 && group.algorithm==solver &&
+                std::abs(group.firstExcludedCm-1800.)<1.e-6 &&
+                std::abs(line(group,0,1).weight+line(group,0,2).weight-1800./cm)<1.e-11,
+                "VCI split a degenerate multiplet or lost intensity");
+        }
+        o.maxStates=0;
+        require(AnharmonicInfrared(pair,o).algorithm==CISAlgorithm::Dense,
+            "Complete VCI request should select dense diagonalization");
+
+        // A degeneracy within one shell leaves the total-quanta operator
+        // proportional to the identity. Resolve the product labels consistently
+        // so a single active coordinate retains its full oscillator strength.
+        auto triplet=field({900.,900.,900.});
+        triplet.dipole1(0,0)=1.;
+        o.maxStates=2;
+        const auto directed=AnharmonicInfrared(triplet,o);
+        require(directed.levels.size()==4 && directed.algorithm==CISAlgorithm::Davidson,
+            "Incomplete equal-frequency VCI fundamentals");
+        for (int j=1;j<=3;++j) {
+            std::vector<int> expected(3,0);
+            expected[j-1]=1;
+            require(directed.levels[j].quanta==expected && directed.levels[j].character>1.-1.e-10,
+                "Degenerate VCI product labels depend on the choice of eigenvectors");
+        }
+        require(std::abs(line(directed,0,1).weight-900./cm)<1.e-11,
+            "VCI redistributed the isolated active coordinate's intensity");
+
+        auto coincident=field({900.,1800.});
+        coincident.dipole1(1,1)=1.;
+        o.maxStates=3;
+        o.maxQuanta=1;
+        o.populatedQuanta=0;
+        for (auto solver:{CISAlgorithm::Dense,CISAlgorithm::Davidson}) {
+            o.algorithm=solver;
+            const auto group=AnharmonicInfrared(coincident,o);
+            require(group.levels.size()==4 && group.levels[2].quanta==std::vector<int>{0,1} &&
+                std::abs(line(group,0,2).weight-1800./cm)<1.e-11,
+                "A degenerate overtone changed the retained fundamental intensity");
+        }
+
+        // A dense Hamiltonian and three dense dipoles would need >4 GiB.
+        auto big=field({710.,830.,954.,1082.,1192.,1263.,1377.,1490.});
+        big.cubicCm(0,0)=24.;
+        big.quarticCm(0,0)=8.;
+        big.dipole1(1,1)=1.;
+        o.algorithm=CISAlgorithm::Automatic;
+        o.maxStates=5;
+        const auto large=AnharmonicInfrared(big,o);
+        require(large.algorithm==CISAlgorithm::Davidson && large.basis.rows()==12870 &&
+            large.levels.size()==5 && std::abs(line(large,0,2).wavenumberCm-830.)<1.e-6 &&
+            std::abs(line(large,0,2).weight-830./cm)<1.e-10,"Large partial VCI calculation");
+    }
+
     void validation()
     {
         auto reject=[](const AnharmonicField& f,AnharmonicOptions o,double t=0.,const std::atomic_bool* stop=nullptr) {
@@ -291,6 +430,24 @@ namespace {
         o={};
         o.basisQuanta=6;
         reject(field({500.,600.,700.,800.,900.,1000.,1100.,1200.}),o);
+        o.maxStates=3;
+        reject(f,o);
+        o.method=AnharmonicMethod::VCI;
+        reject(f,o,0.,&stop);
+        o.algorithm=Spectral::CISAlgorithm::Dense;
+        reject(field({500.,600.,700.,800.,900.,1000.}),o);
+        o.algorithm=Spectral::CISAlgorithm::Davidson;
+        o.basisQuanta=10;
+        reject(field({500.,600.,700.,800.,900.,1000.,1100.,1200.}),o);
+        for (int bad:{-1,1,601}) {
+            o.maxStates=bad;
+            reject(f,o);
+        }
+        o.maxStates=0;
+        o.method=AnharmonicMethod::VPT2;
+        reject(f,o);
+        o.algorithm=static_cast<Spectral::CISAlgorithm>(99);
+        reject(f,o);
         reject(field({800.,0.}),{});
         f.modes={2,2};
         reject(f,{});
@@ -317,5 +474,6 @@ void runAnharmonicTests()
     threeModeCombination();
     resonances();
     angularMomentum();
+    partialVCI();
     validation();
 }

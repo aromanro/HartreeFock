@@ -228,6 +228,17 @@
 #define IDC_ANH_BASIS                   1185
 #define IDC_ANH_FINAL                   1186
 #define IDC_ANH_POPULATED               1187
+#define IDC_SPECTRUM_CIS_SOLVER_LABEL   1188
+#define IDC_SPECTRUM_CIS_SOLVER         1189
+#define IDC_PROP_CIS_SOLVER             1190
+#define IDC_ANH_ALGORITHM               1191
+#define IDC_ANH_MAX_STATES              1192
+#define IDC_ANH_SOLVER_HINT             1193
+#define IDC_PROP_CIS_SOLVER_LABEL       1194
+#define IDC_PROP_RADIAL_SOLVER_LABEL    1195
+#define IDC_PROP_RADIAL_SOLVER          1196
+#define IDC_SPECTRUM_SOLVER_HINT        1197
+#define IDC_PROP_SOLVER_PREVIEW         1198
 
 // Next default values for new objects
 // 
@@ -235,7 +246,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        319
 #define _APS_NEXT_COMMAND_VALUE         32776
-#define _APS_NEXT_CONTROL_VALUE         1188
+#define _APS_NEXT_CONTROL_VALUE         1199
 #define _APS_NEXT_SYMED_VALUE           311
 #endif
 #endif

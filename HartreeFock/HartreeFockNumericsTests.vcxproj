@@ -88,6 +88,7 @@
     <ClInclude Include="CIBenchmark.h" />
     <ClInclude Include="CISelectiveTests.h" />
     <ClInclude Include="CISolverTests.h" />
+    <ClInclude Include="ElectronicSolverPolicyTests.h" />
     <ProjectReference Include="HartreeFockNumerics.vcxproj">
       <Project>{BFFDA8B9-7786-4CA2-B01F-E26113F63388}</Project>
     </ProjectReference>

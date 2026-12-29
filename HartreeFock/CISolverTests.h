@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CISolver.h"
+#include "CISRoots.h"
 #include <Eigen/Eigenvalues>
 #include <limits>
 #include <stdexcept>
@@ -65,4 +66,60 @@ inline void checkCISolver()
     reject([&] {
         davidson([](const VectorXd&) { return VectorXd::Zero(1); }, h.diagonal(), 2, 1.e-10, budget);
     });
+    // An exact one-dimensional subspace has a zero residual immediately.
+    // When requested, energy convergence still needs a second projection.
+    auto identity = [](const VectorXd& x) { return x; };
+    reject([&] { davidson(identity, VectorXd::Ones(1), 1, 1.e-11, budget, 0, 1, {}, 1.e-10); });
+    davidson(identity, VectorXd::Ones(1), 1, 1.e-11, budget, 0, 2, {}, 1.e-10);
+
+    // A cutoff on the eighth root must grow the initial block to discover
+    // the ninth (degenerate) root. No full matrix may be requested here.
+    using HartreeFock::CISRoots;
+    using Spectral::CISAlgorithm;
+    const auto forbidden = []() -> MatrixXd {
+        throw std::logic_error("Partial CIS solve attempted dense construction");
+    };
+    VectorXd diag = VectorXd::LinSpaced(160, 1., 160.);
+    diag[8] = diag[7];
+    auto apply = [&](const VectorXd& x) -> VectorXd { return diag.cwiseProduct(x); };
+    const CISRoots partial(CISRoots::Channel::Singlet, {0, 8.*Hartree, CISAlgorithm::Davidson}, diag.size(),
+        forbidden, [&] { return diag; }, apply);
+    if (partial.algorithm != CISAlgorithm::Davidson || partial.eigenvalues().size() <= 9 ||
+        partial.eigenvalues().size() >= diag.size() ||
+        !partial.eigenvalues().head(10).isApprox(diag.head(10), 1.e-10))
+        throw std::runtime_error("CIS cutoff search missed the end of a degenerate cluster");
+    // At this dimension Automatic should go directly to dense, even when
+    // the initial energy search would have requested just eight roots.
+    const CISRoots automatic(CISRoots::Channel::Singlet, {0, 8.*Hartree}, diag.size(),
+        [&]() -> MatrixXd { return diag.asDiagonal(); },
+        []() -> VectorXd { throw std::runtime_error("Unexpected automatic CIS iteration"); }, apply);
+    if (automatic.algorithm != CISAlgorithm::Dense || !automatic.eigenvalues().isApprox(diag, 1.e-10))
+        throw std::runtime_error("Automatic CIS did not select dense for a small cutoff search");
+
+    // The highest root determines whether a very small UCIS mode counts.
+    // Also check rejection of a real instability and mid-product cancellation.
+    diag[0] = 4.e-11;
+    const Spectral::ExcitationLimits first{1, 0., CISAlgorithm::Davidson};
+    const CISRoots skipped(CISRoots::Channel::Unrestricted, first, diag.size(),
+        forbidden, [&] { return diag; }, apply);
+    if (skipped.first != 1 || skipped.eigenvalues().size() != 2)
+        throw std::runtime_error("Incorrect UCIS zero-mode scaling");
+    std::atomic_bool cancelled{false};
+    int elements = 0;
+    auto element = [&](Eigen::Index i, Eigen::Index j) {
+        if (++elements == diag.size() + 1) cancelled = true;
+        return i == j ? diag[i] : 0.;
+    };
+    const HartreeFock::CISOperator<decltype(element)> op{diag.size(), cancelled, element};
+    reject([&] { op.solve(CISRoots::Channel::Singlet, {2, 0., CISAlgorithm::Davidson}); });
+    if (!cancelled || elements >= diag.size()*3)
+        throw std::runtime_error("CIS ignored cancellation inside a sigma product");
+    cancelled = false;
+    auto cancelAtEnd = [&](Eigen::Index, Eigen::Index) { cancelled = true; return 1.; };
+    const HartreeFock::CISOperator<decltype(cancelAtEnd)> lastRow{1, cancelled, cancelAtEnd};
+    reject([&] { lastRow.solve(CISRoots::Channel::Singlet, {1}); });
+    if (!cancelled) throw std::runtime_error("Expected a final-row cancellation in dense CIS");
+    diag[0] = -.1;
+    for (auto channel : { CISRoots::Channel::Singlet, CISRoots::Channel::Unrestricted })
+        reject([&] { CISRoots(channel, first, diag.size(), forbidden, [&] { return diag; }, apply); });
 }

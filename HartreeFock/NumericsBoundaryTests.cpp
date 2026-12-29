@@ -18,6 +18,10 @@
 #include "SpinOrbitalMP2.h"
 #include "CISAmplitudeMap.h"
 #include "CISDCorrection.h"
+#include "TDHFDavidson.h"
+#include "CISRoots.h"
+#include "CCSpace.h"
+#include "EOMCISGuess.h"
 #include "EOMDavidson.h"
 #include "EOMCCSD.h"
 #include "EOMTriples.h"
@@ -986,6 +990,9 @@ namespace {
 		return water;
 	}
 
+	void checkDavidsonLines(const Spectral::ElectronicSpectrum& dense,
+		const Spectral::ElectronicSpectrum& iterative, std::size_t count);
+
 	// Opt-in integration regression. The 97-function diffuse water case takes
 	// much longer than the small boundary fixtures. Values are from the
 	// independent dense, four-pass MO transformation used for the benchmark.
@@ -1004,7 +1011,8 @@ namespace {
 
 		HartreeFock::RestrictedConfigurationIInteractionSingles cis(&hf);
 		if (!cis.Init()) throw std::runtime_error("Diffuse water CIS initialization failed");
-		const Spectral::ExcitationLimits limits{ 5, 0. };
+		using Algorithm = Spectral::CISAlgorithm;
+		const Spectral::ExcitationLimits automatic{ 5, 0. }, iterative{ 5, 0., Algorithm::Davidson };
 		auto check = [](const Spectral::ElectronicSpectrum& spectrum, double a, double b) {
 			if (spectrum.transitions.size() != 5)
 				throw std::runtime_error("Unexpected diffuse water state count");
@@ -1018,9 +1026,21 @@ namespace {
 					throw std::runtime_error("Incorrect diffuse water excitation");
 			}
 		};
-		check(cis.getSingletCISSpectrum(limits), 8.64927172, 10.89033854);
-		check(cis.getSingletTDHFSpectrum(limits), 8.60571777, 10.86956666);
-		check(cis.getSingletCISDSpectrum(limits), 6.94248337, 9.18727499);
+		// Five of 460 excitations now fit the dense range. Keep a forced
+		// Davidson run as a separate check of the matrix-free implementation.
+		const auto selected = cis.getSingletCISSpectrum(automatic);
+		checkDavidsonLines(selected, cis.getSingletCISSpectrum(iterative), 5);
+		check(selected, 8.64927172, 10.89033854);
+		const auto triplet = cis.tripletRoots(iterative);
+		const auto allTriplets = cis.tripletRoots(automatic);
+		if (allTriplets.algorithm != Algorithm::Dense || allTriplets.eigenvalues().size() != 460 ||
+			triplet.algorithm != Algorithm::Davidson || triplet.eigenvalues().size() != 5 ||
+			!triplet.eigenvalues().isApprox(allTriplets.eigenvalues().head(5), 1.e-10))
+			throw std::runtime_error("Automatic dense and Davidson water triplets disagree");
+		const auto td = cis.getSingletTDHFSpectrum(automatic);
+		checkDavidsonLines(td, cis.getSingletTDHFSpectrum(iterative), 5);
+		check(td, 8.60571777, 10.86956666);
+		check(cis.getSingletCISDSpectrum(iterative), 6.94248337, 9.18727499);
 	}
 
 	// Compare the spatial B blocks with the original spin-orbital TDHF matrix.
@@ -1188,6 +1208,8 @@ END
 
 		EOMCCSD solver(rhf);
 		const auto lines = solver.spectrum({ 5 });
+		if (lines.cisAlgorithm != Spectral::CISAlgorithm::Automatic)
+			throw std::runtime_error("Dense water EOM incorrectly reported a CIS seed solve");
 		constexpr double omega[] = { .323244116088, .39485461267, .496863798542, .557280970745, .686585473834 };
 		constexpr double strength[] = { .00185571320239, 0., .0651291081403, .0307404703536, 1.03127541448 };
 		if (lines.transitions.size() != 5 || lines.reference.energyHartree != rhf.GetTotalEnergy())
@@ -1228,6 +1250,8 @@ END
 		uhf.Calculate();
 		// 140 excitations, above the dense fallback. UHF also contains triplets.
 		const auto unrestricted = EOMCCSD(uhf).spectrum({ 7 }, true);
+		if (unrestricted.cisAlgorithm != Spectral::CISAlgorithm::Dense)
+			throw std::runtime_error("Iterative water EOM should report dense CIS seeds");
 		for (int k = 0; k < 3; ++k) {
 			const int index[] = { 1, 4, 6 };
 			const auto& a = corrected.transitions[k];
@@ -1289,6 +1313,30 @@ END
 			std::abs(lines[15].energy - 2.31104088067) < 1.e-7 &&
 			lines[14].getOscillatorStrength() + lines[15].getOscillatorStrength() < 1.e-9))
 			throw std::runtime_error("Davidson missed the low dark lithium multiplet");
+		const auto iterative = HartreeFock::EOMCCSD(hf).spectrum({ 3, 0., Spectral::CISAlgorithm::Davidson });
+		if (spec.cisAlgorithm != Spectral::CISAlgorithm::Dense ||
+			iterative.cisAlgorithm != Spectral::CISAlgorithm::Davidson || iterative.transitions.size() != 3)
+			throw std::runtime_error("EOM CIS seed solver selection");
+		double difference = 0.;
+		for (int i = 0; i < 3; ++i) {
+			if (std::abs(iterative.transitions[i].energy - lines[i].energy) > 1.e-7)
+				throw std::runtime_error("EOM excitation changed with the CIS seed solver");
+			difference += iterative.transitions[i].getOscillatorStrength() - lines[i].getOscillatorStrength();
+		}
+		if (std::abs(difference) > 1.e-7)
+			throw std::runtime_error("EOM multiplet strength changed with the CIS seed solver");
+
+		// The larger dense-seeded solve and the smaller Davidson-seeded
+		// solve should agree at the inclusive boundary of the lowest triplet.
+		const double edge = lines[2].getEnergyEV();
+		const auto atEdge = HartreeFock::EOMCCSD(hf).spectrum({ 3, edge, Spectral::CISAlgorithm::Davidson });
+		if (atEdge.transitions.size() != 3)
+			throw std::runtime_error("CIS seed solver split a multiplet at the EOM cutoff");
+		// The energy window starts at 8, then visits 16 and 32. The final
+		// 52-root pass uses dense EOM and must retain the earlier seed report.
+		const auto expanded = HartreeFock::EOMCCSD(hf).spectrum({ 52, 1000. });
+		if (expanded.transitions.size() != 52 || expanded.cisAlgorithm != Spectral::CISAlgorithm::Dense)
+			throw std::runtime_error("A cutoff expansion lost the earlier EOM CIS seed solver");
 	}
 
 	void checkEOMDavidson()
@@ -1382,6 +1430,82 @@ END
 		}
 	}
 
+	void checkPairedDavidson()
+	{
+		using namespace HartreeFock::TDHF;
+		using Algorithm = Spectral::CISAlgorithm;
+		const Spectral::ExcitationLimits first{ 1, 0., Algorithm::Davidson };
+		constexpr int n = 64;
+		std::atomic_bool cancel = false;
+		Eigen::MatrixXd a = Eigen::VectorXd::LinSpaced(n, 1., 3.).asDiagonal();
+		Eigen::MatrixXd b = Eigen::MatrixXd::Zero(n,n);
+		a.diagonal(1).setConstant(.008);
+		a.diagonal(-1).setConstant(.008);
+		b.diagonal().setConstant(.07);
+		b.diagonal(1).setConstant(-.02);
+		b.diagonal(-1).setConstant(-.02);
+		const Operator h{n,cancel,[&](auto i,auto j) { return a(i,j); },[&](auto i,auto j) { return b(i,j); }};
+		const auto dense = HartreeFock::RestrictedConfigurationIInteractionSingles::solveSymmetricTDHF(a,b);
+		const auto selectedPair = selected(h,{2,0.,Algorithm::Davidson});
+		if (!selectedPair || selectedPair->modes.energies.size() != 2)
+			throw std::runtime_error("TDHF Davidson missed requested roots");
+		const auto& p = selectedPair->modes.xPlusY;
+		const auto& q = selectedPair->modes.xMinusY;
+		const auto& w = selectedPair->modes.energies;
+		if (!(w.isApprox(dense.energies.head(2),1.e-9) && (p.transpose()*q).isIdentity(1.e-9) &&
+			((a+b)*p-q*w.asDiagonal()).norm() < 1.e-9 && ((a-b)*q-p*w.asDiagonal()).norm() < 1.e-9))
+			throw std::runtime_error("Incorrect Davidson TDHF residuals or metric");
+
+		auto reject = [&](const Eigen::MatrixXd* ov = nullptr) {
+			try { selected(h,first,ov); }
+			catch (const std::runtime_error&) { return; }
+			throw std::runtime_error("TDHF Davidson accepted an unstable, coupled or cancelled calculation");
+		};
+		cancel = true;
+		reject();
+		cancel = false;
+		// The instability is outside the lowest diagonal guess space.
+		b(n-1,n-1) = 4.;
+		reject();
+		b(n-1,n-1) = -4.;
+		reject();
+		b.setZero();
+		// The largest orbital gap has the lowest TDHF frequency. With
+		// orbital-gap seeds alone the residual can vanish at the wrong root.
+		a = Eigen::VectorXd::LinSpaced(n, 1., 3.).asDiagonal();
+		b(n-1,n-1) = 2.99;
+		const auto soft = selected(h,first);
+		if (!soft || !(std::abs(soft->modes.energies[0] - std::sqrt(9.-2.99*2.99)) < 1.e-9))
+			throw std::runtime_error("TDHF Davidson missed a high-gap soft mode");
+		b(n-1,n-1) = 3.;
+		reject();
+		b.setZero();
+		// Nonpositive eigenvalues can also hide in the off-diagonal
+		// couplings, even with entirely positive stability diagonals.
+		b(n-1,n-2) = b(n-2,n-1) = 4.;
+		reject();
+		b.setZero();
+		a.setIdentity();
+		a(0,0) = 0.;
+		Eigen::MatrixXd ov = Eigen::MatrixXd::Zero(n,3);
+		ov(0,0) = 1.;
+		reject(&ov);
+		ov.setZero();
+		b(0,1) = b(1,0) = .1;
+		reject(&ov);
+		// If all modes are dark, no subsequent positive-root solve checks
+		// cancellation after the final zero-mode validation product.
+		const Eigen::MatrixXd dark = Eigen::MatrixXd::Zero(2,3);
+		int lastDiagonal = 0;
+		const Operator zero{2,cancel,[](auto,auto) { return 0.; },[&](auto i,auto j) {
+			if (i == 1 && j == 1 && ++lastDiagonal == 2) cancel = true;
+			return 0.;
+		}};
+		try { selected(zero,first,&dark); }
+		catch (const std::runtime_error&) { if (cancel) return; throw; }
+		throw std::runtime_error("UTDHF ignored cancellation after deflating all modes");
+	}
+
 
 	void checkSpectrumPrefix(const Spectral::ElectronicSpectrum& full,
 		const Spectral::ElectronicSpectrum& limited, std::size_t count)
@@ -1399,6 +1523,31 @@ END
 				!(std::abs(a.energy - b.energy) < 1e-10 &&
 					std::abs(a.getOscillatorStrength() - b.getOscillatorStrength()) < 1e-10))
 				throw std::runtime_error("Excitation limit changed a retained state");
+		}
+	}
+
+	// Compare isolated roots in output order. CIS(D) sorts by corrected
+	// energies while retaining the original CIS parent IDs and dipoles.
+	void checkDavidsonLines(const Spectral::ElectronicSpectrum& dense,
+		const Spectral::ElectronicSpectrum& iterative, std::size_t count)
+	{
+		if (dense.cisAlgorithm != Spectral::CISAlgorithm::Dense ||
+			iterative.cisAlgorithm != Spectral::CISAlgorithm::Davidson ||
+			iterative.reference.type != dense.reference.type ||
+			iterative.reference.energyHartree != dense.reference.energyHartree ||
+			iterative.transitions.size() != count || count > dense.transitions.size())
+			throw std::runtime_error("Incorrect Davidson solver, reference or state count");
+
+		for (std::size_t i = 0; i < count; ++i)
+		{
+			const auto& a = dense.transitions[i];
+			const auto& b = iterative.transitions[i];
+			if (a.lowerState != b.lowerState || a.upperState != b.upperState ||
+				!(std::abs(a.energy - b.energy) < 1.e-9 &&
+					std::abs(a.getOscillatorStrength() - b.getOscillatorStrength()) < 1.e-8 &&
+					((a.transitionDipole - b.transitionDipole).Length() < 1.e-8 ||
+					 (a.transitionDipole + b.transitionDipole).Length() < 1.e-8)))
+				throw std::runtime_error("Davidson excitation disagrees with dense root " + std::to_string(i + 1));
 		}
 	}
 
@@ -1438,6 +1587,13 @@ END
 
 		checkSpectrumPrefix(spectrum, cis.getSingletTDHFSpectrum({ 1, 0. }), 1);
 		checkSpectrumPrefix(spectrum, cis.getSingletTDHFSpectrum({ 0, first.getEnergyEV() }), 1);
+		if (m > 3) {
+			using Algorithm = Spectral::CISAlgorithm;
+			const double cutoff = spectrum.transitions[1].getEnergyEV();
+			checkDavidsonLines(spectrum, cis.getSingletTDHFSpectrum({2,0.,Algorithm::Davidson}), 2);
+			checkDavidsonLines(spectrum, cis.getSingletTDHFSpectrum({0,cutoff,Algorithm::Davidson}), 2);
+			checkDavidsonLines(spectrum, cis.getSingletTDHFSpectrum({1,cutoff,Algorithm::Davidson}), 1);
+		}
 
 		// B = 0 recovers CIS. These two fixtures have isolated singlet roots.
 		const auto limit = CIS::solveSymmetricTDHF(A, Eigen::MatrixXd::Zero(m, m));
@@ -2034,6 +2190,41 @@ END
 
 				compare("UCIS", ci, ciRef);
 				compare("UTDHF", td, tdRef);
+				if (z == 11)
+				{
+					// Automatic should solve the 280-dimensional problem densely
+					// and still return only the requested six transition lines.
+					using Algorithm = Spectral::CISAlgorithm;
+					const Spectral::ExcitationLimits automatic{ 6, 0. }, iterative{ 6, 0., Algorithm::Davidson };
+					const auto autoCI = cis.getUCISSpectrum(nullptr, automatic);
+					const auto autoTD = cis.getUTDHFSpectrum(automatic);
+					if (autoCI.cisAlgorithm != Algorithm::Dense || autoTD.cisAlgorithm != Algorithm::Dense)
+						throw std::runtime_error("Expected automatic dense Na UCIS and UTDHF");
+					checkSpectrumPrefix(ci, autoCI, 6);
+					checkSpectrumPrefix(td, autoTD, 6);
+					// Forced Davidson can rotate the degenerate P states.
+					// firstBrightP compares the sum over the complete multiplet.
+					const auto selected = cis.getUCISSpectrum(nullptr, iterative);
+					if (selected.cisAlgorithm != Algorithm::Davidson || selected.transitions.size() != 6)
+						throw std::runtime_error("Expected Davidson for selected Na UCIS roots");
+					compare("UCIS Davidson", selected, ciRef);
+					const auto response = cis.getUTDHFSpectrum(iterative);
+					if (response.cisAlgorithm != Algorithm::Davidson || response.transitions.size() != 6)
+						throw std::runtime_error("Expected Davidson for selected Na UTDHF modes");
+					compare("UTDHF Davidson", response, tdRef);
+
+					// The CIS guess solver uses the singles dimension, independently
+					// of the much larger EOM singles-and-doubles problem.
+					const HartreeFock::EOM::Space space(u);
+					const auto seeds = HartreeFock::EOM::cisGuesses(space, 6, Algorithm::Automatic);
+					const auto denseSeeds = HartreeFock::EOM::cisGuesses(space, 6, Algorithm::Dense);
+					const auto one = HartreeFock::EOM::cisGuesses(space, 1, Algorithm::Automatic);
+					if (space.singles != 280 || seeds.products || denseSeeds.products ||
+						!one.products || !one.energies.isApprox(denseSeeds.energies.head(1), 1.e-10) ||
+						seeds.energies.size() != 6 || denseSeeds.energies.size() != 6 ||
+						!seeds.energies.isApprox(denseSeeds.energies, 1.e-10))
+						throw std::runtime_error("Na EOM CIS seed choice or energies");
+				}
 			};
 
 		// Hydrogen with the original basis
@@ -2499,6 +2690,20 @@ END
 		checkSingletCISDSpectrum(firstTwo, cis.getSingletCISDSpectrum({ 2, 0. }), expectedCorrected.head(2));
 		checkSingletCISDSpectrum(firstTwo, cis.getSingletCISDSpectrum({ 0, cutoff }), expectedCorrected.head(2));
 
+		using Algorithm = Spectral::CISAlgorithm;
+		// On this small system automatic selection uses dense diagonalization.
+		// A request for the entire spectrum also uses dense, even when forced.
+		const auto all = cis.getSingletCISSpectrum({ 0, 0., Algorithm::Davidson });
+		if (firstTwo.cisAlgorithm != Algorithm::Dense || all.cisAlgorithm != Algorithm::Dense)
+			throw std::runtime_error("Unexpected solver for small or complete water CIS spectrum");
+		checkSpectrumPrefix(full, all, full.transitions.size());
+		checkDavidsonLines(full, cis.getSingletCISSpectrum({ 0, cutoff, Algorithm::Davidson }), 2);
+		checkDavidsonLines(full, cis.getSingletCISSpectrum({ 1, cutoff, Algorithm::Davidson }), 1);
+		checkDavidsonLines(cis.getSingletCISDSpectrum({ 2, 0., Algorithm::Dense }),
+			cis.getSingletCISDSpectrum({ 3, cutoff, Algorithm::Davidson }), 2);
+		checkDavidsonLines(full, cis.getSingletCISDSpectrum({ 0, belowFirst, Algorithm::Davidson }), 0);
+		expectCISDError<std::invalid_argument>([&] { cis.getSingletCISSpectrum({ 2, 0., static_cast<Algorithm>(-1) }); });
+
 		expectCISDError<std::invalid_argument>([&] { cis.getSingletCISDSpectrum({ -1, 0. }); });
 		for (double bad : { -1., std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity() })
 			expectCISDError<std::invalid_argument>([&] { cis.getSingletCISDSpectrum({ 1, bad }); });
@@ -2655,6 +2860,8 @@ END
 
 				checkSingletCISDSpectrum(s, cis.getSingletCISDSpectrum(), expectedCorrected);
 				checkWaterExcitationLimits(cis, s, expectedCorrected);
+				checkDavidsonLines(s, HartreeFock::PostHFSpectrum(hf, HartreeFock::PostHFMethod::CIS,
+					{ 3, 0., Spectral::CISAlgorithm::Davidson }), 3);
 
 				checkSingletTDHF(cis, s, 0.35477825, 0.00211400);
 				checkTDHFPaths(cis, 5, 2);
@@ -2670,6 +2877,10 @@ END
 				checkRestrictedMOIntegrals(hf);
 				checkSpinOrbitalMP2(hf);
 
+				hf.terminate = true;
+				expectCISDError<std::runtime_error>([&] {
+					cis.getSingletCISDSpectrum({ 1, 0., Spectral::CISAlgorithm::Davidson });
+				});
 				return s;
 			};
 
@@ -2830,6 +3041,7 @@ int main(int argc, char** argv)
 		checkAbsorptionCurves();
 		checkSpectrumUnits();
 		checkTDHFStability();
+		checkPairedDavidson();
 		checkEOMDavidson();
 		checkBiorthogonalTransitions();
 		checkSpinProjectedTransitions();
@@ -3371,6 +3583,7 @@ int main(int argc, char** argv)
 						return d;
 					};
 
+				using Algorithm = Spectral::CISAlgorithm;
 				if (z == 3)
 				{
 					double f = 0.;
@@ -3438,6 +3651,9 @@ int main(int argc, char** argv)
 					const double cutoff = 0.5 * (uSpec.transitions[9].getEnergyEV() + uSpec.transitions[10].getEnergyEV());
 
 					checkSpectrumPrefix(ten, checkD({ 0, cutoff }, 10), 10);
+					checkDavidsonLines(uSpec, ucis.getUCISSpectrum(nullptr, { 2, 0., Algorithm::Davidson }), 2);
+					checkDavidsonLines(ten, HartreeFock::PostHFSpectrum(u, HartreeFock::PostHFMethod::CISD,
+						{ 0, cutoff, Algorithm::Davidson }), 10);
 				}
 
 				const auto td = ucis.getUTDHFSpectrum();
@@ -3445,18 +3661,39 @@ int main(int argc, char** argv)
 				if (td.transitions.size() != static_cast<std::size_t>(m - skipped))
 					throw std::runtime_error("Incorrect UTDHF line count");
 
+				if (z == 1) {
+					checkDavidsonLines(td, HartreeFock::PostHFSpectrum(u, HartreeFock::PostHFMethod::TDHF,
+						{ 2, 0., Algorithm::Davidson }), 2);
+					const double cutoff = .5*(td.transitions[8].getEnergyEV()+td.transitions[9].getEnergyEV());
+					checkDavidsonLines(td, ucis.getUTDHFSpectrum({ 0, cutoff, Algorithm::Davidson }), 9);
+				}
+
 				if (skipped)
 				{
 					// Boron has two zero modes. The first retained state still has ID 3.
 					Eigen::VectorXd limitedSpin;
-					checkSpectrumPrefix(uSpec, ucis.getUCISSpectrum(&limitedSpin, { 1, 0. }), 1);
-					if (limitedSpin.size() != m || !limitedSpin.isApprox(spinSquared, 1e-10))
+					const auto spins = ucis.getUCISSpectrum(&limitedSpin, { 1, 0., Algorithm::Davidson });
+					checkSpectrumPrefix(uSpec, spins, 1);
+					if (spins.cisAlgorithm != Algorithm::Dense || limitedSpin.size() != m || !limitedSpin.isApprox(spinSquared, 1e-10))
 						throw std::runtime_error("UCIS limits changed spin indexing");
 
 					const auto first = checkD({ 1, 0. }, 1);
 
 					if (first.transitions.front().upperState != 3 || !(std::abs(first.transitions.front().energy - 0.14967185131) < 1e-8))
 						throw std::runtime_error("Incorrect boron UCIS(D) parent");
+
+					// Check the first positive parent after both zero modes.
+					// Individual dipole directions can rotate within a multiplet.
+					auto checkParent = [](const Spectral::ElectronicSpectrum& lines, double expected) {
+						if (lines.cisAlgorithm != Algorithm::Davidson || lines.transitions.size() != 1 ||
+							lines.transitions.front().upperState != 3 ||
+							!(std::abs(lines.transitions.front().energy - expected) < 1.e-9))
+							throw std::runtime_error("Davidson counted a zero mode as an excitation");
+					};
+					const Spectral::ExcitationLimits one{ 1, 0., Algorithm::Davidson };
+					checkParent(ucis.getUCISSpectrum(nullptr, one), uSpec.transitions.front().energy);
+					checkParent(ucis.getUCISDSpectrum(nullptr, one), first.transitions.front().energy);
+					checkParent(ucis.getUTDHFSpectrum(one), td.transitions.front().energy);
 
 					checkSpectrumPrefix(td, ucis.getUTDHFSpectrum({ 1, 0. }), 1);
 					checkSpectrumPrefix(uSpec, ucis.getUCISSpectrum(nullptr, { 0, 0.5 * uSpec.transitions.front().getEnergyEV() }), 0);
