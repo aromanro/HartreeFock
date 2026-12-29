@@ -18,6 +18,8 @@ namespace HartreeFock {
     };
 
     struct NOCIResult {
+        // Transitions omit unresolved gaps. upperState indexes the original
+        // columns of coefficients and entries of energiesHartree.
         Spectral::ElectronicSpectrum spectrum;
         double spin = 0.; // S = |M_S| for every projected state
         double groundShiftHartree = 0.; // relative to the converged HF reference

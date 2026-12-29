@@ -142,6 +142,7 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpCreateStruct)
 	lstBasicCommands.AddTail(ID_COMPUTATION_OPTIONS);
 	lstBasicCommands.AddTail(ID_COMPUTATION_START);
 	lstBasicCommands.AddTail(ID_COMPUTATION_SPECTRUM);
+	lstBasicCommands.AddTail(ID_COMPUTATION_POLARIZABILITY);
 	lstBasicCommands.AddTail(ID_COMPUTATION_PROPERTIES);
 	lstBasicCommands.AddTail(ID_COMPUTATION_REPLOT_PROPERTIES);
 

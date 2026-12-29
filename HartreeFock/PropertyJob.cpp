@@ -232,6 +232,10 @@ namespace {
             text<<"Spin-free Sigma model. Assumes zero electronic orbital angular momentum along the axis.\n"
                 <<"Nuclear spin weights (even J, odd J) ";
         } else {
+            if(!r.maxLowerJ && display.temperatureK>0.)
+                text<<"Automatic top resolution omits fundamentals totaling at most 1e-18 of the strongest band "
+                    <<"and components totaling less than 4e-12 of each retained band. "
+                    <<"Set a maximum lower J for a full listing through that J.\n";
             if(r.usesCoriolis(modes->frequenciesCm.size())) text<<"Spin-free symmetric top with first-order axial Coriolis coupling. "
                 <<"Perpendicular components use l = K' - K and dimensionless zeta.\n";
             else text<<"Spin-free top model for nondegenerate vibrations. No Coriolis coupling.\n";
@@ -620,8 +624,10 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
                     if(linear) text<<"   upper bend parity";
                     if(axial) text<<"   lower K   upper K";
                     text<<'\n';
-                    for (const auto& t:RotationalBands(modes,display.temperatureK,cancel,
-                            display.evenSpinWeight,display.oddSpinWeight,unit,display.rotor)) {
+                    const auto bands=RotationalBands(modes,display.temperatureK,cancel,
+                        display.evenSpinWeight,display.oddSpinWeight,unit,display.rotor);
+                    out.lines.reserve(bands.size());
+                    for (const auto& t:bands) {
                         check(cancel);
                         const char branch=t.upperJ<t.lowerJ?'P':t.upperJ>t.lowerJ?'R':'Q';
                         out.lines.push_back({t.wavenumberCm/Spectral::wavenumberPerHartree,t.weight});
@@ -933,7 +939,7 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
         }
     }
     check(cancel);
-    out.report=text.str();
+    out.report=std::move(text).str();
     return out;
 }
 }

@@ -132,6 +132,7 @@ if(BUILD_TESTING)
     GaussianDerivativeTests.cpp
     HFDerivativeTests.cpp
     StructureTests.cpp
+    Tests.cpp
     MP2DipoleTests.cpp
     RelativityTests.cpp
     VibrationTests.cpp
@@ -144,6 +145,7 @@ if(BUILD_TESTING)
     PropertyJobTests.cpp
     PhosphorescenceTests.cpp
   )
+  target_compile_definitions(hartreefock_boundary_tests PRIVATE _AFXDLL UNICODE _UNICODE)
   target_link_libraries(hartreefock_boundary_tests PRIVATE HartreeFock::Numerics)
   add_test(NAME hartreefock_polarizability
     COMMAND hartreefock_boundary_tests "${CMAKE_CURRENT_SOURCE_DIR}/sto3g.txt" --polarizability)

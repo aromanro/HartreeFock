@@ -226,6 +226,8 @@ namespace HartreeFock {
 
 		if (!inited || terminate) return curEnergy;
 
+		const bool screen = checkStability && !TracksOccupations() && integralsRepository.getMolecule()->atoms.size() > 1;
+		bool warm = screen && reuseDensity && startFromDensity;
 		int iter = 0;
 		auto solve = [&]() {
 			do {
@@ -237,29 +239,51 @@ namespace HartreeFock {
 				prevEnergy = curEnergy;
 			} while (!converged && iter < maxIterations && !terminate);
 		};
-		solve();
+		// A density carried across a change of state can be a poor guess.
+		// Retry it once from the configured guess without rebuilding integrals.
+		// Step(0) clears the DIIS history and overwrites both spin densities.
+		double warmSaddle = std::numeric_limits<double>::infinity();
+		auto solveBelow = [&](double ceiling) {
+			solve();
+			converged = converged && curEnergy < ceiling;
+			if (!warm || converged || terminate) return;
+			// The cold solve can encounter a different, higher saddle first.
+			// Compare its final stable solution with the best warm saddle.
+			warmSaddle = ceiling;
+			warm = startFromDensity = false;
+			iter = 0;
+			prevEnergy = std::numeric_limits<double>::infinity();
+			solve();
+		};
+		solveBelow(std::numeric_limits<double>::infinity());
 
-		if (checkStability && !TracksOccupations() && integralsRepository.getMolecule()->atoms.size() > 1) {
+		if (screen) {
 			for (int retry = 0; converged && !terminate; ++retry) {
 				converged = false;
 				if (!RestartUnstableReference()) {
-					converged = !terminate;
+					converged = !terminate && curEnergy < warmSaddle;
 					break;
 				}
-				if (terminate || retry >= 4 || iter >= maxIterations) break;
+				if (terminate || retry >= 4) break;
+				// The previous state may already have exhausted its DIIS window.
+				// Step(0) uses the rotated density installed by the stability check.
+				iter = 0;
 				// Escape the saddle with physical steps before restarting
 				// extrapolation. Slow, nearly flat modes still benefit from DIIS.
 				const double saddle = curEnergy;
 				{
 					DisableDIIS plain(UseDIIS);
-					for (int i = 0; i < 180 && iter < maxIterations && !terminate; ++i) {
+					// If the density is still moving appreciably after 180
+					// steps, early DIIS can extrapolate straight back to the
+					// saddle. Leave part of the window for final refinement.
+					const int escapeLimit = plain.saved && maxDIISiterations > 0 ? RefinementStart() : 180;
+					while (iter < escapeLimit && iter < maxIterations && !terminate) {
 						const double change = Step(iter++);
 						curEnergy = prevEnergy = GetTotalEnergy();
-						if (change < 1.e-5) break;
+						if (change < 1.e-5 || (iter >= 180 && change < 1.e-3)) break;
 					}
 				}
-				solve();
-				if (!(curEnergy < saddle)) converged = false;
+				solveBelow(saddle);
 			}
 		}
 		if (terminate) converged = false;
@@ -331,7 +355,7 @@ namespace HartreeFock {
 			// An excited SCF stationary point can be unstable under plain
 			// iteration. If the physical check fails, refine with DIIS again
 			// while budget remains. Each retry still needs a physical check.
-			if (TracksOccupations() && iter < maxDIISiterations) break;
+			if (iter < maxDIISiterations && (TracksOccupations() || ExtendDIIS(iter))) break;
 		} while (!converged && iter < maxIterations);
 	}
 

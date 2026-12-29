@@ -70,7 +70,6 @@ namespace HartreeFock {
 		Eigen::MatrixXd orthogonalDensityPlus, orthogonalDensityMinus;
 		const Eigen::MatrixXd& SCFDensityPlus() const { return scfBasis ? orthogonalDensityPlus : DensityMatrixPlus; }
 		const Eigen::MatrixXd& SCFDensityMinus() const { return scfBasis ? orthogonalDensityMinus : DensityMatrixMinus; }
-		bool startFromDensity;
 		OccupationTracker trackerPlus, trackerMinus;
 
 		void CalculateEnergy(const Eigen::VectorXd& eigenvalsplus, const Eigen::VectorXd& eigenvalsminus, const Eigen::MatrixXd& calcDensityMatrixPlus, const Eigen::MatrixXd& calcDensityMatrixMinus/*, const Eigen::MatrixXd& Fplus, const Eigen::MatrixXd& Fminus*/);

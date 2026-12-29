@@ -125,8 +125,11 @@ namespace HartreeFock {
             for (Index k = 1; k < C.cols(); ++k) {
                 Spectral::ElectronicTransition line;
                 line.energy = energies[k] - energies[0];
-                if (!(line.energy > 0. && std::isfinite(line.energy)))
-                    throw std::runtime_error("Nonpositive NOCI gap. Check the reference and selected roots.");
+                if (!std::isfinite(line.energy) || line.energy < -relaxedGapToleranceHartree)
+                    throw std::runtime_error("Invalid or negative NOCI gap. Check the reference and selected roots.");
+                // Keep degenerate states in C and the energy table. Only
+                // resolved transitions contribute to the spectrum.
+                if (line.energy <= relaxedGapToleranceHartree) continue;
                 line.upperState = static_cast<unsigned int>(k);
                 line.transitionDipole = { moments(0, k), moments(1, k), moments(2, k) };
                 if (!std::isfinite(line.getOscillatorStrength()))

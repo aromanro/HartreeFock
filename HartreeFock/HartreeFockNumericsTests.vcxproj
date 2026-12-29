@@ -65,6 +65,8 @@
     <ClCompile Include="AnharmonicFieldTests.cpp" />
     <ClCompile Include="EmissionTests.cpp" />
     <ClCompile Include="StructureTests.cpp" />
+    <ClCompile Include="Tests.cpp" />
+    <ClInclude Include="Tests.h" />
     <ClCompile Include="MP2DipoleTests.cpp" />
     <ClCompile Include="PropertyJobTests.cpp" />
     <ClCompile Include="PhosphorescenceTests.cpp" />

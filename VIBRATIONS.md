@@ -77,6 +77,8 @@ Populations include 2J+1 once per lower sublevel. Supply **Spin weights (+, -)**
 
 Either weight may be zero. At zero temperature only the lowest allowed sublevel contributes. The automatic thermal cutoff targets an omitted population below 10⁻¹⁰. An explicit maximum lower J normalizes populations within the selected range. Check convergence by increasing it. The limits are 100000 for linear molecules and 96 for tops. For open-shell systems check whether electronic orbital angular momentum or spin splittings are important before using the line assignments.
 
+For nonlinear rotors at positive temperature, automatic resolution skips fundamentals whose combined intensity is at most 10⁻¹⁸ of the strongest band. Trimming individual components omits less than 4 × 10⁻¹² of each retained band's integrated intensity. An explicit maximum lower J disables both weight cutoffs. The harmonic table keeps all fundamental intensities.
+
 ### Effective rotor parameters
 
 Use **Resolve rotation → Rotor model** or pass a `RotorModel` as the last argument to `RotationalBands` or `InfraredLines`. In a property replot set `PropertyDisplay::rotor`. Parameters describe the spectrum for the selected isotope masses. Explicit values remain fixed on isotope changes. A blank lower constant uses the calculated equilibrium value. A blank upper constant uses the lower value. Blank D, q and ζ each mean zero.

@@ -90,6 +90,10 @@ namespace HartreeFock {
     // They exclude the magnetic degeneracy, which is already included here.
     // Temperature sets the rotational populations only. Splitting redistributes
     // the integrated harmonic intensity, with no vibrational population model.
+    // At positive temperature automatic top spectra omit negligible fundamentals
+    // totaling at most 1e-18 of the strongest band, and weak components totaling
+    // under 4e-12 of each retained band. Supply maxLowerJ for the full listing
+    // through that J without either thermal weight cutoff.
     std::vector<RotationalLine> RotationalBands(const NormalModes& modes, double temperatureK,
         const std::atomic_bool* cancel = nullptr, double evenSpinWeight = 1., double oddSpinWeight = 1.,
         IRIntensityUnit unit = IRIntensityUnit::Relative, const RotorModel& model = {});

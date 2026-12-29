@@ -1,6 +1,7 @@
 #include "EnergySurface.h"
 #include "Constants.h"
 #include "Relaxation.h"
+#include "Tests.h"
 #include "RestrictedHartreeFock.h"
 #include "UnrestrictedHartreeFock.h"
 #include "SpinOrbitalCCSD.h"
@@ -89,6 +90,107 @@ namespace {
             require(std::string(e.what()).find("atom 1 z")!=std::string::npos,"Missing displacement diagnostic.");
         }
         require(EvaluateSurface(s,x,&center).coordinates==x,"Failed displacement modified its anchor.");
+    }
+
+    void checkStabilityRestarts(const Chemistry::Basis& sto, const std::filesystem::path& directory)
+    {
+        auto oxygen=geometry(sto,"2\nO2\nO 0 0 0\nO 1 0 0\n").molecule;
+        oxygen.atoms[0].SetPosition({-.8/Bohr,0,0});
+        oxygen.atoms[1].SetPosition({ .8/Bohr,0,0});
+        oxygen.Init();
+        // Both solves fit individually. Sharing one budget leaves the
+        // rotated solution without time for its final physical check.
+        RestrictedHartreeFock limited(155);
+        limited.initGuess=1.75;
+        limited.alpha=.3;
+        limited.normalIterAfterDIIS=0;
+        limited.Init(&oxygen);
+        const double lower=limited.CalculateStable();
+        require(limited.converged && std::abs(lower+147.3944179367)<1.e-8,
+            "O2 stability restart did not get a fresh SCF budget.");
+
+        // Force a failed density reuse without relying on a particular
+        // eigensolver's roundoff. The cold retry must discard the history
+        // and pass the same physical check as the original calculation.
+        struct FailedWarmStart : RestrictedHartreeFock {
+            FailedWarmStart() : RestrictedHartreeFock(80) {}
+            int warmStarts=0, coldStarts=0;
+            double Step(int i) override
+            {
+                if (i==0) {
+                    if (startFromDensity) ++warmStarts;
+                    else ++coldStarts;
+                }
+                const double change=RestrictedHartreeFock::Step(i);
+                return startFromDensity ? 1. : change;
+            }
+        } scan;
+        scan.normalIterAfterDIIS=0;
+        scan.reuseDensity=true;
+        auto hydrogen=geometry(sto,"2\nH2\nH 0 0 0\nH 0 0 1.4\n").molecule;
+        scan.Init(&hydrogen);
+        const double first=scan.CalculateStable();
+        scan.Init(&hydrogen);
+        const double retried=scan.CalculateStable();
+        require(scan.converged && scan.coldStarts==2 && scan.warmStarts==1 && std::abs(retried-first)<1.e-10,
+            "A failed warm start did not retry the configured SCF guess exactly once.");
+
+        Chemistry::Basis split;
+        split.Load((directory/"6-31g.1.nw").string());
+        auto m=geometry(split,"2\nO2\nO -2 0 0\nO 2 0 0\n").molecule;
+        RestrictedHartreeFock rhf;
+        rhf.initGuess=1.75;
+        rhf.alpha=.3;
+        rhf.normalIterAfterDIIS=0;
+        rhf.Init(&m);
+        const double energy=rhf.CalculateStable();
+        require(rhf.converged && std::abs(energy+149.3211078223)<1.e-8,
+            "Split-valence O2 failed to relax after the first SCF state.");
+
+        auto boron=geometry(sto,"2\nB2\nB 0 0 0\nB 1 0 0\n").molecule;
+        boron.alphaElectrons=6;
+        boron.betaElectrons=4;
+        UnrestrictedHartreeFock uhf;
+        uhf.initGuess=1.75;
+        uhf.addAsymmetry=false;
+        uhf.alpha=.3;
+        uhf.normalIterAfterDIIS=0;
+        // The reused triplet solution loses stability near 3 angstrom.
+        // A fresh start can go through a higher saddle before descending.
+        m.alphaElectrons=9;
+        m.betaElectrons=7;
+        uhf.reuseDensity=true;
+        for (int k=0;k<4;++k) {
+            const double x=(2.7+.1*k)/(2.*Bohr);
+            m.atoms[0].SetPosition({-x,0,0});
+            m.atoms[1].SetPosition({ x,0,0});
+            m.Init();
+            uhf.Init(&m);
+            const double e=uhf.CalculateStable();
+            require(uhf.converged && (k!=3 || e < -149.51741),
+                "Stretched O2 scan failed to reach a lower stable state.");
+        }
+        // An early joint spin fit here can select a higher local minimum.
+        uhf.reuseDensity=false;
+        boron.atoms[0].SetPosition({-.6/Bohr,0,0});
+        boron.atoms[1].SetPosition({ .6/Bohr,0,0});
+        boron.Init();
+        uhf.Init(&boron);
+        const double shortBond=uhf.CalculateStable();
+        require(uhf.converged && std::abs(shortBond+48.3402240958)<1.e-8,
+            "Joint DIIS changed the short-bond triplet B2 solution.");
+        const double expected[]={-48.3540791991,-48.3464317392,-48.3394014276};
+        for (int k=0;k<3;++k) {
+            const double x=(2.1+.05*k)/(2.*Bohr);
+            boron.atoms[0].SetPosition({-x,0,0});
+            boron.atoms[1].SetPosition({ x,0,0});
+            boron.Init();
+            uhf.reuseDensity=k>0;
+            uhf.Init(&boron);
+            const double e=uhf.CalculateStable();
+            require(uhf.converged && std::abs(e-expected[k])<1.e-8,
+                "Triplet B2 failed to converge from a fresh or reused density.");
+        }
     }
 
     void checkMolecularReferences(const Chemistry::Basis& basis)
@@ -606,8 +708,10 @@ void runStructureTests(const std::filesystem::path& sto)
     auto h2=geometry(basis,"2\nH2\nH 0 0 0\nH 0 0 1.4\n");
     const auto lih=geometry(basis,"2\nLiH\nLi 0 0 0\nH 0 0 3\n");
     const auto water=geometry(basis,"3\nwater\nO .1 0 0\nH 1.4 1.1 .2\nH -1.6 1.0 0\n");
+    require(std::abs(Tests{}.Test(basis)+74.9659011)<1.e-6, "Water STO-3G reference energy changed.");
     inputChecks(basis,h2);
     checkMolecularReferences(basis);
+    checkStabilityRestarts(basis,sto.parent_path());
     checkHydrogen(h2);
     checkCartesian(lih);
     checkCartesian(water);

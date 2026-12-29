@@ -263,7 +263,8 @@ namespace {
         double sum=0., reference=0.;
         for(const auto& line:warm.lines) sum+=line.weight;
         for(const auto& line:sticks.lines) reference+=line.weight;
-        if(!(reference>0.) || !(std::abs(sum/reference-1.)<1.e-9))
+        if(!(reference>0.) || !(std::abs(sum/reference-1.)<1.e-9) ||
+            warm.report.find("Automatic top resolution")==std::string::npos)
             throw std::runtime_error("Water spin weighting changed the integrated harmonic intensity");
         d.rotor.maxLowerJ=4;
         d.rotor.bands[0].upper.constantsCm=Eigen::Vector3d(27.,14.,9.);
@@ -271,6 +272,7 @@ namespace {
         const auto effective=PresentProperties(water,d);
         if(effective.report.find("Upper mode 1")==std::string::npos ||
             effective.report.find("Maximum lower J 4")==std::string::npos ||
+            effective.report.find("Automatic top resolution")!=std::string::npos ||
             effective.report.find("   R   5,")!=std::string::npos ||
             effective.report.find("C2 exchange about axis b")==std::string::npos ||
             effective.lines.empty() || effective.lines.front().energyHartree==warm.lines.front().energyHartree)

@@ -9,6 +9,10 @@
 
 namespace HartreeFock {
 
+    // Both endpoints are relaxed independently to 1e-11 Eh. Use the same
+    // resolution as CI lines for determinant gaps and projected NOCI gaps.
+    inline constexpr double relaxedGapToleranceHartree = 1.e-10;
+
     struct DeltaSCFOptions {
         // Count occupied levels down from the selected spin's HOMO and
         // unoccupied levels up from its LUMO. Zero means the frontier pair.
@@ -69,6 +73,7 @@ namespace HartreeFock {
     };
 
     // Returns the ground determinant followed by the requested targets in order.
+    // Degenerate targets can be independent configurations after projection.
     // Only the initialization and tracking settings apply. A configuration
     // expansion needs one representative per target, without spin companions.
     std::vector<RelaxedDeterminant> RelaxDeltaSCFTargets(const HartreeFockAlgorithm& hf,

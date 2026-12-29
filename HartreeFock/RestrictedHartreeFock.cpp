@@ -9,7 +9,7 @@ namespace HartreeFock {
 
 
 	RestrictedHartreeFock::RestrictedHartreeFock(int iterations)
-		: HartreeFockAlgorithm(iterations), nrOccupiedLevels(0), startFromDensity(false)
+		: HartreeFockAlgorithm(iterations), nrOccupiedLevels(0)
 	{
 	}
 
@@ -72,13 +72,21 @@ namespace HartreeFock {
 			// another variant could be to subtract from the current Fock matrix the previous one to get an error estimate
 			const Eigen::MatrixXd errorMatrix = SCFError(SCFDensity(), FockMatrix);
 
-			// another choice: if reached the limit of kept matrices, replace the ones with the bigger error
-			
-			if (diis.AddValueAndError(FockMatrix, errorMatrix))
+			const bool extend = ExtendDIIS(iter);
+			// A cold Huckel start can cycle between occupations. Try the
+			// core guess once within this solve, preserving any supplied density.
+			if (extend && iter == 2 * slowSCF && !startFromDensity && initGuess > 0. && lastErrorEst > 1.e-4)
+			{
+				diis.Clear();
+				FockMatrix = SCFCore();
+				return true;
+			}
+
+			if (diis.AddValueAndError(FockMatrix, errorMatrix, extend))
 			{
 				// Density restarts can begin very close to a flat stationary
 				// point. Scale tiny DIIS residuals against the unit constraint.
-				lastErrorEst = diis.Estimate(FockMatrix, startFromDensity);
+				lastErrorEst = diis.Estimate(FockMatrix, startFromDensity || extend);
 				
 				UsedDIIS = true;
 			}
@@ -96,6 +104,7 @@ namespace HartreeFock {
 		// the Fock matrix
 		Eigen::MatrixXd FockMatrix;
 
+		if (iter == 0) diis.Clear();
 		InitFockMatrix(iter, FockMatrix);
 
 		// will be used for DIIS

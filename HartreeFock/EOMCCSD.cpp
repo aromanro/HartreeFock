@@ -5,9 +5,11 @@
 #include "EOMTriples.h"
 #include "CI.h"
 #include "RestrictedHartreeFock.h"
+#include "SpinOrbitalSpace.h"
 #include "UnrestrictedHartreeFock.h"
 
 #include <Eigen/Eigenvalues>
+#include <Eigen/Geometry>
 #include <Eigen/SparseCore>
 #include <algorithm>
 #include <cmath>
@@ -98,32 +100,87 @@ namespace HartreeFock {
         using Eigen::MatrixXd;
         using EOM::Space;
 
-        // Rotating a partially occupied degenerate shell changes the UHF
-        // reference without exciting it. CCSD truncation can split these
-        // partners by a few microhartree in either direction. A small EOM
-        // energy alone is insufficient: require a singles-dominated vector
-        // in the dipole-inactive common nullspace of the UHF A and B blocks.
-        bool darkReferenceRotation(const Space& s, double w, const Eigen::Ref<const VectorXd>& right)
+        // The real UHF orbital Hessian is A+B. A spatial rotation that
+        // changes the determinant must be a null vector of this sum, even
+        // when neither block separately annihilates it.
+        bool nullRotation(const Space& s, const VectorXd& x)
         {
-            if (s.restricted || std::abs(w) > 1.e-5) return false;
-            const auto x = right.head(s.singles);
-            if (x.squaredNorm() < .9 * right.squaredNorm()) return false;
-            VectorXd a = s.gaps.head(s.singles).cwiseProduct(x);
-            VectorXd b = VectorXd::Zero(s.singles);
-            Eigen::Vector3d dipole = Eigen::Vector3d::Zero();
+            VectorXd residual = s.gaps.head(s.singles).cwiseProduct(x);
             for (int p = 0; p < s.singles; ++p) {
                 s.check();
                 const auto& u = s.states[p];
-                for (int axis = 0; axis < 3; ++axis)
-                    dipole[axis] += s.dipole[axis](u.i, s.o + u.a) * x[p];
                 for (int q = 0; q < s.singles; ++q) {
                     const auto& v = s.states[q];
-                    a[p] += s.g(s.o + u.a, v.i, u.i, s.o + v.a) * x[q];
-                    b[p] += s.g(s.o + u.a, s.o + v.a, u.i, v.i) * x[q];
+                    residual[p] += (s.g(s.o + u.a, v.i, u.i, s.o + v.a) +
+                        s.g(s.o + u.a, s.o + v.a, u.i, v.i)) * x[q];
                 }
             }
-            // Allow the residual of the converged EOM eigenvector.
-            return a.norm() <= 1.e-8 && b.norm() <= 1.e-8 && dipole.norm() <= 1.e-8;
+            return residual.norm() <= 1.e-8;
+        }
+
+        // Act on each normalized Cartesian shell with axis.(r x grad).
+        // The radial derivative cancels. For x d/dy the y power is lowered
+        // by one and the x power raised by one, with the normalization ratio
+        // sqrt((2 lx + 1)/(2 ly - 1)). All centers lie on the rotation axis.
+        MatrixXd generator(const Systems::Molecule& mol, const Eigen::Vector3d& axis)
+        {
+            const auto n = mol.CountNumberOfContractedGaussians();
+            MatrixXd g = MatrixXd::Zero(n,n);
+            for (const auto& atom : mol.atoms)
+                for (const auto& shell : atom.shells)
+                    for (const auto& src : shell.basisFunctions)
+                        for (const auto& dst : shell.basisFunctions) {
+                            const auto& a = src.angularMomentum;
+                            const auto& b = dst.angularMomentum;
+                            for (int i = 0; i < 3; ++i) {
+                                if (!axis[i] || a.N(i) != b.N(i)) continue;
+                                const int j = (i+1)%3, k = (i+2)%3;
+                                if (a.N(j)+1 == b.N(j) && a.N(k) == b.N(k)+1)
+                                    g(dst.ID,src.ID) += axis[i]*a.N(k)*std::sqrt((2.*a.N(j)+1.)/(2.*a.N(k)-1.));
+                                if (a.N(k)+1 == b.N(k) && a.N(j) == b.N(j)+1)
+                                    g(dst.ID,src.ID) -= axis[i]*a.N(j)*std::sqrt((2.*a.N(k)+1.)/(2.*a.N(j)-1.));
+                            }
+                        }
+            return g;
+        }
+
+        MatrixXd referenceRotations(const UnrestrictedHartreeFock& hf, const Space& s)
+        {
+            const auto& mol = *hf.integralsRepository.getMolecule();
+            if (!s.singles || hf.nrOccupiedLevelsPlus == hf.nrOccupiedLevelsMinus ||
+                mol.ElectricField.Length() != 0.) return {};
+            // An atom has three generators and a linear molecule has one.
+            // A bent molecule has no continuous spatial symmetry.
+            const bool atom = mol.atoms.size() == 1;
+            Eigen::Vector3d axis;
+            if (!atom) {
+                auto displacement = [&](size_t i) {
+                    const auto v = mol.atoms[i].position - mol.atoms[0].position;
+                    return Eigen::Vector3d(v.X, v.Y, v.Z);
+                };
+                axis = displacement(1).normalized();
+                for (size_t i = 2; i < mol.atoms.size(); ++i)
+                    if (axis.cross(displacement(i)).norm() > 1.e-10) return {};
+            }
+            const SpinOrbitalSpace orbitals(hf);
+            MatrixXd z(s.singles, atom ? 3 : 1);
+            int rank = 0;
+            for (int i = 0; i < z.cols(); ++i) {
+                if (atom) axis = Eigen::Vector3d::Unit(i);
+                const MatrixXd g = hf.GetOverlapMatrix().matrix * generator(mol, axis);
+                const MatrixXd up = hf.Cplus.transpose() * g * hf.Cplus;
+                const MatrixXd down = hf.Cminus.transpose() * g * hf.Cminus;
+                VectorXd x(s.singles);
+                for (int p = 0; p < s.singles; ++p) {
+                    const auto& u = s.states[p];
+                    x[p] = (s.alpha(u.i) ? up : down)(orbitals.virtualOrbital(u.a).mo, orbitals.occupied(u.i).mo);
+                }
+                for (int j = 0; j < rank; ++j) x -= z.col(j).dot(x) * z.col(j);
+                if (x.norm() < 1.e-7) continue; // occupied space unchanged
+                x.normalize();
+                if (nullRotation(s,x)) z.col(rank++) = x;
+            }
+            return z.leftCols(rank);
         }
 
         // UHF uses the entire delta-Ms = 0 space. In RHF, form the singlet
@@ -253,7 +310,8 @@ namespace HartreeFock {
         : reference(Spectral::ElectronicSpectrum::captureReference(hf)), cc(hf) {}
 
     EOMCCSD::EOMCCSD(UnrestrictedHartreeFock& hf)
-        : reference(Spectral::ElectronicSpectrum::captureReference(hf)), cc(hf) {}
+        : reference(Spectral::ElectronicSpectrum::captureReference(hf)), cc(hf),
+          rotations(referenceRotations(hf,cc.space())) {}
 
     Spectral::ElectronicSpectrum EOMCCSD::spectrum(Spectral::ExcitationLimits limits, bool triples)
     {
@@ -304,7 +362,7 @@ namespace HartreeFock {
         // root. Never report a silently truncated spectrum at the memory cap.
         int count = limits.cutoffEV ? (std::min)(requested, 8) : requested;
         EOM::Eigenstates roots;
-        int first = 0, end = 0;
+        std::vector<int> selected;
         while (true) {
             if (count > 1024)
                 throw std::length_error("Too many EOM states. Specify a small excited-state count.");
@@ -319,25 +377,38 @@ namespace HartreeFock {
             constexpr double unlimited = (std::numeric_limits<double>::infinity)();
             roots = EOM::diagonalize(right, left, sector.gaps, count, seeds, false,
                 cutoff ? std::nextafter(cutoff / Hartree, unlimited) : unlimited);
-            end = int(roots.energies.size());
+            int end = int(roots.energies.size());
             while (cutoff && end && roots.energies[end - 1] * Hartree > cutoff) --end;
-            first = 0;
-            while (first < end && darkReferenceRotation(s, roots.energies[first], roots.right.col(first)))
-                ++first;
-            if (first < end && roots.energies[first] <= 0.)
-                throw std::runtime_error("Nonpositive EOM excitation. Check HF stability.");
+            // Truncation splits a degenerate reference and dresses its
+            // rotations with doubles and other singles. Compare both EOM
+            // vectors to independently verified symmetry directions. The
+            // correlated singles alone need not be exact HF null vectors.
+            auto rotation = [&](const auto& x) {
+                return (rotations.transpose() * x.head(s.singles)).norm() > .9 * x.norm();
+            };
+            selected.clear();
+            int skipped = 0;
+            for (int k = 0; k < end && int(selected.size()) < requested; ++k) {
+                const double w = roots.energies[k];
+                if (skipped < rotations.cols() && std::abs(w) <= 1.e-3 &&
+                    rotation(roots.right.col(k)) && rotation(roots.left.col(k))) {
+                    ++skipped;
+                    continue;
+                }
+                if (w <= 0.) throw std::runtime_error("Nonpositive EOM excitation. Check HF stability.");
+                selected.push_back(k);
+            }
             // Count positive parents for both scans and spectra. Excluded
             // reference partners must not use up a requested excited state.
-            if (end < count || count == dimension || end - first >= requested) break;
-            count = (std::min)(first + (std::min)(requested, dimension - first), 2 * count);
+            if (end < count || count == dimension || int(selected.size()) == requested) break;
+            count = (std::min)(skipped + (std::min)(requested, dimension - skipped), 2 * count);
         }
-        end = first + (std::min)(requested, end - first);
-        if (end == first || (lastEnergyOnly && end - first < requested)) return result;
+        if (selected.empty() || (lastEnergyOnly && int(selected.size()) < requested)) return result;
 
         // A bond scan needs only the requested energy, even for a dark
         // state. Skip lambda, transition dipoles and all other star shifts.
         if (lastEnergyOnly) {
-            const int k = end - 1;
+            const int k = selected.back();
             double w = roots.energies[k];
             if (correction) w += correction->shift(w, sector.lift(roots.left.col(k)), sector.lift(roots.right.col(k)));
             if (!std::isfinite(w) || w <= 0.) throw std::runtime_error("Invalid corrected EOM excitation");
@@ -349,14 +420,14 @@ namespace HartreeFock {
         // doubles vectors for both moments. No explicit triples dipole terms.
         const auto lambda = sector.lift(EOM::solveLinear(left, sector.gaps, -sector.project(eq.gradient())));
         const Moments dipoles(s, correction ? correction->corrected : cc.amplitudes(), lambda);
-        for (int k = first; k < end; ++k) {
+        for (int k : selected) {
             s.check();
             const auto l = sector.lift(roots.left.col(k));
             const auto r = sector.lift(roots.right.col(k));
             double w = roots.energies[k];
             if (correction) w += correction->shift(w, l, r);
             result.transitions.push_back(dipoles.transition(w, l, r));
-            result.transitions.back().eomParentRoot = k - first + 1;
+            result.transitions.back().eomParentRoot = static_cast<unsigned int>(result.transitions.size());
         }
         // The star shift can reorder roots. Preserve the chart's assumption
         // that adjacent transitions are ordered by the final photon energy.

@@ -294,6 +294,33 @@ namespace {
         require(std::abs(area-expected) < 1.e-4, "Broadened band area in km/mol");
     }
 
+    void automaticTopWeights()
+    {
+        // C2H4/STO-3G principal constants. A second, weak allowed band and a
+        // roundoff-sized third band exercise the two distinct weight bounds.
+        NormalModes top;
+        top.rotor=Rotor::Asymmetric;
+        top.rotationalCm << 4.98595494531,1.03260147993,.855438429353;
+        top.frequenciesCm=Eigen::Vector3d(3000.,3200.,3400.);
+        top.dipoleDerivatives=Eigen::Vector3d(1.,1.e-7,1.e-12).asDiagonal();
+        top.intensities=top.dipoleDerivatives.colwise().squaredNorm().transpose();
+        const auto automatic=RotationalBands(top,295.);
+        Eigen::Vector3d total=Eigen::Vector3d::Zero();
+        for(const auto& line:automatic) total[line.mode]+=line.weight;
+        require(automatic.size()<300000 && !total[2] && std::abs(total[0]-1.)<4.e-12 &&
+            std::abs(total[1]/top.intensities[1]-1.)<4.e-12,
+            "Automatic top lost weak-band area or retained negligible components");
+
+        RotorModel exact;
+        exact.maxLowerJ=8;
+        total.setZero();
+        for(const auto& line:RotationalBands(top,295.,nullptr,1.,1.,IRIntensityUnit::Relative,exact))
+            total[line.mode]+=line.weight;
+        for(int i=0;i<3;++i)
+            require(std::abs(total[i]/top.intensities[i]-1.)<1.e-12,
+                "Explicit J cutoff did not retain the full set of bands");
+    }
+
     void rotationalTests(const NormalModes& lih)
     {
         const auto sticks = InfraredLines(lih);
@@ -860,6 +887,7 @@ void runVibrationTests(const std::filesystem::path& sto)
     modeCounts();
     roundedTops();
     openShellIR(basis);
+    automaticTopWeights();
     rotationalTests(lih);
     vibrationalSolverSelection();
     radialRecovery();

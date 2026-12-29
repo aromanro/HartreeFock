@@ -1429,38 +1429,88 @@ END
 			throw std::runtime_error("EOM cutoff must precede the final star shift");
 	}
 
-	void checkEOMOpenShell(const Chemistry::Basis& basis)
+	void checkEOMOpenShell(const Chemistry::Basis& basis, const std::filesystem::path& directory)
 	{
-		// In the unfiltered Jacobian, B and C have two reference partners
-		// split by a few microhartree. F and OH lie at numerical zero.
-		for (unsigned int z : {5u, 6u, 9u, 8u}) {
-			auto mol = neutralAtom(basis, z);
-			if (z == 8) {
-				mol.atoms.push_back(neutralAtom(basis, 1).atoms.front());
-				mol.atoms.back().SetPosition({0., 0., 1.83});
-				mol.alphaElectrons = 5;
-				mol.betaElectrons = 4;
+		// Regression values from the first non-rotational roots of the
+		// unfiltered Jacobian. In 6-31G the two B partners lie at +5.29e-5
+		// Eh, while the triples shift takes them below zero. In O, OH and
+		// NO the reference rotations are null only in the sum A+B.
+		Chemistry::Basis split;
+		split.Load((directory / "6-31g.1.nw").string());
+		struct Example {
+			const Chemistry::Basis& basis;
+			unsigned int z, partner;
+			double distance, energy;
+			bool star = false;
+		};
+		const Example examples[] = {
+			{basis, 5, 0, 0., .113656007255}, {basis, 6, 0, 0., .109700740534},
+			{basis, 9, 0, 0., .972934940678}, {basis, 8, 1, 1.83, .224243623977},
+			{basis, 13, 0, 0., .1856058498}, {basis, 7, 8, 2.174, .2562954649},
+			{split, 5, 0, 0., .1147178849}, {split, 5, 0, 0., .1142808616, true},
+			{split, 8, 0, 0., .6130848823}, {split, 8, 1, 1.83, .1589718108},
+			{split, 6, 1, 2.12, .00716751579, true}
+		};
+		for (const auto& test : examples) {
+			auto mol = neutralAtom(test.basis, test.z);
+			if (test.partner) {
+				mol.atoms.push_back(neutralAtom(test.basis, test.partner).atoms.front());
+				const double a = test.distance / 3.;
+				mol.atoms.back().SetPosition({a, 2.*a, 2.*a});
+				mol.betaElectrons = (test.z + test.partner) / 2;
+				mol.alphaElectrons = mol.betaElectrons + 1;
 				mol.Init();
 			}
 			HartreeFock::UnrestrictedHartreeFock uhf;
+			uhf.addAsymmetry = false;
+			uhf.enforceAtomicSymmetry = true;
+			uhf.initGuess = 1.75;
+			uhf.alpha = .3;
 			uhf.normalIterAfterDIIS = 0;
 			uhf.Init(&mol);
-			uhf.Calculate();
+			uhf.CalculateStable();
 			HartreeFock::EOMCCSD solver(uhf);
-			const auto lines = solver.spectrum({2});
-			const double expected = z == 5 ? .113656007255 : z == 6 ? .109700740534 :
-				z == 9 ? .972934940678 : .224243623977;
-			if (lines.transitions.size() != 2 || lines.transitions[0].eomParentRoot != 1 ||
-				lines.transitions[1].eomParentRoot != 2 ||
-				!(std::abs(lines.transitions[0].energy - expected) < 1.e-8 &&
-					std::abs(solver.excitationEnergy(1) - expected) < 1.e-8))
+			const auto lines = solver.spectrum({2}, test.star);
+			if (lines.transitions.size() != 2)
+				throw std::runtime_error("EOM reference rotation consumed a requested state");
+			// A triples shift can reorder the two degenerate boron roots.
+			const int first = lines.transitions[0].eomParentRoot == 1 ? 0 : 1;
+			if (lines.transitions[first].eomParentRoot != 1 || lines.transitions[1-first].eomParentRoot != 2 ||
+				!(std::abs(lines.transitions[first].energy - test.energy) < 1.e-8 &&
+					std::abs(solver.excitationEnergy(1, test.star) - test.energy) < 1.e-8))
 				throw std::runtime_error("EOM reference rotation counted as an excited state");
-			if (z == 9) {
+			if (test.z == 5 && !solver.spectrum({0,.05}, test.star).transitions.empty())
+				throw std::runtime_error("Reference rotation leaked through EOM energy cutoff");
+			if (test.z == 9) {
 				try { solver.excitationEnergy(3); }
 				catch (const std::runtime_error&) { continue; }
 				throw std::runtime_error("EOM returned an unavailable fluorine root");
 			}
 		}
+
+		// H2+ has a genuine small bonding/antibonding splitting. Its
+		// s-only basis has no spatial rotation connecting these states.
+		auto ion = diatomic(basis,1,1);
+		ion.atoms[1].SetPosition({0.,0.,10.});
+		ion.betaElectrons = 0;
+		ion.Init();
+		HartreeFock::UnrestrictedHartreeFock hf;
+		hf.addAsymmetry = false;
+		hf.normalIterAfterDIIS = 0;
+		hf.Init(&ion);
+		hf.CalculateStable();
+		const double gap = HartreeFock::EOMCCSD(hf).excitationEnergy(1);
+		if (!(std::abs(gap - 8.949765968e-5) < 1.e-9))
+			throw std::runtime_error("EOM dropped a real low-energy H2+ excitation");
+		hf.StartFromOccupied(hf.Cplus.col(1), Eigen::MatrixXd(2,0));
+		hf.Calculate();
+		HartreeFock::EOMCCSD inverted(hf);
+		try { inverted.excitationEnergy(1); }
+		catch (const std::runtime_error& error) {
+			if (std::string(error.what()).find("Nonpositive EOM excitation") != std::string::npos) return;
+			throw;
+		}
+		throw std::runtime_error("EOM ignored a genuine low-energy instability");
 	}
 
 	void checkEOMLithiumSearch(const std::filesystem::path& directory)
@@ -3241,7 +3291,7 @@ int main(int argc, char** argv)
 		checkOccupationTracking();
 		checkDeltaSCFRelaxation(basis);
 		checkEOMWater(basis);
-		checkEOMOpenShell(basis);
+		checkEOMOpenShell(basis, sto.parent_path());
 		checkEOMLithiumSearch(sto.parent_path());
 		checkWaterCIS(basis);
 		checkClosedShellEquivalence(basis);
@@ -3719,7 +3769,10 @@ int main(int argc, char** argv)
 					NOCITests::chain(u);
 				}
 				// Exclude boron's two zero modes from the selectable roots.
-				if (skipped) checkInvalidDeltaSCFRoot(u, m - skipped + 1);
+				if (skipped) {
+					checkInvalidDeltaSCFRoot(u, m - skipped + 1);
+					NOCITests::degenerate(u);
+				}
 
 				double sumD = 0.;
 				unsigned int state = skipped + 1;

@@ -15,6 +15,7 @@
 #include "UnrestrictedHartreeFock.h"
 
 #include <sstream>
+#include <stdexcept>
 
 #include <fstream>
 #include <iostream>
@@ -31,11 +32,8 @@ Tests::~Tests()
 }
 
 
-void Tests::Test(Chemistry::Basis& basis) const
+double Tests::Test(const Chemistry::Basis& basis) const
 {
-	std::ofstream file("tests.txt");
-
-	
 	/*
 	Orbitals::GaussianOrbital orbital1, orbital2;
 
@@ -127,9 +125,9 @@ void Tests::Test(Chemistry::Basis& basis) const
 	H2O.atoms.push_back(H2);
 	H2O.atoms.push_back(O);
 
-	H2O.SetIDs();
+	H2O.Init();
 
-	// should have energy = 74.9659011 Hartree for the configuration from Mathematica Journal!!!!!
+	// The STO-3G reference energy is checked by the structure tests.
 	// **************************************************************************************************
 	
 	
@@ -190,6 +188,7 @@ void Tests::Test(Chemistry::Basis& basis) const
 	// should have -187.634176090515 Hartree for 6-31G*
 	// for a bond length of approx 2.2 Bohr
 
+	//std::ofstream file("tests.txt");
 	//TestMatrices(H2O, file);
 	//TestMatrices(N2Molecule, file);
 	
@@ -255,9 +254,9 @@ void Tests::Test(Chemistry::Basis& basis) const
 	//HartreeFockAlgorithm.Init(&ArAtom);
 	
 	
-	HartreeFockAlgorithm.Calculate();
-
-	//file << "Density matrix:" << std::endl << HartreeFockAlgorithm.P;
+	const double energy = HartreeFockAlgorithm.Calculate();
+	if (!HartreeFockAlgorithm.converged) throw std::runtime_error("Water RHF test failed to converge.");
+	return energy;
 }
 
 void Tests::TestMatrices(Systems::Molecule& molecule, std::ofstream& file) const

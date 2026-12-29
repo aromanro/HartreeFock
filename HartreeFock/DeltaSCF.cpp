@@ -150,8 +150,9 @@ namespace HartreeFock {
                 throw std::runtime_error("Spin contamination makes the Delta-SCF singlet estimate unreliable.");
             const double tripletGap = energy - ref.energyHartree;
             const double singletGap = 2. * result.spectrum.transitions.front().energy - tripletGap;
-            if (!(tripletGap > 0. && singletGap > 0. && std::isfinite(singletGap)))
-                throw std::runtime_error("The matched Delta-SCF singlet or triplet gap is nonpositive. Check the reference.");
+            if (!(tripletGap > relaxedGapToleranceHartree && singletGap > relaxedGapToleranceHartree &&
+                  std::isfinite(tripletGap) && std::isfinite(singletGap)))
+                throw std::runtime_error("The matched Delta-SCF singlet or triplet gap is negative or unresolved. Check the reference.");
             result.tripletSpinSquared = spin;
             result.tripletEnergyHartree = tripletGap;
             result.singletEnergyHartree = singletGap;
@@ -254,8 +255,10 @@ namespace HartreeFock {
                 state.energyHartree = target.optimize();
                 excitedReference = ElectronicSpectrum::captureReference(target);
                 const double gap = state.energyHartree - ref.energyHartree;
-                if (!std::isfinite(gap) || gap <= 0.)
-                    throw std::runtime_error("Delta-SCF excitation energy must be positive. Check the reference and promotion.");
+                // Degenerate determinants may still mix in NOCI. Validate
+                // the promotion here and require a resolved gap for a line.
+                if (!std::isfinite(gap) || gap < -relaxedGapToleranceHartree)
+                    throw std::runtime_error("Invalid or negative Delta-SCF excitation energy. Check the reference and promotion.");
 
                 state.occupied = { occupied(target.Cplus, target.occupiedPlus),
                     occupied(target.Cminus, target.occupiedMinus) };
@@ -311,6 +314,9 @@ namespace HartreeFock {
         const auto guesses = parent.guesses({ options });
         const Relaxation relaxed(parent, options, options.cisGuided ? &guesses.front() : nullptr);
         const auto& state = relaxed.state;
+        const double gap = state.energyHartree - parent.ref.energyHartree;
+        if (gap <= relaxedGapToleranceHartree)
+            throw std::runtime_error("The Delta-SCF gap is unresolved at SCF precision. Try a different promotion.");
         const auto& excited = state.occupied;
         const auto ground = parent.ground();
         const auto& S = hf.GetOverlapMatrix().matrix;
@@ -335,7 +341,7 @@ namespace HartreeFock {
         result.determinantDipole = transition.dipole;
 
         Spectral::ElectronicTransition line;
-        line.energy = state.energyHartree - parent.ref.energyHartree;
+        line.energy = gap;
         line.transitionDipole = transition.dipole;
         if (options.spinAdaptDipole) {
             std::optional<OccupiedDeterminant> partner;

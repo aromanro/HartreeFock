@@ -126,6 +126,7 @@ namespace HartreeFock {
             r->startFromDensity = true;
             install(r->DensityMatrix, r->orthogonalDensity, 2. * a.perturbedDensity(step));
         } else {
+            u->startFromDensity = true;
             u->diisPlus.Clear();
             u->diisMinus.Clear();
             install(u->DensityMatrixPlus, u->orthogonalDensityPlus, a.perturbedDensity(step));

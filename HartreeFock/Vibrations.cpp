@@ -401,6 +401,14 @@ namespace HartreeFock {
         // lower bound is attained in all three odd-only cases, so the
         // constant cancels after shifting. A linear rotor has B = C.
         const int limit=linear ? 100000 : 96;
+        // An automatic top spectrum can have millions of components even
+        // for a symmetry-forbidden mode with just roundoff in its dipole.
+        // Bound the *sum* of the omitted fundamentals relative to the most
+        // intense one. The explicit-J route keeps all requested bands.
+        const bool automaticTop=!linear && kT>0. && !model.maxLowerJ;
+        constexpr double negligible=1.e-18;
+        const double bandFloor=automaticTop && m.intensities.size()
+            ? negligible*m.intensities.maxCoeff()/m.intensities.size() : 0.;
         int last=model.maxLowerJ.value_or(firstJ);
         if (last<firstJ || last>limit)
             throw std::invalid_argument("Maximum lower J is out of range or excludes every allowed spin species.");
@@ -495,12 +503,19 @@ namespace HartreeFock {
                     populations[a] = population(current.energies[a]-origin-shift,current.parity[a]);
                 partition += populations.sum();
             }
+            // A top has at most sum_{J=0..96} 3(2J+1)^2 = 3,650,595
+            // candidate lines per mode. Using the partial partition sum
+            // (a lower bound on the final sum) limits the additional omitted
+            // area to <4e-12 of *each* retained fundamental, even a weak one.
+            const double populationFloor=automaticTop ? negligible*partition : 0.;
             std::array<std::optional<RotorBlock>,3> commonUpper;
             for (int mode = 0; mode < m.frequenciesCm.size(); ++mode) {
                 const double nu = m.frequenciesCm[mode];
-                if (nu <= 0. || m.intensities[mode] <= 0.) continue;
+                if (nu <= 0. || m.intensities[mode] <= bandFloor) continue;
+                checkCancel(cancel);
                 const Vector3d mu = body.col(mode);
                 const auto& band=bands[mode];
+                const double lineFloor=populationFloor*m.intensities[mode];
                 for (int d = -1; d <= 1; ++d) {
                     const int upperJ = J+d;
                     if (upperJ < 0 || (!J && !upperJ)) continue;
@@ -533,7 +548,7 @@ namespace HartreeFock {
                         const auto strengths=axial ? MatrixXd{} : topStrengths(current,upper,J,d,mu);
                         for (int a = 0; a < current.energies.size(); ++a) {
                             const double prob = populations[a];
-                            if (!prob) continue;
+                            if (prob<=populationFloor) continue;
                             for (int b = 0; b < upper.energies.size(); ++b) {
                                 double nuLine=nu+upper.energies[b]-current.energies[a]
                                     +lowerD*jj*jj-band.distortion*xx*xx;
@@ -549,7 +564,8 @@ namespace HartreeFock {
                                     nuLine-=2.*band.abc[0]*band.zeta*kp*l;
                                 } else strength=strengths(b,a);
                                 if (!std::isfinite(nuLine)) throw std::runtime_error("Nonfinite rotational line.");
-                                if (nuLine > 0. && strength > 1.e-24*m.intensities[mode])
+                                if (nuLine > 0. && strength > 1.e-24*m.intensities[mode] &&
+                                    (!automaticTop || prob*strength>lineFloor))
                                     lines.push_back({mode,J,upperJ,a,b,nuLine,prob*strength,
                                         pair ? current.parity[a] : 0,0,k,kp});
                             }

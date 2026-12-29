@@ -1,4 +1,5 @@
 #include "CIDetail.h"
+#include "CIDirect.h"
 #include "CISolverTests.h"
 #include "ElectronicSolverPolicyTests.h"
 #include "CIDirectTests.h"
@@ -118,6 +119,38 @@ namespace {
             {1,{1.638036840407,1.136548822547,0.}},{1,{-1.638036840407,1.136548822547,0.}}},5,5);
     }
 
+    void checkStretchedN2(const Chemistry::Basis& basis, double r)
+    {
+        auto n2=moleculeCI(basis,{{7,{}},{7,{0.,0.,r}}},7,7);
+        RestrictedHartreeFock hf;
+        hf.alpha=.3;
+        hf.initGuess=1.75;
+        hf.normalIterAfterDIIS=0;
+        hf.Init(&n2);
+        hf.CalculateStable();
+        requireCI(hf.converged,"Stretched N2 stable RHF reference");
+
+        CIRequest req;
+        req.space={{0,1,2,3},{4,5,6,7,8,9},{10,11,12,13,14,15,16,17},3,3};
+        req.stateCount=3;
+        req.twiceSpin=0;
+        const auto ci=CalculateCASCI(hf,req);
+        const CI::Space space(req.space,nullptr);
+        requireCI(ci.totalHartree.size()==3 &&
+            std::is_sorted(ci.totalHartree.data(),ci.totalHartree.data()+3) &&
+            CI::spinAction(space,ci.coefficients).colwise().norm().maxCoeff()<1.e-7,
+            "Stretched N2 CAS(6,6) singlets");
+        // Check the reported absolute energies against independent, unshifted
+        // products with the full integral transform and direct CI operator.
+        const auto in=CI::transform(hf,hf.C,req.space,CIWorkspaceLimit(req));
+        const CI::Direct op(in,space);
+        for (int j=0;j<req.stateCount;++j) {
+            const auto x=ci.coefficients.col(j);
+            requireCI((op.apply(x)-ci.totalHartree[j]*x).norm()<=req.residualTolerance,
+                "Stretched N2 CAS(6,6) Hamiltonian residual");
+        }
+    }
+
     void checkSplitValenceCI(const std::filesystem::path& directory)
     {
         // Put a singlet and triplet on opposite sides of the first root's
@@ -166,6 +199,10 @@ namespace {
                 std::is_sorted(ci.totalHartree.data(),ci.totalHartree.data()+3),
                 "Stretched N2 6-31G CASCI singlets");
         }
+        for (double r : {8.5,11.}) checkStretchedN2(basis,r);
+        Chemistry::Basis smaller;
+        smaller.Load((directory/"3-21g.1.nw").string());
+        checkStretchedN2(smaller,8.);
         // Carry the accepted density along the scan, including through the
         // change of RHF solution on the way to the stretched C2 point.
         auto carbon=moleculeCI(basis,{{6,{}},{6,{1.,0.,0.}}},6,6);
@@ -188,7 +225,7 @@ namespace {
         ci.active={4,5,6,7};
         const double total=PostHFScanEnergy(scan,PostHFMethod::CASCI,1,ci,CIScanQuantity::GroundTotal);
         requireCI(std::abs(total+75.20291614945)<1.e-7,"Stretched C2 6-31G CASCI energy");
-        std::cout << "Water CASSCF and stretched N2 and C2 CASCI in 6-31G passed\n";
+        std::cout << "Split-valence water CASSCF and stretched N2 and C2 CASCI passed\n";
     }
 
     // Literal second quantization on all 256 Fock slots, without the production links.

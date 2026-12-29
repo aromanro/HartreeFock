@@ -7,11 +7,12 @@
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 
 namespace NOCITests {
     using namespace HartreeFock;
 
-    inline void verify(const NOCIResult& r, int n, int discarded, double spin, bool mixed)
+    inline void verify(const NOCIResult& r, int n, int discarded, double spin, bool mixed, int unresolved = 0)
     {
         const auto& C = r.coefficients;
         const auto& S = r.overlap;
@@ -19,7 +20,7 @@ namespace NOCITests {
         const auto& spec = r.spectrum;
         const int rank = n - discarded;
         if (!(r.spin == spin && r.discarded == discarded && static_cast<int>(r.configurations.size()) == n &&
-              C.rows() == n && C.cols() == rank && spec.transitions.size() == size_t(rank - 1) &&
+              C.rows() == n && C.cols() == rank && spec.transitions.size() == size_t(rank - 1 - unresolved) &&
               r.energiesHartree.size() == rank && S.isApprox(S.transpose()) && H.isApprox(H.transpose()) &&
               (C.transpose() * S * C).isIdentity(1.e-8)))
             throw std::runtime_error("NOCI rank or projected-state normalization failed");
@@ -32,14 +33,19 @@ namespace NOCITests {
                (C.rightCols(rank - 1).transpose() * residual.rightCols(rank - 1)).norm() < 1.e-8))))
             throw std::runtime_error("NOCI eigenpair residual or fixed reference failed");
         for (int k = 1; k < rank; ++k) {
-            const auto& line = spec.transitions.at(k - 1);
+            if (k <= unresolved) {
+                if (!(std::abs(shifts[k] - shifts[0]) <= relaxedGapToleranceHartree))
+                    throw std::runtime_error("NOCI suppressed a resolved state");
+                continue;
+            }
+            const auto& line = spec.transitions.at(k - 1 - unresolved);
             double strength = 0.;
             for (const auto& d : r.electronicDipoles) {
                 const double mu = C.col(0).dot(d * C.col(k));
                 strength += mu * mu;
             }
             if (!(line.upperState == static_cast<unsigned int>(k) && line.lowerState == 0 &&
-                  shifts[k] >= shifts[k - 1] && line.energy > 0. &&
+                  shifts[k] >= shifts[k - 1] && line.energy > relaxedGapToleranceHartree &&
                   std::abs(line.energy - (shifts[k] - shifts[0])) < 1.e-10 &&
                   std::abs(line.getDipoleStrength() - strength) < 1.e-8))
                 throw std::runtime_error("NOCI mixed-state ordering, gap or moment failed");
@@ -118,6 +124,47 @@ namespace NOCITests {
         checkLine(result.spectrum.transitions.at(0), exact);
         if (!result.overlap.isIdentity(1.e-10))
             throw std::runtime_error("NOCI one-electron limit failed");
+
+        // The one-electron Hamiltonian controls the gap exactly. Keep g
+        // occupied and tune u across zero in the orthonormal MO basis.
+        const Eigen::VectorXd dual = hf.GetOverlapMatrix().matrix * hf.Cplus.col(1);
+        for (double gap : { -1.e-6, -5.e-11, 5.e-11, 1.e-6 }) {
+            UnrestrictedHartreeFock parent;
+            parent.Init(hf.integralsRepository.getMolecule());
+            parent.h = gap * dual * dual.transpose();
+            parent.StartFromOccupied(hf.Cplus.col(0), Eigen::MatrixXd(2, 0));
+            parent.Calculate();
+            if (!parent.converged) throw std::runtime_error("Two-level UHF failed");
+            const bool unresolved = std::abs(gap) < 1.e-10;
+            if (!unresolved && gap > 0.) {
+                const auto resolved = CalculateDeltaSCF(parent);
+                if (!(std::abs(resolved.spectrum.transitions.at(0).energy - gap) < 1.e-13))
+                    throw std::runtime_error("Delta-SCF lost a resolved gap");
+            } else {
+                std::string message;
+                try { CalculateDeltaSCF(parent); }
+                catch (const std::runtime_error& e) { message = e.what(); }
+                if (message.find(unresolved ? "unresolved" : "negative") == std::string::npos)
+                    throw std::runtime_error("Delta-SCF misclassified a small or negative gap");
+                if (!unresolved) continue;
+            }
+            const auto fixed = CalculateNOCIFromTargets(parent, {{}}, false);
+            verify(fixed, 2, 0, .5, false, unresolved ? 1 : 0);
+            if (!(std::abs(fixed.energiesHartree[1] - fixed.energiesHartree[0] - gap) < 1.e-13))
+                throw std::runtime_error("NOCI changed the signed gap");
+        }
+    }
+
+    inline void degenerate(const UnrestrictedHartreeFock& boron)
+    {
+        // The p -> p promotion is degenerate with the ground determinant.
+        // The independent 2s -> p transition must keep its original index.
+        for (bool mix : { true, false }) {
+            const auto result = CalculateNOCIFromTargets(boron, {{0, 0}, {1, 0}}, mix);
+            verify(result, 3, 0, .5, mix, 1);
+            if (!(std::abs(result.spectrum.transitions.front().energy - .4102837430321) < 1.e-8))
+                throw std::runtime_error("Boron NOCI lost the 2s excitation");
+        }
     }
 
     inline void chain(const UnrestrictedHartreeFock& hf)

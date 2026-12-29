@@ -10,6 +10,7 @@
 #include "BoysFunction.h"
 
 
+#include <algorithm>
 #include <atomic>
 #include <memory>
 #include <vector>
@@ -55,6 +56,7 @@ namespace HartreeFock {
 		int maxIterations;
 
 		bool inited;
+		bool startFromDensity = false;
 
 	public:
 		Eigen::MatrixXd h;
@@ -99,7 +101,8 @@ namespace HartreeFock {
 
 		double Calculate();
 		// Check real, spin-conserving occupied-virtual rotations on molecular
-		// references. Tracked occupations keep their requested stationary state.
+		// references. Each downhill restart gets its own iteration budget.
+		// Tracked occupations keep their requested stationary state.
 		double CalculateStable();
 		// A cancelled calculation returns its last HF estimate, never a partial MP2 result.
 		double CalculateWithOptionalMp2(bool includeMp2);
@@ -153,6 +156,19 @@ namespace HartreeFock {
 
 	protected:
 		virtual bool TracksOccupations() const { return false; }
+
+		// After ten full DIIS histories, give slow molecular solves a
+		// larger, scaled subspace. Tracked states have their own policy.
+		static constexpr int slowSCF = 60;
+		int RefinementStart() const
+		{
+			const int window = (std::min)(maxIterations, maxDIISiterations);
+			return window - window / 10;
+		}
+		bool ExtendDIIS(int iter) const
+		{
+			return iter >= slowSCF && !TracksOccupations() && integralsRepository.getMolecule()->atoms.size() > 1;
+		}
 
 		// Initialize a fresh solver for another state of the same molecule.
 		void InitFromReference(const HartreeFockAlgorithm& reference);

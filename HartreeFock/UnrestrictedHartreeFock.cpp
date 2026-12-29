@@ -10,7 +10,7 @@ namespace HartreeFock {
 
 
 	UnrestrictedHartreeFock::UnrestrictedHartreeFock(int iterations)
-		: HartreeFockAlgorithm(iterations), nrOccupiedLevelsPlus(0), nrOccupiedLevelsMinus(0), addAsymmetry(true), asymmetry(0.1), startFromDensity(false)
+		: HartreeFockAlgorithm(iterations), nrOccupiedLevelsPlus(0), nrOccupiedLevelsMinus(0), addAsymmetry(true), asymmetry(0.1)
 	{
 	}
 
@@ -116,16 +116,27 @@ namespace HartreeFock {
 			const Eigen::MatrixXd errorMatrixPlus = SCFError(SCFDensityPlus(), FockMatrixPlus);
 			const Eigen::MatrixXd errorMatrixMinus = SCFError(SCFDensityMinus(), FockMatrixMinus);
 
-			if (trackerPlus.active())
+			// On a fresh UHF guess the two spin channels may still be
+			// separating. Coupling them too early can lock in a higher
+			// state. Reserve the last part of the window for a joint fit.
+			const bool extend = ExtendDIIS(iter) && (startFromDensity || iter >= RefinementStart());
+			const bool joint = trackerPlus.active() || extend;
+			const auto n = h.rows();
+			// Never combine separate-spin histories with stacked spin blocks.
+			if (!diisPlus.values.empty() && diisPlus.values.back().rows() != (joint ? 2 * n : n))
 			{
-				// Extrapolate both spins with the same coefficients. Independent
-				// DIIS fits can pair incompatible hole and particle densities.
-				const auto n = h.rows();
+				diisPlus.Clear();
+				diisMinus.Clear();
+			}
+			if (joint)
+			{
+				// Independent DIIS fits can pair incompatible spin densities,
+				// particularly for tracked states and slowly relaxing open shells.
 				Eigen::MatrixXd fock(2 * n, n), error(2 * n, n);
 				fock << FockMatrixPlus, FockMatrixMinus;
 				if (scfBasis) error << errorMatrixPlus, errorMatrixMinus;
 				else error << Vt * errorMatrixPlus * V, Vt * errorMatrixMinus * V;
-				if (!diisPlus.AddValueAndError(fock, error)) return false;
+				if (!diisPlus.AddValueAndError(fock, error, extend)) return false;
 				lastErrorEst = diisPlus.Estimate(fock, true);
 				FockMatrixPlus = fock.topRows(n);
 				FockMatrixMinus = fock.bottomRows(n);
@@ -155,6 +166,11 @@ namespace HartreeFock {
 		Eigen::MatrixXd FockMatrixPlus;
 		Eigen::MatrixXd FockMatrixMinus;
 
+		if (iter == 0)
+		{
+			diisPlus.Clear();
+			diisMinus.Clear();
+		}
 		InitFockMatrices(iter, FockMatrixPlus, FockMatrixMinus);
 
 		// will be used for DIIS

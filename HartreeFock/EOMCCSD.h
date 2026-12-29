@@ -21,6 +21,7 @@ namespace HartreeFock {
         Spectral::ElectronicSpectrum evaluate(Spectral::ExcitationLimits limits, bool triples, bool lastEnergyOnly);
         Spectral::SpectrumReference reference;
         SpinOrbitalCCSD cc;
+        Eigen::MatrixXd rotations; // orthonormal UHF symmetry directions in singles coordinates
     };
 
 }

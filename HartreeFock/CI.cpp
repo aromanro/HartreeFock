@@ -83,12 +83,12 @@ namespace HartreeFock {
                 return x;
             }
             double diagonal(const std::vector<int>& occ) const {
-                double x=in.core;
+                double x=0.;
                 for (int p : occ) {
                     x+=in.h(p%k,p%k);
                     for (int q : occ) if (p<q) x+=g(p,q,p,q);
                 }
-                return x;
+                return in.core+x;
             }
             // Independent pair evaluation for the small dense reference.
             double element(const std::vector<int>& bra, const std::vector<int>& ket) const {
@@ -318,12 +318,20 @@ namespace HartreeFock {
                 out.workspaceEstimate=(std::max)(out.workspaceEstimate,current.bytes);
             }
         }
-        const MatrixXd h=dense(in,space);
+        // A scalar shift leaves eigenvectors unchanged. Near dissociation the
+        // spin splittings can be tiny compared with the common binding energy.
+        // Center the diagonal so that the eigensolver's backward error scales
+        // with the active spectrum. Check residuals against the original H.
+        MatrixXd h=dense(in,space);
+        const VectorXd diagonal=h.diagonal();
+        const double center=diagonal.mean();
+        h.diagonal().array()-=center;
         Eigen::SelfAdjointEigenSolver<MatrixXd> eig(h);
+        h.diagonal()=diagonal;
         check(stop);
         if (eig.info()!=Eigen::Success || !eig.eigenvalues().allFinite())
             throw std::runtime_error("CI eigensolver failed");
-        selectStates(space,req,eig.eigenvalues(),eig.eigenvectors(),
+        selectStates(space,req,eig.eigenvalues().array()+center,eig.eigenvectors(),
             [&](const auto& x) {return h*x;},out);
         return out;
     }

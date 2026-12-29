@@ -62,7 +62,6 @@ namespace HartreeFock {
 		Eigen::MatrixXd convergedDensity; // the last one, in the orthonormal basis
 		Eigen::MatrixXd orthogonalDensity;
 		const Eigen::MatrixXd& SCFDensity() const { return scfBasis ? orthogonalDensity : DensityMatrix; }
-		bool startFromDensity;
 		OccupationTracker tracker;
 
 		void CalculateEnergy(const Eigen::VectorXd& eigenvals, const Eigen::MatrixXd& calcDensityMatrix/*, Eigen::MatrixXd& F*/);

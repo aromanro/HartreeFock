@@ -8,7 +8,7 @@ public:
 	Tests();
 	~Tests();
 
-	void Test(Chemistry::Basis& basis) const;
+	double Test(const Chemistry::Basis& basis) const;
 	void TestMatrices(Systems::Molecule& molecule, std::ofstream& file) const;
 };
 

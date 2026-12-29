@@ -19,11 +19,12 @@ public:
 	}
 
 	// returns true if there is enough data to estimate the next value
-	bool AddValueAndError(const ValueType& value, const ValueType& error)
+	bool AddValueAndError(const ValueType& value, const ValueType& error, bool extendHistory = false)
 	{
 		errors.push_back(error);
 		values.push_back(value);
-		if (errors.size() > maxRetained)
+		const size_t limit = extendHistory ? 2 * maxRetained : maxRetained;
+		while (errors.size() > limit)
 		{
 			errors.pop_front();
 			values.pop_front();

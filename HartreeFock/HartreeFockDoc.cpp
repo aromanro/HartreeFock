@@ -1589,11 +1589,14 @@ void CHartreeFockDoc::SetSpectrumChart()
 	else if (run.method == SpectrumMethod::NOCI)
 	{
 		const double shiftEV = run.nociGroundShiftHartree * Hartree;
+		const auto rank = run.noci.cisRoots.size() + 1 - run.nociDiscarded;
 		m_Chart.title.AppendFormat(L"\nS = %g   %s ground   \u0394E\u2080 = %.5f eV   Rank %zu/%zu",
 			run.nociSpin, run.noci.mixGround ? L"Mixed" : L"Fixed", std::abs(shiftEV) < 5.e-6 ? 0. : shiftEV,
-			lines.size() + 1, run.noci.cisRoots.size() + 1);
+			rank, run.noci.cisRoots.size() + 1);
 		if (run.nociDiscarded)
 			m_Chart.title.AppendFormat(L" (%d dependent)", run.nociDiscarded);
+		if (rank > lines.size() + 1)
+			m_Chart.title.AppendFormat(L" (%zu unresolved)", rank - lines.size() - 1);
 		if (lines.size() == 1)
 			m_Chart.title.AppendFormat(L"   %.5f eV   f = %.4g", lines.front().getEnergyEV(), lines.front().getOscillatorStrength());
 		else
