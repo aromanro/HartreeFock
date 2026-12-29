@@ -130,17 +130,10 @@ namespace HartreeFock {
         }
     }
 
-    SpinOrbitIntegrals CalculateSpinOrbitIntegrals(const Systems::Molecule& molecule,
-        const SpinOrbitOptions& options, const std::atomic_bool* cancel)
+    void RelativityDetail::selectCharges(const Systems::Molecule& molecule,
+        const SpinOrbitOptions& options, SpinOrbitIntegrals& out)
     {
-        CI::check(cancel);
-        const int n = molecule.CountNumberOfContractedGaussians();
-        if (n <= 0 || molecule.atoms.empty() ||
-            molecule.atoms.size() > std::size_t((std::numeric_limits<int>::max)()/3))
-            throw std::invalid_argument("Spin-orbit integrals require a nonempty basis");
-        CI::checkedBytes(8.*(5.*n*n+molecule.atoms.size()), options.workspaceBytes ?
-            options.workspaceBytes : CIWorkspaceLimit({}));
-        SpinOrbitIntegrals out;
+        out.charges.clear();
         const bool screened = options.charge == SpinOrbitCharge::Effective;
         if (screened) {
             if (options.source.find_first_not_of(" \t\r\n") == std::string::npos)
@@ -162,6 +155,20 @@ namespace HartreeFock {
             }
             out.charges.push_back(z);
         }
+    }
+
+    SpinOrbitIntegrals CalculateSpinOrbitIntegrals(const Systems::Molecule& molecule,
+        const SpinOrbitOptions& options, const std::atomic_bool* cancel)
+    {
+        CI::check(cancel);
+        const int n = molecule.CountNumberOfContractedGaussians();
+        if (n <= 0 || molecule.atoms.empty() ||
+            molecule.atoms.size() > std::size_t((std::numeric_limits<int>::max)()/3))
+            throw std::invalid_argument("Spin-orbit integrals require a nonempty basis");
+        CI::checkedBytes(8.*(5.*n*n+molecule.atoms.size()), options.workspaceBytes ?
+            options.workspaceBytes : CIWorkspaceLimit({}));
+        SpinOrbitIntegrals out;
+        RelativityDetail::selectCharges(molecule,options,out);
         for (auto& axis : out.K) axis = MatrixXd::Zero(n,n);
         Deriv::BasisDerivatives integrals(molecule);
         // Integration by parts converts r/r^3 cross grad into two AO gradients

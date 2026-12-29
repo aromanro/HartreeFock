@@ -31,6 +31,9 @@ protected: // create from serialization only
 private:
 	BasisSets::Library bases;
 	double scanSpacing = 0.; // Original grid, independent of later chart bounds.
+	// Keep the full-size result available even when a different preview is saved.
+	std::shared_ptr<PropertySession> mainPropertySession;
+	CString previousChartTitle;
 
 // Attributes
 public:
@@ -84,6 +87,13 @@ public:
 
 	afx_msg void OnSpectrum();
 	afx_msg void OnProperties();
+	afx_msg void OnReplotProperties();
+	afx_msg void OnUpdateReplotProperties(CCmdUI* ui);
+	Chart& DisplayedChart();
+	void ShowPropertyChart(std::shared_ptr<PropertySession> result);
+	bool ShowingPropertyChart(const std::shared_ptr<PropertySession>& result) const {
+		return result && mainPropertySession == result;
+	}
 	std::shared_ptr<PropertySession> propertySession;
 	afx_msg void OnUpdateSpectrum(CCmdUI* ui);
 	void BeginCalculation(const SpectrumRun* request);

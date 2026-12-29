@@ -2662,6 +2662,7 @@ void runVibrationTests(const std::filesystem::path&);
 void runEmissionTests(const std::filesystem::path&);
 void runStructureTests(const std::filesystem::path&);
 void runPropertyTests(const std::filesystem::path&);
+void runPhosphorescenceTests(const std::filesystem::path&);
 void runCITests(const std::filesystem::path&, bool benchmark, bool fullDense);
 void runMRPT2Tests(const std::filesystem::path&);
 void benchmarkMRPT2(const std::filesystem::path&, bool streamed);
@@ -2680,6 +2681,7 @@ int main(int argc, char** argv)
 		const std::filesystem::path sto = argc > 1 ? argv[1] : "sto3g.txt";
 		if (argc == 3 && std::string(argv[2]) == "--structure") { runStructureTests(sto); return 0; }
 		if (argc == 3 && std::string(argv[2]) == "--properties") { runPropertyTests(sto); return 0; }
+		if (argc == 3 && std::string(argv[2]) == "--phosphorescence") { runPhosphorescenceTests(sto); return 0; }
 		if (argc == 3 && std::string(argv[2]) == "--soc") { runRelativityTests(sto); return 0; }
 		if (argc == 3 && std::string(argv[2]) == "--vibrations") { runVibrationTests(sto); return 0; }
 		if (argc == 3 && std::string(argv[2]) == "--emission") { runEmissionTests(sto); return 0; }

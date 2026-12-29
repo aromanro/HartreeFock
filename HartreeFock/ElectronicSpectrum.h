@@ -5,6 +5,8 @@
 
 #include <atomic>
 #include <cstddef>
+#include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 #define _USE_MATH_DEFINES
@@ -183,5 +185,17 @@ namespace Spectral {
         double fwhmHartree = 0., SpectrumRange windowEV = {},
         const std::atomic_bool* cancel = nullptr, double groupingHartree = 0.,
         double visibility = 0.);
+
+    struct BandMaxima {
+        double absorptionCm = 0., emissionCm = 0., gridErrorCm = 0.;
+        std::optional<double> shiftCm;
+        std::string diagnostic; // reason for withholding the shift
+    };
+
+    // Both profiles use a common wavenumber grid, irrespective of the plot axis.
+    // Search the full bands before checking whether the display window clips a peak.
+    BandMaxima CompareBands(const std::vector<WeightedLine>& absorption,
+        const std::vector<WeightedLine>& emission, ElectronicSpectrum::LineShape profile,
+        double widthCm, SpectrumRange windowEV = {}, const std::atomic_bool* cancel = nullptr);
 
 }

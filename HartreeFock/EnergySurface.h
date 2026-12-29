@@ -41,6 +41,9 @@ namespace HartreeFock {
         double totalHartree = 0., referenceHartree = 0., gapHartree = 0.;
         double massVelocity = 0., darwin = 0., residual = 0., stateOverlap = 1.;
         int root = 0;
+        // Spin expectations for the two spin-free CI states. A one-state CI
+        // calculation repeats the selected spin. RHF singlet CIS gives zero.
+        double lowerSpinSquared = 0., upperSpinSquared = 0.;
         std::optional<PostHFMethod> method;
         Eigen::Vector3d dipole = Eigen::Vector3d::Zero();
         Eigen::Vector3d transitionDipole = Eigen::Vector3d::Zero();

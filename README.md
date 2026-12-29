@@ -71,20 +71,47 @@ For a polar molecule, change the two atom rows to `Li 0 0 0` and `H 0 0 3`, rese
 |---|---|
 | Optimize and compute harmonic IR | Use HF and analytical derivatives. Check the minimum and normal modes. Set **T** to 295 K, enable **Resolve rotation** and **Replot** to see P and R lines. Try isotope masses `7.016, 2.014` in u. |
 | Diatomic radial IR | Try the grid `1.5, 6, 101` in bohr and limits `2, 1, 1` for two vibrational levels, one populated level and maximum lower J of 1. Increase the domain, resolution and population limits to check convergence. |
-| Relaxation and vibronic emission | Choose CIS root 1. Inspect both optimized geometries, vertical gaps, the adiabatic gap and the zero-point corrected 0–0 energy. **Duschinsky mixing** accounts for changes in normal modes between the minima. |
-| Diatomic radial emission | Use CIS root 1, the grid `1.5, 6, 81` and limits `2, 1, 1`. The two wells give a LiH 0–0 origin near 0.165164 hartree. This model uses signed transition dipoles and J = 0 band origins. |
+| Relaxation and vibronic emission | Choose CIS root 1. Inspect both minima, the vertical gaps and their difference, the adiabatic gap and the zero-point corrected 0–0 energy. Set **Quanta per mode** for independent oscillators or **Total quanta** for **Duschinsky mixing**. |
+| Diatomic radial emission | Use CIS root 1 and the grid `1.5, 6, 81`. Start with 2 lower levels and 1 upper level. The LiH 0–0 origin is near 0.165164 hartree. Increase each count separately for the J = 0 progression. The calculation integrates signed transition dipoles over the bond. |
 | Spin-orbit interaction | Choose CIS for closed-shell LiH. **States** counts roots per spin for CIS or parents including the ground state for CI. Zero selects all. Blank effective charges use the unscreened one-electron model. For effective charges provide one per atom and name the source. |
 | Single-point energy | Select HF and **Scalar MV + Darwin** to report separate first-order mass–velocity and Darwin terms. Scalar-corrected structures require numerical derivatives. |
 
 For a sodium fine-structure example, enter one Na at the origin, UHF with 6 alpha and 5 beta electrons, STO-3G and **Spin-orbit interaction > CASCI**. In **CI setup** choose inactive orbitals `1,2,3,4,5` and active orbitals `6,7,8,9`. Use four parents. The bare-charge value is a model check. Two-electron screening is absent and can strongly affect the splitting.
 
-**Replot** reuses the last successful calculation. The optional range accepts lower and upper limits in cm⁻¹ separated by a comma. The merge tolerance and stick floor affect only displayed sticks. Leave SOC populations empty for ground-state or thermal populations, or supply comma-separated weights in mixed-state order. Photon rates and radiated power need population in the emitting levels. **Use final XYZ** copies the final geometry into the dialog. **Export** saves a full report, the geometry in the selected units or CSV plot samples. A cancelled or failed calculation retains the previous result. Dense stick charts show the strongest line per display bin and long text previews are shortened. The report retains individual lines.
+**Compare molecular bands.** In either emission task above, choose **Absorption**, **Photon rate** or **Radiated power**. Start with **Gaussian** and a width of 100 cm⁻¹. The report compares both band maxima in cm⁻¹. It pairs absorption with photon counts unless you choose power. The vertical relaxation estimate comes from the two electronic gaps and can differ from the peak-to-peak Stokes shift. Increase the cutoff with **Replot** until the retained probabilities, integrated weights and peaks stabilize. A warning appears below 99% coverage. See [the band comparison guide](VIBRATIONS.md#paired-bands-and-convergence).
+
+**Phosphorescence at relaxed T1.** Choose **Bohr**, **STO-3G**, **RHF**, three alpha and three beta electrons and enter this BH₂⁺ example.
+
+```text
+3
+BH2+
+B 0 0 0
+H 0 2 -1.3
+H 0 -2 -1.3
+```
+
+Select **CASCI**, eight states and **CI setup** with inactive orbital `1` and active orbitals `2,3,4,5,6,7`. Leave effective charges and populations blank. With a 0.005 bohr step and the half-step option off, the calculated T₁ → S₀ photon rate is about 0.1395 s⁻¹. This is a finite-basis check. The program optimizes the spin-free triplet, verifies positive internal frequencies and matches the emitting parent to the all-spin calculation. Inspect the reported overlaps and vary the parent count.
+
+**Vibronic phosphorescence (S0 / T1)** also optimizes the singlet and computes both Hessians. The two minima must have the same number of vibrational modes. Use the [SiH₂ example](RELATIVITY.md#relaxed-phosphorescence) to check Duschinsky overlaps and spin–orbit coupling at the triplet geometry. The BH₂⁺ example above is for vertical emission only. Both phosphorescence tasks support uncorrected CASCI and FCI. Blank populations give equal weights to the three triplet-like levels. For **Spin-orbit interaction** alone, blank populations give the ground group or a thermal distribution. Explicit populations always follow the full mixed-level ordering.
+
+**Replot** reuses the last successful calculation. The optional range accepts lower and upper limits in cm⁻¹ separated by a comma. The merge tolerance and stick floor affect only displayed sticks. **Use final XYZ** copies the final geometry into the dialog. **Export** saves a full report, the geometry in the selected units or CSV plot samples. A cancelled or failed calculation retains the previous result. Dense stick charts show the strongest line per display bin. For large continuous profiles the chart keeps the endpoints and both extrema in each bin. CSV exports retain the sampled grid. Long text previews are shortened and the full report retains individual lines.
 
 Reopening the dialog in the same document restores the original XYZ, basis selection, method, derivative choices and CI settings from the last successful calculation. Clearing **Masses** and choosing **Replot** restores the default isotope masses, even if the original calculation used custom values.
 
 An IR plot stays blank when every fundamental or every radial line has relative intensity at or below 10⁻¹⁸. This keeps roundoff in a forbidden band from filling the chart. The report retains the calculated intensities. Library callers can set `PropertyDisplay::irNoiseFloor` to zero to plot all positive intensities.
 
 The [surface guide](STRUCTURE.md) lists supported derivative routes. See [vibrations and emission](VIBRATIONS.md), [relativity](RELATIVITY.md) and [build and test instructions](BUILDING.md) for model limits, reference results and examples. Library clients can also use [PropertyJob.h](HartreeFock/PropertyJob.h) to separate calculation from display.
+
+#### Display and replot a spectrum in the main chart
+
+1. In **Computation > Structure and spectroscopy**, calculate a spectrum. **Show in main chart** becomes available for every spectral result, including IR, rotational bands, diatomic spectra, spin–orbit lines, vibronic absorption and emission, and both phosphorescence tasks.
+2. Select **Show in main chart**. The main view and the dialog now use the same plot. Choose **Close** to see it full size or use the application's print preview.
+3. Choose **Computation > Replot main spectrum** to reopen the displayed calculation. Change the axis, range, broadening or other applicable settings and press **Replot**. Both views update from the saved data. For example, switch a LiH band from **Photon rate** to **Absorption** without repeating the geometry optimization.
+4. Clear **Show in main chart** to restore the previous bond scan or ordinary absorption chart. Completing a new bond scan or ordinary absorption run also switches the main view back to that workflow.
+
+**Calculate** starts a separate preview. It leaves the main chart in place until you choose **Show in main chart** for the new result. **Structure and spectroscopy** opens the most recent successful calculation or replot, while **Replot main spectrum** opens the one currently on the main chart. The latter command is available only while a spectrum from this dialog is displayed. These results belong to the current document.
+
+Cancelled or failed calculations preserve the displayed spectrum. A successful replot with no visible intensity clears the old lines and labels the chart accordingly. Change the populations, range or stick floor and replot to recover visible lines.
 
 ### Absorption spectra
 

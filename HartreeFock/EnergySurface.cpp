@@ -4,7 +4,7 @@
 #include "CISGeometry.h"
 #include "Constants.h"
 #include "HFDerivatives.h"
-#include "Relativity.h"
+#include "RelativityDetail.h"
 #include "SCFCancellation.h"
 #include "RestrictedHartreeFock.h"
 #include "UnrestrictedHartreeFock.h"
@@ -172,7 +172,13 @@ namespace HartreeFock {
                 p.totalHartree=trial.totalHartree;
                 p.gapHartree=trial.gapHartree;
                 p.root=info.upperIndex;
+                p.lowerSpinSquared=info.lowerSpinSquared;
+                p.upperSpinSquared=info.upperSpinSquared;
                 p.transitionDipole=Eigen::Map<const Vector3d>(info.dipole.data());
+                // A spin-free electric dipole conserves total spin. Exclude
+                // CI roundoff from dark bands and their peak locations.
+                if (std::abs(p.lowerSpinSquared-p.upperSpinSquared)>1.e-5)
+                    p.transitionDipole.setZero();
                 p.stateOverlap=(std::min)({p.stateOverlap,info.stateOverlap,info.activeOverlap,info.inactiveOverlap});
                 p.residual=(std::max)({p.residual,info.maxResidual,info.lowerPT.residual,info.upperPT.residual});
                 const bool approximate=CorrectCAS(*s.method,s.ci) || s.scalarCorrection;
@@ -207,14 +213,16 @@ namespace HartreeFock {
             }
         }
 
-        struct AnalyticRequest {
+        struct PointRequest {
             HFDerivatives* output = nullptr;
             bool hessian = false, dipole = false;
+            std::function<void(HartreeFockAlgorithm&, const CIResult&)> visitCI;
+            const SurfaceAnchor* seedAtCenter = nullptr;
         };
 
         template<class HF>
         SurfacePoint solve(const SurfaceSpec& s, const VectorXd& x, const SurfacePoint* anchor,
-            Stop cancel, AnalyticRequest request)
+            Stop cancel, const PointRequest& request)
         {
             check(cancel);
             auto next=std::make_shared<SurfaceAnchor>();
@@ -242,7 +250,8 @@ namespace HartreeFock {
             if (old) {
                 cross=CICrossOverlap(old->spec.molecule,m,&hf.terminate);
                 if (s.seedFromAnchor) hf.seed(*old,cross);
-            }
+            } else if (request.seedAtCenter)
+                hf.seed(*request.seedAtCenter,hf.GetOverlapMatrix().matrix);
             SurfacePoint point;
             point.method=s.method;
             point.coordinates=x;
@@ -273,6 +282,7 @@ namespace HartreeFock {
                 }
                 else *request.output=AnalyticalHF(hf,request.hessian,request.dipole);
             }
+            if (request.visitCI) request.visitCI(hf,CITrial{next->ci}.states());
             check(cancel);
             if (hf.terminate) throw std::runtime_error("Cancelled surface calculation.");
             next->energy=point.totalHartree;
@@ -281,7 +291,7 @@ namespace HartreeFock {
         }
 
         SurfacePoint evaluate(const SurfaceSpec& s, const VectorXd& x, const SurfacePoint* old,
-            Stop cancel, AnalyticRequest request={})
+            Stop cancel, const PointRequest& request={})
         {
             if (s.maxIterations<1 || s.maxDIISiterations<0 || s.normalIterAfterDIIS<0 ||
                 !(s.minimumOverlap>0. && s.minimumOverlap<=1.) || !(s.mixing>0. && s.mixing<=1.) ||
@@ -387,6 +397,26 @@ namespace HartreeFock {
         const SurfacePoint* anchor, Stop cancel)
     {
         return evaluate(s,x,anchor,cancel);
+    }
+
+    SurfacePoint RelativityDetail::singletAtTriplet(const SurfacePoint& triplet,
+        const ParentVisitor& visitor, Stop cancel)
+    {
+        if (!triplet.anchor || !triplet.anchor->ci)
+            throw std::invalid_argument("A retained triplet CI state is required.");
+        auto s=triplet.anchor->spec;
+        validateAnchor(triplet,s,s.molecule);
+        if ((s.method!=PostHFMethod::FCI && s.method!=PostHFMethod::CASCI) ||
+            s.ci.twiceSpin!=2 || s.quantity!=CIScanQuantity::GroundTotal ||
+            s.scalarCorrection || CorrectCAS(*s.method,s.ci))
+            throw std::invalid_argument("Expected the lowest uncorrected CASCI or FCI triplet.");
+        s.ci.twiceSpin=0;
+        PointRequest request;
+        request.seedAtCenter=triplet.anchor.get();
+        request.visitCI=[&](HartreeFockAlgorithm& hf,const CIResult& singlet) {
+            visitor(hf,CITrial{triplet.anchor->ci}.states(),singlet);
+        };
+        return evaluate(s,triplet.coordinates,nullptr,cancel,request);
     }
 
     namespace {

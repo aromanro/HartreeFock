@@ -119,6 +119,35 @@ namespace Spectral {
 				return s;
 			}
 		};
+
+		// Shared density sampler for display and the matched grid used for
+		// Stokes maxima. The input lines must be in increasing energy order.
+		void sampleProfile(AbsorptionPlot& plot, const std::vector<WeightedLine>& lines,
+			ElectronicSpectrum::LineShape shape, double width, const std::vector<double>& gridEV,
+			const std::atomic_bool* cancel)
+		{
+			plot.points.reserve(gridEV.size());
+			const double scale = axisScale(plot.unit);
+			const bool wavelength = plot.unit == SpectrumUnit::Nanometer;
+			ElectronicSpectrum profile;
+			profile.lineShape = shape;
+			profile.fwhmHartree = width;
+			const LineDensity lineDensity(lines,profile,cancel);
+			for (double ev : gridEV)
+			{
+				if (cancel && *cancel) throw std::runtime_error("Spectrum sampling cancelled");
+				const double x = wavelength ? scale / ev : ev * scale;
+				// Adjacent energies from the two grids can round to the same wavelength.
+				if (!plot.points.empty() && plot.points.back().first == x) continue;
+				// Preserve df: multiply df/dE by |dE/dx|. In nm this is hc / lambda^2.
+				const double perEV = lineDensity(ev / Hartree) / Hartree;
+				const double density = perEV * (wavelength ? ev / x : 1. / scale);
+				if (!std::isfinite(density))
+					throw std::runtime_error("Non-finite absorption density");
+				plot.points.emplace_back(x, density);
+			}
+			if (wavelength) std::reverse(plot.points.begin(), plot.points.end());
+		}
 	}
 
 	SpectrumRange SpectrumRange::fromEV(SpectrumUnit unit) const
@@ -310,26 +339,123 @@ namespace Spectral {
 			grid.resize(keep);
 		}
 
-		plot.points.reserve(grid.size());
-		ElectronicSpectrum profile;
-		profile.lineShape = lineShape;
-		profile.fwhmHartree = fwhmHartree;
-		const LineDensity lineDensity(lines,profile,cancel);
-		for (double ev : grid)
-		{
-			if (cancel && *cancel) throw std::runtime_error("Absorption sampling cancelled");
-			const double x = wavelength ? scale / ev : ev * scale;
-			// Adjacent energies from the two grids can round to the same wavelength.
-			if (!plot.points.empty() && plot.points.back().first == x) continue;
-			// Preserve df: multiply df/dE by |dE/dx|. In nm this is hc / lambda^2.
-			const double perEV = lineDensity(ev / Hartree) / Hartree;
-			const double density = perEV * (wavelength ? ev / x : 1. / scale);
-			if (!std::isfinite(density))
-				throw std::runtime_error("Non-finite absorption density");
-			plot.points.emplace_back(x, density);
-		}
-		if (wavelength) std::reverse(plot.points.begin(), plot.points.end());
+		sampleProfile(plot,lines,lineShape,fwhmHartree,grid,cancel);
 		return plot;
+	}
+
+	namespace {
+		struct Peak {
+			double cm = 0., height = 0., runnerUp = 0.;
+		};
+
+		// Adjacent intervals can be far apart. Interpolate only inside
+		// each uniform interval and keep the strongest competing maximum.
+		using Regions = std::vector<std::pair<std::size_t,std::size_t>>;
+		Peak strongest(const AbsorptionPlot& profile, const Regions& regions, std::size_t stride)
+		{
+			Peak peak;
+			const auto& p = profile.points;
+			for (const auto& [first,last] : regions) {
+				for (auto i = first+stride; i+stride <= last; i += stride) {
+					const double left = p[i-stride].second, right = p[i+stride].second;
+					const auto [x,y] = p[i];
+					if (y < left || y <= right || y <= 0.) continue;
+					// Vertex of the interpolating parabola, in grid steps.
+					const double offset = .5*(right-left)/((y-left)+(y-right));
+					const double height = y+.25*offset*(right-left);
+					if (height > peak.height) {
+						peak.runnerUp = peak.height;
+						peak.cm = x + offset*(p[i+stride].first-x);
+						peak.height = height;
+					} else peak.runnerUp = (std::max)(peak.runnerUp,height);
+				}
+			}
+			return peak;
+		}
+	}
+
+	BandMaxima CompareBands(const std::vector<WeightedLine>& absorption,
+		const std::vector<WeightedLine>& emission, ElectronicSpectrum::LineShape shape,
+		double widthCm, SpectrumRange windowEV, const std::atomic_bool* cancel)
+	{
+		using Shape = ElectronicSpectrum::LineShape;
+		BandMaxima result;
+		auto unavailable = [&](const char* reason) {
+			result.diagnostic = reason;
+			return result;
+		};
+		if (cancel && *cancel) throw std::runtime_error("Band comparison cancelled");
+		if (shape == Shape::Stick)
+			return unavailable("Choose Gaussian or Lorentzian broadening to compare band maxima.");
+		const double width = widthCm / wavenumberPerHartree;
+		if ((shape != Shape::Gaussian && shape != Shape::Lorentzian) ||
+			!(width > 0. && std::isnormal(width)) || !std::isfinite(windowEV.lower) ||
+			!std::isfinite(windowEV.upper) || windowEV.lower < 0. ||
+			(windowEV.upper != 0. && windowEV.upper <= windowEV.lower))
+			throw std::invalid_argument("Invalid profile, width or window for band comparison.");
+
+		std::vector<double> centers;
+		auto prepare = [&](const std::vector<WeightedLine>& input) {
+			std::vector<WeightedLine> lines;
+			for (const auto& line : input) {
+				const auto cm = line.energyHartree*wavenumberPerHartree;
+				if (!std::isfinite(cm) || !std::isfinite(line.weight) || line.weight < 0.)
+					throw std::invalid_argument("Expected finite band energies and nonnegative weights.");
+				if (cm <= 0. || !line.weight) continue;
+				lines.push_back(line);
+				centers.push_back(cm);
+			}
+			std::sort(lines.begin(),lines.end(),[](const auto& a,const auto& b) {
+				return a.energyHartree < b.energyHartree;
+			});
+			return lines;
+		};
+		const auto up = prepare(absorption), down = prepare(emission);
+		if (up.empty() || down.empty()) return unavailable("A band is dark or has no retained transitions.");
+
+		// A positive sum of line profiles cannot have a maximum where
+		// all terms have positive curvature. Beyond one FWHM from every
+		// center both profiles are convex. Omit those gaps in the common
+		// grid but retain every line (including distant wings) in the sum.
+		std::sort(centers.begin(),centers.end());
+		std::vector<double> gridEV;
+		Regions regions;
+		constexpr std::size_t maxSamples = 2000000;
+		for (std::size_t i = 0; i < centers.size();) {
+			if (cancel && *cancel) throw std::runtime_error("Band comparison cancelled");
+			const double start = centers[i]-widthCm;
+			double end = centers[i++]+widthCm;
+			while (i < centers.size() && centers[i]-widthCm <= end)
+				end = centers[i++]+widthCm;
+			const double steps = 2.*std::ceil(8.*(end-start)/widthCm);
+			if (!(steps >= 4. && steps < maxSamples-gridEV.size()))
+				return unavailable("Peak grid exceeds resolution limits. Increase FWHM or reduce the cutoff.");
+			const auto n = static_cast<std::size_t>(steps);
+			regions.emplace_back(gridEV.size(),gridEV.size()+n);
+			for (std::size_t k = 0; k <= n; ++k)
+				gridEV.push_back((start+(end-start)*(double(k)/n))*(Hartree/wavenumberPerHartree));
+		}
+
+		auto measure = [&](const auto& lines,double& position) {
+			AbsorptionPlot plot;
+			plot.unit = SpectrumUnit::InverseCentimeter;
+			sampleProfile(plot,lines,shape,width,gridEV,cancel);
+			if (plot.points.size() != gridEV.size()) return "Peak spacing is below floating point resolution.";
+			const auto fine = strongest(plot,regions,1), coarse = strongest(plot,regions,2);
+			if (!fine.height || !coarse.height) return "A band is numerically dark or unresolved.";
+			position = fine.cm;
+			result.gridErrorCm = (std::max)(result.gridErrorCm,std::abs(fine.cm-coarse.cm));
+			if (fine.runnerUp >= .999*fine.height) return "Ambiguous band maximum: competing peaks within 0.1%.";
+			if (result.gridErrorCm > .005*widthCm) return "Band maximum is unstable under grid refinement.";
+			const auto range = windowEV.fromEV(SpectrumUnit::InverseCentimeter);
+			if (position <= range.lower || (range.upper && position >= range.upper))
+				return "A band maximum is clipped by the selected window.";
+			return "";
+		};
+		if (auto reason = measure(up,result.absorptionCm); *reason) return unavailable(reason);
+		if (auto reason = measure(down,result.emissionCm); *reason) return unavailable(reason);
+		result.shiftCm = result.absorptionCm - result.emissionCm;
+		return result;
 	}
 
 	SpectrumReference ElectronicSpectrum::captureReference(const HartreeFock::HartreeFockAlgorithm& hf)

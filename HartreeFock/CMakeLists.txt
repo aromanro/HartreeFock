@@ -23,6 +23,7 @@ add_library(hartreefock_numerics STATIC
   Vibrations.cpp
   Vibronic.cpp
   Relaxation.cpp
+  Phosphorescence.cpp
   PropertyJob.cpp
   Atom.cpp
   Basis.cpp
@@ -112,9 +113,10 @@ if(BUILD_TESTING)
     VibrationTests.cpp
     EmissionTests.cpp
     PropertyJobTests.cpp
+    PhosphorescenceTests.cpp
   )
   target_link_libraries(hartreefock_boundary_tests PRIVATE HartreeFock::Numerics)
-  foreach(group IN ITEMS gaussian response structure soc vibrations emission properties)
+  foreach(group IN ITEMS gaussian response structure soc vibrations emission properties phosphorescence)
     add_test(NAME hartreefock_${group}
       COMMAND hartreefock_boundary_tests "${CMAKE_CURRENT_SOURCE_DIR}/sto3g.txt" --${group})
     set_tests_properties(hartreefock_${group} PROPERTIES LABELS phase5)

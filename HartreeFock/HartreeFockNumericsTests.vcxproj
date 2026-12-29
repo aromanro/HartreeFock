@@ -61,6 +61,7 @@
     <ClCompile Include="EmissionTests.cpp" />
     <ClCompile Include="StructureTests.cpp" />
     <ClCompile Include="PropertyJobTests.cpp" />
+    <ClCompile Include="PhosphorescenceTests.cpp" />
     <ClCompile Include="NumericsBoundaryTests.cpp" />
     <ClCompile Include="CITests.cpp" />
     <ClCompile Include="MRPT2Tests.cpp" />

@@ -9,8 +9,11 @@ namespace HartreeFock {
         NormalModes groundModes, excitedModes;
         DisplacementModel displacement;
         std::optional<DuschinskyTransform> transform;
-        std::optional<FranckCondonTable> factors;
+        std::optional<FranckCondonTable> factors; // emission column, v'=0
+        Eigen::VectorXd absorptionFactors; // v=0 row in the same occupation order
         std::vector<Spectral::WeightedLine> lines;
+        std::vector<Spectral::WeightedLine> absorptionLines; // oscillator strengths from v = 0
+        double absorptionProbability = 0., emissionProbability = 0.; // before photon-energy filtering
     };
 
     struct RelaxationResult : RelaxationSpectrum {
@@ -36,4 +39,9 @@ namespace HartreeFock {
     RelaxationSpectrum ReweightRelaxation(const SurfaceSpec& excited,
         const RelaxationResult& retained, const Eigen::VectorXd& massesU,
         const std::atomic_bool* cancel = nullptr);
+    // Empty masses reuse both saved mode sets. A new cutoff requires only
+    // line generation, even when both Hessians were obtained numerically.
+    RelaxationSpectrum ReweightRelaxation(const SurfaceSpec& excited,
+        const RelaxationResult& retained, const Eigen::VectorXd& massesU,
+        const std::atomic_bool* cancel, std::optional<int> maxQuanta);
 }

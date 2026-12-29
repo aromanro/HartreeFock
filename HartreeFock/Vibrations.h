@@ -60,6 +60,8 @@ namespace HartreeFock {
         // With a tracked excited total the transition vector is a row per R.
         Eigen::VectorXd permanentDipole;
         Eigen::MatrixXd transitionDipole;
+        Eigen::VectorXi matchedRoots;
+        Eigen::VectorXd lowerSpinSquared, upperSpinSquared;
     };
     DiatomicCurve ScanDiatomic(const SurfaceSpec&, const Eigen::VectorXd& radiiBohr,
         const std::atomic_bool* cancel = nullptr, const Eigen::VectorXd& massesU = {});
@@ -92,6 +94,9 @@ namespace HartreeFock {
     std::vector<RadialTransition> VibronicEmission(const RadialLevels& lower, const RadialLevels& upper,
         const Eigen::MatrixXd& transitionDipole, const Eigen::VectorXd& upperPopulations = {},
         bool radiantPower = false);
+    // Oscillator strengths from v = 0, including the radial dependence of the dipole.
+    std::vector<RadialTransition> VibronicAbsorption(const RadialLevels& lower, const RadialLevels& upper,
+        const Eigen::MatrixXd& transitionDipole);
 
     struct RelaxationEnergies {
         double absorption, emission, adiabatic, relaxation; // hartree
@@ -108,11 +113,17 @@ namespace HartreeFock {
     };
     DisplacementModel DisplacedOscillators(const NormalModes& ground,
         const Eigen::VectorXd& excitedGradientAtGround, int maxQuanta = 12);
+    // Each cold direction needs one FC row or column of this length. Mixed modes
+    // use a total cutoff and enforce the table limits. Independent modes use a
+    // per-mode cutoff. Their count before pruning saturates at size_t max.
+    std::size_t VibronicStateCount(int modes, int maxQuanta, bool mixModes);
     // Independent harmonic modes at zero temperature. Weights are photon
     // rates in 1/s or emitted powers in hartree/s per excited molecule.
     std::vector<Spectral::WeightedLine> HarmonicEmission(const DisplacementModel&, double zeroZeroHartree,
         double dipoleStrength, bool radiantPower = false, double minProbability = 1.e-12,
         const std::atomic_bool* cancel = nullptr);
+    std::vector<Spectral::WeightedLine> HarmonicAbsorption(const DisplacementModel&, double zeroZeroHartree,
+        double dipoleStrength, double minProbability = 1.e-12, const std::atomic_bool* cancel = nullptr);
 
     struct DuschinskyTransform {
         Eigen::Matrix3d rotation = Eigen::Matrix3d::Identity(); // excited Cartesian frame to ground
@@ -135,4 +146,6 @@ namespace HartreeFock {
         int maxExcitedQuanta = 0, const std::atomic_bool* cancel = nullptr);
     std::vector<Spectral::WeightedLine> DuschinskyEmission(const FranckCondonTable&, double zeroZeroHartree,
         double dipoleStrength, bool radiantPower = false, const Eigen::VectorXd& upperPopulations = {});
+    std::vector<Spectral::WeightedLine> DuschinskyAbsorption(const FranckCondonTable&, double zeroZeroHartree,
+        double dipoleStrength);
 }

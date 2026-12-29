@@ -4,6 +4,10 @@ Requires MSVC with MFC installed, CMake 3.24 or newer, and Eigen 5. Native x64
 builds use AVX2 and require an AVX2-capable CPU. The CMake target propagates the
 same Eigen headers and AVX2 settings to its clients to preserve allocation ABI.
 
+When upgrading an existing build, clean and rebuild the numerical library, tests
+and application together. The spectroscopy changes extend public result types.
+Combining older object files with the new layouts can crash the application.
+
 ## CMake and CTest
 
 Run these commands from the repository root. The example uses CMake 4.2.3
@@ -25,7 +29,7 @@ Other CMake projects can add the `HartreeFock` source subdirectory and link
 `HartreeFock::Numerics`. The sibling DMRG project uses this target. The
 standalone build has no dependency on the DMRG project.
 
-The full CTest run includes 12 groups. To rerun just the seven [Phase 5](phase_5_plan.md)
+The full CTest run includes 13 groups. To rerun just the eight [Phase 5](phase_5_plan.md)
 groups or a single group, use the test label or an anchored name.
 
 ```powershell
@@ -45,7 +49,7 @@ types, and keep the [Eigen ABI settings](LIBRARY_ABI.md) consistent.
 msbuild .\HartreeFock.sln /t:HartreeFockNumericsTests /p:Configuration=Release /p:Platform=x64 /p:EigenIncludeDir=C:\LIBs\eigen
 if ($LASTEXITCODE -ne 0) { throw "Numerical build failed" }
 $test = "./tests/x64/Release/HartreeFockNumericsTests.exe"
-foreach ($group in 'gaussian','response','structure','soc','vibrations','emission','properties') {
+foreach ($group in 'gaussian','response','structure','soc','vibrations','emission','properties','phosphorescence') {
     & $test ./HartreeFock/sto3g.txt "--$group"
     if ($LASTEXITCODE -ne 0) { throw "Failed test group $group" }
 }
@@ -67,14 +71,17 @@ the boundary regression. The other existing CTest groups use `--ci`, `--mrpt2`,
 | `hartreefock_soc` | `--soc` | Spin–orbit signs, multiplets, mixed strengths, Na splitting and scalar mass–velocity and Darwin terms |
 | `hartreefock_vibrations` | `--vibrations` | Isotopes, normal modes, IR intensities, rotational branches, radial spectra and Franck–Condon overlaps |
 | `hartreefock_emission` | `--emission` | CIS phase and root following, excited totals and analytical gradients against numerical and independent references |
-| `hartreefock_properties` | `--properties` | Numerical job dispatch, geometry export, mass changes, spectrum sampling and cancellation |
+| `hartreefock_properties` | `--properties` | Job dispatch, water multimode cutoff convergence, LiH absorption and emission maxima, mass changes and cancellation |
+| `hartreefock_phosphorescence` | `--phosphorescence` | BH₂⁺ triplet optimization, parent matching, zero-coupling control, population and power weights, SiH₂ vibronic origins and cutoff convergence |
 
 For examples see [structure and derivatives](STRUCTURE.md), [relativistic
 corrections](RELATIVITY.md) and [vibrations and emission](VIBRATIONS.md).
 
 ### Exercise the Windows dialog
 
-After building the native x64 Release solution, run `python tests/property_dialog_smoke.py` from the repository root in an interactive Windows session. Use the default SCF settings with no extra diffuse layers. The test launches a separate copy of the application, sets a local STO-3G basis, runs H₂, LiH and Na examples, checks the reports and replots, cancels a calculation, verifies that the previous result remains available and closes the test instance. It uses Python's standard library. Pass a different executable path as the first argument if needed.
+After building the native x64 Release solution, run `python tests/property_dialog_smoke.py` from the repository root in an interactive Windows session. Use the default SCF settings with no extra diffuse layers. The test launches a separate copy of the application, sets a local STO-3G basis, runs H₂, LiH, Na, BH₂⁺ and SiH₂ examples, checks reports, export and replots, tests retention after cancellation and a rejected cutoff, then closes the test instance. It uses Python's standard library. Pass a different executable path as the first argument if needed.
+
+The [Windows smoke test](tests/property_dialog_smoke.py) exercises **Show in main chart**, switching between results, **Replot main spectrum**, and restoring the previous chart. It uses Windows `PrintWindow` to render its own document view off screen and checks for the plotted series in bright, dark and restored views. No desktop screenshot is needed.
 
 ### Regenerate the Phase 5 reference values
 

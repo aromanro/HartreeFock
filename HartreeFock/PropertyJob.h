@@ -1,11 +1,13 @@
 #pragma once
 #include "Relaxation.h"
 #include "Relativity.h"
+#include "Phosphorescence.h"
 
 namespace HartreeFock {
     enum class PropertyTask { Energy, Derivatives, Optimize, Infrared, SpinOrbit, Relaxation,
-                              RadialIR, RadialEmission };
-    enum class Observation { Absorption, Photons, Power };
+                              RadialIR, RadialEmission, Phosphorescence, VibronicPhosphorescence };
+    // Default keeps absorption for fixed-geometry SOC and photons for emission jobs.
+    enum class Observation { Absorption, Photons, Power, Default };
     struct PropertyJob {
         PropertyTask task = PropertyTask::Derivatives;
         SurfaceSpec surface;
@@ -16,6 +18,7 @@ namespace HartreeFock {
         int maxQuanta = 6;
         Eigen::VectorXd massesU, radiiBohr;
         int levels = 3, populatedLevels = 1, maxJ = 10;
+        int upperLevels = 0; // zero keeps the original equal radial level counts
     };
 
     // Expensive, geometry-dependent data. Keep separate from display and
@@ -28,6 +31,7 @@ namespace HartreeFock {
         std::optional<SpinOrbitResult> soc;
         std::optional<RelaxationResult> relaxation;
         std::optional<DiatomicCurve> curve;
+        std::optional<PhosphorescenceResult> phosphorescence;
     };
     struct PropertyDisplay {
         Spectral::SpectrumUnit unit = Spectral::SpectrumUnit::InverseCentimeter;
@@ -40,15 +44,24 @@ namespace HartreeFock {
         // This affects the plot only. Zero displays all positive weights.
         double irNoiseFloor = 1.e-18;
         bool resolveRotation = false;
-        Observation observable = Observation::Absorption;
+        Observation observable = Observation::Default;
         Eigen::VectorXd massesU;
         std::vector<double> populations; // optional explicit mixed-state populations
+        std::optional<int> maxQuanta, levels, upperLevels; // replot without changing the saved job
+    };
+    struct MolecularBands {
+        // Vibrational overlap sums before energy filtering, independent of display thresholds.
+        double absorptionProbability, emissionProbability;
+        double totalOscillatorStrength, totalEmission;
+        std::optional<Spectral::BandMaxima> maxima;
+        std::optional<double> cutoffChangeCm; // largest peak movement when removing the last shell
     };
     struct PropertyOutput {
         Spectral::AbsorptionPlot plot;
         std::vector<Spectral::WeightedLine> lines;
         std::string report;
         std::string ordinate;
+        std::optional<MolecularBands> bands;
     };
 
     PropertyResult CalculateProperties(const PropertyJob&, const std::atomic_bool* cancel=nullptr,

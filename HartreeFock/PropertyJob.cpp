@@ -73,11 +73,77 @@ namespace {
         }
     }
     void history(std::ostream& text,const OptimizationResult& opt) {
-        text<<"Accepted steps "<<opt.history.size()-1<<", rejected "<<opt.rejectedSteps
+        text<<"Accepted steps "<<(opt.history.empty()?0:opt.history.size()-1)<<", rejected "<<opt.rejectedSteps
             <<", evaluations "<<opt.evaluations<<"\nEnergy   change   max gradient   RMS gradient   max step   overlap\n";
         for(const auto& step:opt.history)
             text<<step.totalHartree<<"  "<<step.energyChange<<"  "<<step.maxGradient<<"  "
                 <<step.rmsGradient<<"  "<<step.maxDisplacement<<"  "<<step.stateOverlap<<'\n';
+    }
+
+    using Lines = std::vector<Spectral::WeightedLine>;
+    using Shape = Spectral::ElectronicSpectrum::LineShape;
+    constexpr double coverageWarning=.99;
+
+    double integrated(const Lines& lines) {
+        double sum=0.;
+        for(const auto& l:lines) sum+=l.weight;
+        if(!std::isfinite(sum)) throw std::runtime_error("Non-finite integrated band weight.");
+        return sum;
+    }
+
+    void coverage(std::ostream& text,double absorption,double emission) {
+        text<<"Retained probability before photon-energy filtering   absorption "<<absorption
+            <<"   emission "<<emission<<'\n';
+        if((std::min)(absorption,emission)<coverageWarning)
+            text<<"Warning: low vibrational coverage (<99%). Increase the cutoff and compare totals. "
+                  "No tail renormalization.\n";
+    }
+
+    // Both observables are integrated before the chart window and stick filters.
+    // Comparing successive cutoffs can expose unresolved changes of the strongest peak
+    // even when a large fraction of the probability has already been retained.
+    template<class Smaller>
+    void bandReport(PropertyOutput& out,std::ostream& text,const PropertyDisplay& d,
+        const Lines& absorption,const Lines& emission,double pa,double pe,
+        const Smaller& smaller,Stop cancel) {
+        auto& b=out.bands.emplace();
+        b.absorptionProbability=pa;
+        b.emissionProbability=pe;
+        b.totalOscillatorStrength=integrated(absorption);
+        b.totalEmission=integrated(emission);
+        coverage(text,pa,pe);
+        const bool power=d.observable==Observation::Power;
+        text<<"Total oscillator strength "<<b.totalOscillatorStrength
+            <<(power?"   Total radiated power (hartree/s) ":"   Total photon rate (1/s) ")
+            <<b.totalEmission<<"   before plot filters\n";
+        if(d.profile==Shape::Stick) {
+            text<<"Select a broadened profile to compare band maxima.\n";
+            return;
+        }
+        check(cancel);
+        b.maxima=Spectral::CompareBands(absorption,emission,d.profile,d.widthCm,d.rangeEV,cancel);
+        const auto& peaks=*b.maxima;
+        text<<"Band comparison in cm^-1   absorption and "<<(power?"radiated power":"photon rate")
+            <<"   "<<(d.profile==Shape::Gaussian?"Gaussian":"Lorentzian")<<" FWHM "<<d.widthCm<<'\n';
+        if(!peaks.diagnostic.empty()) text<<peaks.diagnostic<<'\n';
+        if(!peaks.shiftCm) return;
+        text<<"Absorption maximum "<<peaks.absorptionCm<<"   emission maximum "<<peaks.emissionCm
+            <<"\nPeak-to-peak Stokes shift "<<*peaks.shiftCm<<" cm^-1   grid change "<<peaks.gridErrorCm<<" cm^-1\n";
+        const auto previous=smaller();
+        if(previous && previous->shiftCm) {
+            b.cutoffChangeCm=(std::max)(std::abs(peaks.absorptionCm-previous->absorptionCm),
+                                       std::abs(peaks.emissionCm-previous->emissionCm));
+            text<<"Largest peak change vs one fewer quantum or level "<<*b.cutoffChangeCm<<" cm^-1\n";
+            if(*b.cutoffChangeCm>d.widthCm*.05)
+                text<<"Warning: peak positions are sensitive to the vibrational cutoff. Increase it and recheck.\n";
+        } else text<<"Peak stability at a smaller cutoff could not be verified. Increase the cutoff and recheck.\n";
+    }
+
+    Lines radialLines(const std::vector<RadialTransition>& transitions,int nl,int nu) {
+        Lines lines;
+        for (const auto& t:transitions)
+            if(t.lowerV<nl && t.upperV<nu) lines.push_back({t.energyHartree,t.weight});
+        return lines;
     }
 }
 
@@ -120,6 +186,15 @@ PropertyResult CalculateProperties(const PropertyJob& j,Stop cancel,
     case PropertyTask::SpinOrbit:
         result.soc=spinOrbit(j,result.geometry,cancel);
         break;
+    case PropertyTask::Phosphorescence:
+    case PropertyTask::VibronicPhosphorescence: {
+        const bool vibronic=j.task==PropertyTask::VibronicPhosphorescence;
+        if(vibronic) VibronicStateCount((std::max)(1,int(x.size())-6),j.maxQuanta,true);
+        opt.gradient=DerivativeMethod::Numerical;
+        result.phosphorescence=CalculatePhosphorescence(s,opt,j.parents,j.soc,vibronic,j.massesU,cancel);
+        result.geometry=result.phosphorescence->tripletGeometry;
+        break;
+    }
     case PropertyTask::Energy:
         result.derivatives.emplace();
         result.derivatives->center=EvaluateSurface(s,x,nullptr,cancel);
@@ -154,8 +229,10 @@ PropertyResult CalculateProperties(const PropertyJob& j,Stop cancel,
             throw std::invalid_argument("Choose a ground state for IR or a tracked excited root for emission.");
         if (j.radiiBohr.size()>2050) throw std::length_error("At most 2050 radial grid points.");
         if (j.levels<1 || j.levels>j.radiiBohr.size()-2 ||
+            (excited && (j.upperLevels<0 || j.upperLevels>j.radiiBohr.size()-2)) ||
             (!excited && (j.populatedLevels<1 || j.populatedLevels>=j.levels || j.maxJ<0 || j.maxJ>10000)))
-            throw std::invalid_argument("Check radial levels, populated lower levels and maximum J.");
+            throw std::invalid_argument(excited ? "Check lower and upper radial level counts." :
+                "Check radial levels, populated lower levels and maximum J.");
         result.curve=ScanDiatomic(s,j.radiiBohr,cancel,j.massesU);
         break;
     }
@@ -212,6 +289,8 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
          job.task==PropertyTask::RadialEmission))
         text<<"Transition dipoles use uncorrected CI parent states.\n";
     const bool power=display.observable==Observation::Power;
+    const bool absorption=display.observable==Observation::Absorption ||
+        (display.observable==Observation::Default && result.soc.has_value());
     const char* emission=power ? "Radiated power (hartree/s)" : "Photons/s";
     if(result.derivatives) {
         const auto& r=*result.derivatives;
@@ -322,13 +401,13 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
                 text<<c.parent<<"  "<<c.twiceSpin<<"  "<<c.totalHartree<<'\n';
         text<<"Parent weights (one row per parent and one column per mixed state)\n"<<soc.parentWeights
             <<"\nLower   upper   cm^-1   strength   f   A (1/s)\n";
-        out.ordinate=display.observable==Observation::Absorption ? "Oscillator strength" : emission;
+        out.ordinate=absorption ? "Oscillator strength" : emission;
         for(const auto& line:soc.lines) {
             check(cancel);
             if(line.lowerState<0 || line.upperState<0 || line.lowerState>=soc.totalHartree.size() ||
                line.upperState>=soc.totalHartree.size())
                 throw std::invalid_argument("Invalid SOC line sublevel index.");
-            const double weight=display.observable==Observation::Absorption ?
+            const double weight=absorption ?
                 populations[line.lowerState]*line.getOscillatorStrength() :
                 populations[line.upperState]*line.getEinsteinA()*(power?line.energy:1.);
             out.lines.push_back({line.energy,weight});
@@ -336,19 +415,74 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
                 <<"  "<<line.getDipoleStrength()<<"  "<<line.getOscillatorStrength()<<"  "<<line.getEinsteinA()<<'\n';
         }
     }
+    if(result.phosphorescence) {
+        if(absorption)
+            throw std::invalid_argument("Select photon rate or radiated power for phosphorescence.");
+        const auto& p=*result.phosphorescence;
+        const int cutoff=display.maxQuanta.value_or(job.maxQuanta);
+        auto spectrum=PhosphorescenceLines(p,cutoff,power,display.populations,display.massesU,cancel);
+        out.lines=std::move(spectrum.lines);
+        out.ordinate=emission;
+        text<<spectrum.report<<"\nTriplet optimization, numerical derivatives\n";
+        history(text,p.triplet);
+        if(p.singlet) {
+            text<<"Singlet optimization, numerical derivatives\n";
+            history(text,*p.singlet);
+        }
+    }
     if(result.relaxation) {
         const auto& r=*result.relaxation;
-        std::optional<RelaxationSpectrum> isotope;
-        if (display.massesU.size() && (display.massesU.size()!=r.groundModes.massesU.size() ||
-            display.massesU!=r.groundModes.massesU))
-            isotope=ReweightRelaxation(spec,r,display.massesU,cancel);
+        const int cutoff=display.maxQuanta.value_or(r.maxQuanta);
+        std::optional<RelaxationSpectrum> recalculated;
+        if (cutoff!=r.maxQuanta || (display.massesU.size() &&
+            (display.massesU.size()!=r.groundModes.massesU.size() || display.massesU!=r.groundModes.massesU)))
+            recalculated=ReweightRelaxation(spec,r,display.massesU,cancel,cutoff);
         const RelaxationSpectrum& original=r;
-        const RelaxationSpectrum& bands=isotope ? *isotope : original;
-        out.ordinate=emission;
-        out.lines=bands.lines;
-        if(power) for(auto& line:out.lines) line.weight*=line.energyHartree;
-        text<<"Vertical absorption "<<bands.gaps.absorption<<"   vertical emission "<<bands.gaps.emission
+        const RelaxationSpectrum& bands=recalculated ? *recalculated : original;
+        out.ordinate=absorption ? "Oscillator strength" : emission;
+        // CalculateProperties stores photon rates. A caller of the lower-level
+        // CalculateRelaxation API may instead have retained power weights.
+        auto convert=[&](Lines& lines) {
+            if(power!=r.radiantPower)
+                for(auto& line:lines) {
+                    if(power) line.weight*=line.energyHartree;
+                    else line.weight/=line.energyHartree;
+                }
+        };
+        out.lines=absorption ? bands.absorptionLines : bands.lines;
+        Lines converted;
+        if(!absorption) convert(out.lines);
+        else if(r.radiantPower) {
+            converted=bands.lines;
+            convert(converted);
+        }
+        const auto& emissionLines=absorption ? (r.radiantPower?converted:bands.lines) : out.lines;
+        const auto& upper=r.excited.point;
+        const auto count=VibronicStateCount(int(bands.groundModes.frequenciesCm.size()),cutoff,r.mixModes);
+        text<<"Requested root "<<spec.root<<"   matched at lower minimum "<<r.excitedAtGround.root
+            <<"   matched at upper minimum "<<upper.root
+            <<"\nSpin <S^2> at upper minimum   lower "<<upper.lowerSpinSquared<<"   upper "<<upper.upperSpinSquared
+            <<"\nTransition strength (au) at lower minimum "<<r.excitedAtGround.transitionDipole.squaredNorm()
+            <<"   at emitting minimum "<<upper.transitionDipole.squaredNorm()
+            <<"\nVertical absorption "<<bands.gaps.absorption<<"   vertical emission "<<bands.gaps.emission
+            <<" hartree\nVertical relaxation estimate "<<bands.gaps.relaxation<<" hartree   "
+            <<bands.gaps.relaxation*Spectral::wavenumberPerHartree<<" cm^-1"
             <<"\nAdiabatic "<<bands.gaps.adiabatic<<"   0-0 "<<*bands.gaps.zeroZero<<" hartree"
+            <<"\n"<<(r.mixModes?"Duschinsky":"IMDHO")<<"   absorption from v=0   emission from v'=0\n"
+            <<"Quantum cutoff "<<cutoff<<(r.mixModes?" total":" per mode")
+            <<"   candidate states per direction ";
+        if(count==(std::numeric_limits<std::size_t>::max)()) text<<"above integer range";
+        else text<<count;
+        text<<(r.mixModes?"\n":" before pruning products <= 1e-12\n");
+        bandReport(out,text,display,bands.absorptionLines,emissionLines,
+            bands.absorptionProbability,bands.emissionProbability,[&]() -> std::optional<Spectral::BandMaxima> {
+                if(!cutoff) return {};
+                auto previous=ReweightRelaxation(spec,r,display.massesU,cancel,cutoff-1);
+                convert(previous.lines);
+                return Spectral::CompareBands(previous.absorptionLines,previous.lines,display.profile,
+                    display.widthCm,display.rangeEV,cancel);
+            },cancel);
+        text
             <<"\nGround and excited totals at lower minimum "<<r.ground.point.totalHartree<<"  "
             <<r.excitedAtGround.totalHartree<<"\nAt upper minimum "<<r.groundAtExcitedHartree
             <<"  "<<r.excited.point.totalHartree<<"\nIsotope masses (u)\n"<<bands.groundModes.massesU.transpose()
@@ -356,8 +490,11 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
             <<bands.excitedModes.zpeHartree<<"\nFrequencies (cm^-1)\n"
             <<bands.groundModes.frequenciesCm.transpose()<<"\n"<<bands.excitedModes.frequenciesCm.transpose()
             <<"\nHuang-Rhys factors\n"<<bands.displacement.huangRhys.transpose()<<'\n';
-        if(bands.transform) text<<"Duschinsky J\n"<<bands.transform->J<<"\nK\n"<<bands.transform->K.transpose()
-            <<"\nFranck-Condon factors\n"<<bands.factors->factors<<'\n';
+        if(bands.transform) {
+            text<<"Duschinsky J\n"<<bands.transform->J<<"\nK\n"<<bands.transform->K.transpose();
+            if(absorption) text<<"\nFranck-Condon factors for absorption from v=0\n"<<bands.absorptionFactors<<'\n';
+            else text<<"\nFranck-Condon factors for emission from v'=0\n"<<bands.factors->factors<<'\n';
+        }
         text<<"Excited Cartesian gradient at lower minimum (hartree/bohr)\n"<<r.verticalGradient.transpose()
             <<"\nGround Cartesian Hessian at lower minimum (hartree/bohr^2)\n"<<r.groundHessian
             <<"\nExcited Cartesian Hessian at upper minimum (hartree/bohr^2)\n"<<r.excitedHessian<<'\n';
@@ -398,30 +535,53 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
             out.ordinate="Radial IR (relative)";
             transitions=RadialInfrared(curve,mass,job.levels,job.populatedLevels,job.maxJ,display.temperatureK,cancel);
         } else {
-            const auto lower=SolveRadial(curve.radiiBohr,curve.lowerHartree,mass,job.levels,0,cancel);
-            const auto upper=SolveRadial(curve.radiiBohr,curve.upperHartree,mass,job.levels,0,cancel);
-            out.ordinate=emission;
-            transitions=VibronicEmission(lower,upper,curve.transitionDipole,{},power);
-            text<<"J = 0 radial overlaps\n"<<RadialOverlaps(lower,upper)<<'\n';
+            const int nl=display.levels.value_or(job.levels);
+            const int nu=display.upperLevels.value_or(job.upperLevels ? job.upperLevels : nl);
+            if(nl<1 || nu<1 || nl>curve.radiiBohr.size()-2 || nu>curve.radiiBohr.size()-2)
+                throw std::invalid_argument("Check lower and upper radial level counts.");
+            const auto lower=SolveRadial(curve.radiiBohr,curve.lowerHartree,mass,nl,0,cancel);
+            const auto upper=SolveRadial(curve.radiiBohr,curve.upperHartree,mass,nu,0,cancel);
+            const auto overlaps=RadialOverlaps(lower,upper);
+            out.ordinate=absorption ? "Oscillator strength" : emission;
+            auto up=VibronicAbsorption(lower,upper,curve.transitionDipole);
+            auto down=VibronicEmission(lower,upper,curve.transitionDipole,{},power);
+            text<<"Requested root "<<spec.root<<"   J = 0   absorption from v=0   emission from v'=0\n"
+                <<"Lower levels "<<nl<<"   upper levels "<<nu<<"   0-0 "
+                <<upper.energiesHartree[0]-lower.energiesHartree[0]<<" hartree\n";
+            bandReport(out,text,display,radialLines(up,nl,nu),radialLines(down,nl,nu),
+                overlaps.row(0).squaredNorm(),overlaps.col(0).squaredNorm(),
+                [&]() -> std::optional<Spectral::BandMaxima> {
+                    if(nl<2 || nu<2) return {};
+                    return Spectral::CompareBands(radialLines(up,nl-1,nu-1),radialLines(down,nl-1,nu-1),
+                        display.profile,display.widthCm,display.rangeEV,cancel);
+                },cancel);
+            transitions=absorption ? std::move(up) : std::move(down);
+            text<<"J = 0 radial overlaps\n"<<overlaps<<"\nWeight in "<<out.ordinate<<'\n';
         }
         text<<"Lower v,J   upper v,J   cm^-1    strength    weight\n";
         for (const auto& t:transitions) {
+            check(cancel);
             out.lines.push_back({t.energyHartree,t.weight});
             text<<t.lowerV<<','<<t.lowerJ<<"   "<<t.upperV<<','<<t.upperJ<<"   "
                 <<t.energyHartree*Spectral::wavenumberPerHartree<<"   "<<t.dipoleStrength<<"   "<<t.weight<<'\n';
         }
-        text<<"R (bohr)   lower E   [upper E]   dipole (au)   overlap\n";
+        text<<"R (bohr)   lower E   [upper E]   dipole (au)   overlap";
+        if(curve.matchedRoots.size()) text<<"   matched root   lower <S^2>   upper <S^2>";
+        text<<'\n';
         for (int i=0;i<curve.radiiBohr.size();++i) {
             text<<curve.radiiBohr[i]<<"  "<<curve.lowerHartree[i]<<"  ";
             if(curve.upperHartree.size()) text<<curve.upperHartree[i]<<"  "<<curve.transitionDipole.row(i);
             else text<<curve.permanentDipole[i];
-            text<<"  "<<curve.stateOverlap[i]<<'\n';
+            text<<"  "<<curve.stateOverlap[i];
+            if(curve.matchedRoots.size()) text<<"  "<<curve.matchedRoots[i]<<"  "
+                <<curve.lowerSpinSquared[i]<<"  "<<curve.upperSpinSquared[i];
+            text<<'\n';
         }
     }
-    text<<"Geometry\n"<<GeometryXYZ(m,GeometryUnit::Bohr);
+    text<<(result.phosphorescence?"Relaxed T1 geometry\n":"Geometry\n")<<GeometryXYZ(m,GeometryUnit::Bohr);
     if (!out.lines.empty()) {
         const double grouping=display.groupingCm ? *display.groupingCm/Spectral::wavenumberPerHartree :
-            (result.soc ? job.soc.degeneracyHartree : 0.);
+            (result.soc || result.phosphorescence ? job.soc.degeneracyHartree : 0.);
         const bool sticks=display.profile==Spectral::ElectronicSpectrum::LineShape::Stick;
         if (job.task==PropertyTask::RadialIR)
             darkIR=std::all_of(out.lines.begin(),out.lines.end(),[&](const auto& t){

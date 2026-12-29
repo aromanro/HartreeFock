@@ -68,6 +68,7 @@
 #define IDD_SPECTRUM                    314
 #define ID_COMPUTATION_SPECTRUM         32773
 #define ID_COMPUTATION_PROPERTIES       32774
+#define ID_COMPUTATION_REPLOT_PROPERTIES 32775
 #define IDC_DIFFUSE_H                   1031
 #define IDC_SHAPE_STICK                 1032
 #define IDC_SHAPE_GAUSSIAN              1033
@@ -179,14 +180,27 @@
 #define IDC_PROP_WINDOW                 1139
 #define IDC_PROP_MERGE                  1140
 #define IDC_PROP_FLOOR                  1141
+#define IDC_PROP_SOC_LABEL              1142
+#define IDC_PROP_SOURCE_LABEL           1143
+#define IDC_PROP_BAND_HELP              1144
+#define IDC_PROP_GRID_LABEL             1145
+#define IDC_PROP_MODEL_HELP             1146
+#define IDC_PROP_LIMITS_LABEL           1147
+#define IDC_PROP_LOWER_LABEL            1148
+#define IDC_PROP_LOWER                  1149
+#define IDC_PROP_UPPER_LABEL            1150
+#define IDC_PROP_UPPER                  1151
+#define IDC_PROP_QUANTA_LABEL           1152
+#define IDC_PROP_QUANTA                 1153
+#define IDC_PROP_SHOW_MAIN              1154
 
 // Next default values for new objects
 // 
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        317
-#define _APS_NEXT_COMMAND_VALUE         32775
-#define _APS_NEXT_CONTROL_VALUE         1142
+#define _APS_NEXT_COMMAND_VALUE         32776
+#define _APS_NEXT_CONTROL_VALUE         1155
 #define _APS_NEXT_SYMED_VALUE           311
 #endif
 #endif

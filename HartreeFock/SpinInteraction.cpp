@@ -1,5 +1,6 @@
 #include "RelativityDetail.h"
 #include "CIDetail.h"
+#include "CITracking.h"
 #include "RestrictedConfigurationIInteractionSingles.h"
 #include <Eigen/Eigenvalues>
 #include <algorithm>
@@ -422,6 +423,26 @@ namespace HartreeFock {
     SpinOrbitResult CalculateSpinOrbit(HartreeFockAlgorithm& hf, PostHFMethod method,
         const CISettings& settings, int count, const SpinOrbitOptions& options)
     {
+        return RelativityDetail::spinOrbitCI(hf,method,settings,count,options,nullptr);
+    }
+
+    void RelativityDetail::preflightSpinOrbitCI(int orbitals, const CISize& size, int count,
+        const SpinOrbitOptions& options)
+    {
+        if (size.spinStates > std::size_t((std::numeric_limits<int>::max)()))
+            throw std::length_error("SOC parent count exceeds CI limits");
+        if (count < 0 || count > static_cast<int>(size.spinStates))
+            throw std::invalid_argument("Invalid number of spin-orbit parents requested");
+        auto budget=options;
+        budget.workspaceBytes=(std::min)(size.workspaceLimit,limit(options));
+        const double ne=size.activeElectrons, roots=count ? count : static_cast<int>(size.spinStates);
+        const double entries=size.determinants*(384.+16.*ne+roots*(160.+4.*ne));
+        preflight(budget,roots*(1+size.activeElectrons%2),128.*orbitals*orbitals+entries);
+    }
+
+    SpinOrbitResult RelativityDetail::spinOrbitCI(HartreeFockAlgorithm& hf, PostHFMethod method,
+        const CISettings& settings, int count, const SpinOrbitOptions& options, TripletMatch* match)
+    {
         CI::check(&hf.terminate);
         const auto* mol = hf.integralsRepository.getMolecule();
         if (!mol || !hf.converged || !IsCI(method) || CorrectCAS(method,settings) || count < 0 ||
@@ -435,28 +456,57 @@ namespace HartreeFock {
         const auto size = PreviewCI(method,ci,hf.numberOfOrbitals,mol->alphaElectrons,mol->betaElectrons);
         auto budget = options;
         budget.workspaceBytes = (std::min)(size.workspaceLimit,limit(options));
-        if (size.spinStates > std::size_t((std::numeric_limits<int>::max)()))
-            throw std::length_error("SOC parent count exceeds CI limits");
-        const int maximum = static_cast<int>(size.spinStates);
-        if (count > maximum) throw std::invalid_argument("Too many spin-orbit parents requested");
         if (count && method == PostHFMethod::CASSCF)
             count = (std::max)(count,static_cast<int>(ci.weights.size()));
         // Bound the determinant expansion and minimum number of magnetic
         // components before solving CI, then check the actual spins in fromCI.
-        auto checkWindow = [&](double roots) {
-            const double ne = size.activeElectrons;
-            const double entries = size.determinants*(384.+16.*ne+roots*(160.+4.*ne));
-            preflight(budget,roots*(1+size.activeElectrons%2),
-                128.*hf.numberOfOrbitals*hf.numberOfOrbitals+entries);
-        };
-        checkWindow(count ? count : maximum);
+        preflightSpinOrbitCI(hf.numberOfOrbitals,size,count,budget);
+        const int maximum = static_cast<int>(size.spinStates);
         int window = count && count < maximum ? count+1 : maximum;
         for (;;) {
             CI::check(&hf.terminate);
-            auto result = CalculateCIParents(hf,method,ci,window);
+            CIResult result;
+            if (match) {
+                // Regenerate the whole all-spin manifold in the emitting
+                // frame, including any inactive pairs. This also covers
+                // FCI, whose retained active space includes every orbital.
+                CIRequest r;
+                r.space=match->triplet.space;
+                r.workspaceBytes=size.workspaceLimit;
+                r.stateCount=window;
+                result=CalculateCASCI(hf,r,match->triplet.orbitalsAO);
+            } else result = CalculateCIParents(hf,method,ci,window);
             const int take = completeWindow(result.totalHartree,count,options.clusterHartree);
-            if (take < window || window == maximum) return fromCI(hf,result,take,budget);
-            checkWindow(take);
+            if (take < window || window == maximum) {
+                if (match) {
+                    // The guard eigenvalue can test isolation, but cannot
+                    // stand in for an emitter outside the retained window.
+                    const auto identify=[&](const CIResult& previous,int spin,double& overlap) {
+                        if (previous.spinSquared.size()!=1 ||
+                            twiceSpin(previous.spinSquared[0],previous.space)!=spin)
+                            throw std::invalid_argument("Invalid spin of the retained phosphorescence parent.");
+                        int first=-1;
+                        for (int i=0;i<take;++i)
+                            if (twiceSpin(result.spinSquared[i],result.space)==spin) {first=i;break;}
+                        if (first<0)
+                            throw std::runtime_error("Missing S0 or T1 parent. Increase the SOC parent count.");
+                        auto id=MatchCIStates(previous,result,hf.GetOverlapMatrix().matrix,
+                            &hf.terminate,budget.workspaceBytes);
+                        overlap=std::abs(id.overlaps(0,first));
+                        if (id.ambiguous[0] || id.current[0]!=first || overlap<1.-1.e-6 ||
+                            id.activeOverlap<1.-1.e-6 || id.inactiveOverlap<1.-1.e-6 ||
+                            std::abs(previous.totalHartree[0]-result.totalHartree[first])>1.e-7)
+                            throw std::runtime_error("Ambiguous SOC parent match at the triplet minimum. Check orbital and state selection.");
+                        return first;
+                    };
+                    const int lower=identify(match->singlet,0,match->singletOverlap);
+                    match->parent=identify(match->triplet,2,match->tripletOverlap);
+                    if (lower!=0 || result.totalHartree[1]-result.totalHartree[0]<=1.e-8)
+                        throw std::runtime_error("The singlet is not an isolated ground state at the emitting geometry.");
+                }
+                return fromCI(hf,result,take,budget);
+            }
+            preflightSpinOrbitCI(hf.numberOfOrbitals,size,take,budget);
             window += (std::min)(window,maximum-window);
         }
     }

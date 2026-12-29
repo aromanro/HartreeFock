@@ -4,6 +4,7 @@
 #include <Eigen/SVD>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <stdexcept>
 
@@ -48,6 +49,31 @@ namespace HartreeFock {
             const double rate = 3.213001165e10 * (2./3.) * energy * energy * energy * strength;
             return power ? rate * energy : rate;
         }
+
+        double absorptionWeight(double energy, double strength)
+        {
+            return (2./3.) * energy * strength;
+        }
+
+        MatrixXd radialStrengths(const RadialLevels& lower, const RadialLevels& upper,
+            const MatrixXd& dipole, bool coldAbsorption)
+        {
+            const double h = checkPair(lower,upper);
+            if (lower.J || upper.J || (dipole.rows() != 1 && dipole.rows() != lower.radiiBohr.size()) ||
+                (dipole.cols() != 1 && dipole.cols() != 3) || !dipole.allFinite())
+                throw std::invalid_argument("Band origins require J=0 and a constant or grid-aligned transition moment.");
+            const auto v = lower.wavefunctions.leftCols(coldAbsorption ? 1 : lower.wavefunctions.cols());
+            if (dipole.rows() == 1) {
+                const MatrixXd overlap = h * v.transpose() * upper.wavefunctions;
+                return dipole.squaredNorm() * overlap.array().square().matrix();
+            }
+            MatrixXd strengths = MatrixXd::Zero(v.cols(),upper.wavefunctions.cols());
+            for (int k = 0; k < dipole.cols(); ++k) {
+                const MatrixXd moment = h * v.transpose() * dipole.col(k).asDiagonal() * upper.wavefunctions;
+                strengths.array() += moment.array().square();
+            }
+            return strengths;
+        }
     }
 
     DiatomicCurve ScanDiatomic(const SurfaceSpec& s, const VectorXd& r,
@@ -69,6 +95,9 @@ namespace HartreeFock {
         if (excited) {
             curve.upperHartree.resize(n);
             curve.transitionDipole.resize(n,3);
+            curve.matchedRoots.resize(n);
+            curve.lowerSpinSquared.resize(n);
+            curve.upperSpinSquared.resize(n);
             curve.approximateDipole = s.scalarCorrection || (s.method && CorrectCAS(*s.method,s.ci));
         } else curve.permanentDipole.resize(n);
         // Holding the centre of mass fixed also gives meaningful permanent
@@ -92,6 +121,9 @@ namespace HartreeFock {
                 curve.upperHartree[i] = p.totalHartree;
                 curve.lowerHartree[i] = p.totalHartree - p.gapHartree;
                 curve.transitionDipole.row(i) = p.transitionDipole.transpose();
+                curve.matchedRoots[i] = p.root;
+                curve.lowerSpinSquared[i] = p.lowerSpinSquared;
+                curve.upperSpinSquared[i] = p.upperSpinSquared;
             } else {
                 if (p.dipoleSource == DipoleSource::Unavailable)
                     throw std::invalid_argument("No permanent dipole for this energy method. Select a supported property method.");
@@ -217,27 +249,14 @@ namespace HartreeFock {
     std::vector<RadialTransition> VibronicEmission(const RadialLevels& lower, const RadialLevels& upper,
         const MatrixXd& dipole, const VectorXd& upperPopulations, bool radiantPower)
     {
-        const double h = checkPair(lower,upper);
+        const auto strengths = radialStrengths(lower,upper,dipole,false);
         const auto nl = lower.energiesHartree.size(), nu = upper.energiesHartree.size();
-        if (lower.J || upper.J || (dipole.rows() != 1 && dipole.rows() != lower.radiiBohr.size()) ||
-            (dipole.cols() != 1 && dipole.cols() != 3) || !dipole.allFinite())
-            throw std::invalid_argument("Band origins require J=0 and a constant or grid-aligned transition moment.");
         VectorXd population = upperPopulations;
         if (!population.size()) population = VectorXd::Unit(nu,0);
         if (population.size() != nu || !population.allFinite() || population.minCoeff() < 0. ||
             !std::isfinite(population.sum()) || !(population.sum() > 0.))
             throw std::invalid_argument("Invalid upper vibrational populations.");
         population /= population.sum();
-        MatrixXd strengths = MatrixXd::Zero(nl,nu);
-        if (dipole.rows() == 1) {
-            strengths = dipole.squaredNorm() * RadialOverlaps(lower,upper).array().square().matrix();
-        } else {
-            for (int k = 0; k < dipole.cols(); ++k) {
-                const MatrixXd moment = h * lower.wavefunctions.transpose() *
-                    dipole.col(k).asDiagonal() * upper.wavefunctions;
-                strengths.array() += moment.array().square();
-            }
-        }
         std::vector<RadialTransition> lines;
         for (int j = 0; j < nu; ++j)
             for (int i = 0; i < nl; ++i) {
@@ -245,6 +264,18 @@ namespace HartreeFock {
                 if (e > 0.) lines.push_back({i,j,0,0,e,strengths(i,j),
                     emissionWeight(e,strengths(i,j)*population[j],radiantPower)});
             }
+        return lines;
+    }
+
+    std::vector<RadialTransition> VibronicAbsorption(const RadialLevels& lower, const RadialLevels& upper,
+        const MatrixXd& dipole)
+    {
+        const auto strengths = radialStrengths(lower,upper,dipole,true);
+        std::vector<RadialTransition> lines;
+        for (int j = 0; j < strengths.cols(); ++j) {
+            const double e = upper.energiesHartree[j] - lower.energiesHartree[0];
+            if (e > 0.) lines.push_back({0,j,0,0,e,strengths(0,j),absorptionWeight(e,strengths(0,j))});
+        }
         return lines;
     }
 
@@ -290,8 +321,8 @@ namespace HartreeFock {
         return model;
     }
 
-    std::vector<Spectral::WeightedLine> HarmonicEmission(const DisplacementModel& m, double zeroZeroHartree,
-        double dipoleStrength, bool radiantPower, double minProbability, const std::atomic_bool* cancel)
+    static std::vector<Spectral::WeightedLine> harmonicBand(const DisplacementModel& m, double zeroZeroHartree,
+        double dipoleStrength, bool absorption, bool radiantPower, double minProbability, const std::atomic_bool* cancel)
     {
         checkCancel(cancel);
         if (!(zeroZeroHartree > 0. && dipoleStrength >= 0. && std::isfinite(zeroZeroHartree + dipoleStrength) &&
@@ -300,15 +331,16 @@ namespace HartreeFock {
             !m.frequenciesHartree.allFinite() || m.frequenciesHartree.minCoeff() <= 0. ||
             m.poisson.minCoeff() < 0. || m.poisson.maxCoeff() > 1.)
             throw std::invalid_argument("Invalid harmonic model or emission limits.");
-        // Every further quantum lowers the emitted energy and each conditional
-        // probability is at most one, so small partial weights can be pruned.
+        // The parallel equal-frequency model has identical FC weights in
+        // both directions. Each extra quantum raises absorption energy or
+        // lowers emission energy. Conditional probabilities are at most one.
         std::vector<Spectral::WeightedLine> lines{{zeroZeroHartree,1.}}, next;
         for (int k = 0; k < m.poisson.cols(); ++k) {
             next.clear();
             for (const auto& line : lines) {
                 checkCancel(cancel);
                 for (int v = 0; v < m.poisson.rows(); ++v) {
-                    const double e = line.energyHartree - v*m.frequenciesHartree[k];
+                    const double e = line.energyHartree + (absorption ? v : -v)*m.frequenciesHartree[k];
                     if (e <= 0.) break;
                     const double probability = line.weight * m.poisson(v,k);
                     if (probability <= minProbability) continue;
@@ -320,8 +352,21 @@ namespace HartreeFock {
             lines.swap(next);
         }
         for (auto& line : lines)
-            line.weight = emissionWeight(line.energyHartree,line.weight*dipoleStrength,radiantPower);
+            line.weight = absorption ? absorptionWeight(line.energyHartree,line.weight*dipoleStrength)
+                : emissionWeight(line.energyHartree,line.weight*dipoleStrength,radiantPower);
         return lines;
+    }
+
+    std::vector<Spectral::WeightedLine> HarmonicEmission(const DisplacementModel& m, double zeroZeroHartree,
+        double dipoleStrength, bool radiantPower, double minProbability, const std::atomic_bool* cancel)
+    {
+        return harmonicBand(m,zeroZeroHartree,dipoleStrength,false,radiantPower,minProbability,cancel);
+    }
+
+    std::vector<Spectral::WeightedLine> HarmonicAbsorption(const DisplacementModel& m, double zeroZeroHartree,
+        double dipoleStrength, double minProbability, const std::atomic_bool* cancel)
+    {
+        return harmonicBand(m,zeroZeroHartree,dipoleStrength,true,false,minProbability,cancel);
     }
 
     DuschinskyTransform AlignVibrations(const Systems::Molecule& groundGeometry, const NormalModes& g,
@@ -438,6 +483,24 @@ namespace HartreeFock {
         }
     }
 
+    std::size_t VibronicStateCount(int modes, int maxQuanta, bool mixModes)
+    {
+        if (modes < 1 || maxQuanta < 0 || maxQuanta > 10000)
+            throw std::invalid_argument("Invalid mode count or vibrational quantum cutoff.");
+        if (mixModes) {
+            if (modes > 256) throw std::length_error("At most 256 coupled vibrational modes.");
+            return occupationCount(modes,maxQuanta);
+        }
+        if (!maxQuanta) return 1;
+        constexpr auto ceiling = (std::numeric_limits<std::size_t>::max)();
+        std::size_t count = 1;
+        for (int i = 0; i < modes; ++i) {
+            if (count > ceiling / (maxQuanta+1)) return ceiling;
+            count *= maxQuanta+1;
+        }
+        return count;
+    }
+
     FranckCondonTable FranckCondonFactors(const DuschinskyTransform& t, int maxGroundQuanta,
         int maxExcitedQuanta, const std::atomic_bool* cancel)
     {
@@ -507,14 +570,33 @@ namespace HartreeFock {
         return out;
     }
 
-    std::vector<Spectral::WeightedLine> DuschinskyEmission(const FranckCondonTable& table, double zeroZeroHartree,
-        double dipoleStrength, bool radiantPower, const VectorXd& upperPopulations)
+    static void validateBand(const FranckCondonTable& table, double zeroZeroHartree, double dipoleStrength)
     {
         const auto& f = table.factors;
         if (!(zeroZeroHartree > 0. && dipoleStrength >= 0. && std::isfinite(zeroZeroHartree + dipoleStrength)) ||
             !f.size() || f.rows() != table.groundEnergies.size() || f.cols() != table.excitedEnergies.size() ||
             !f.allFinite() || f.minCoeff() < 0. || !table.groundEnergies.allFinite() || !table.excitedEnergies.allFinite())
-            throw std::invalid_argument("Invalid Franck-Condon emission data.");
+            throw std::invalid_argument("Invalid Franck-Condon band data.");
+    }
+
+    std::vector<Spectral::WeightedLine> DuschinskyAbsorption(const FranckCondonTable& table, double zeroZeroHartree,
+        double dipoleStrength)
+    {
+        validateBand(table,zeroZeroHartree,dipoleStrength);
+        std::vector<Spectral::WeightedLine> lines;
+        for (Eigen::Index j = 0; j < table.factors.cols(); ++j) {
+            const double energy = zeroZeroHartree + table.excitedEnergies[j] - table.groundEnergies[0];
+            if (energy > 0. && table.factors(0,j) > 0.)
+                lines.push_back({energy,absorptionWeight(energy,table.factors(0,j)*dipoleStrength)});
+        }
+        return lines;
+    }
+
+    std::vector<Spectral::WeightedLine> DuschinskyEmission(const FranckCondonTable& table, double zeroZeroHartree,
+        double dipoleStrength, bool radiantPower, const VectorXd& upperPopulations)
+    {
+        validateBand(table,zeroZeroHartree,dipoleStrength);
+        const auto& f = table.factors;
         VectorXd population = upperPopulations;
         if (!population.size()) population = VectorXd::Unit(f.cols(),0);
         if (population.size() != f.cols() || !population.allFinite() || population.minCoeff() < 0. ||

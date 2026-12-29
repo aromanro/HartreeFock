@@ -60,6 +60,8 @@ BEGIN_MESSAGE_MAP(CHartreeFockDoc, CDocument)
 	ON_COMMAND(ID_COMPUTATION_SPECTRUM, &CHartreeFockDoc::OnSpectrum)
 	ON_COMMAND(ID_COMPUTATION_PROPERTIES, &CHartreeFockDoc::OnProperties)
 	ON_UPDATE_COMMAND_UI(ID_COMPUTATION_PROPERTIES, &CHartreeFockDoc::OnUpdateSpectrum)
+	ON_COMMAND(ID_COMPUTATION_REPLOT_PROPERTIES, &CHartreeFockDoc::OnReplotProperties)
+	ON_UPDATE_COMMAND_UI(ID_COMPUTATION_REPLOT_PROPERTIES, &CHartreeFockDoc::OnUpdateReplotProperties)
 	ON_UPDATE_COMMAND_UI(ID_COMPUTATION_SPECTRUM, &CHartreeFockDoc::OnUpdateSpectrum)
 END_MESSAGE_MAP()
 
@@ -96,6 +98,8 @@ BOOL CHartreeFockDoc::OnNewDocument()
 
 	// SDI reuses the document, but results belong to a single document.
 	propertySession.reset();
+	mainPropertySession.reset();
+	previousChartTitle.Empty();
 	options = theApp.options;
 
 	SetChartBoundsAndTicks();
@@ -847,6 +851,36 @@ void CHartreeFockDoc::OnProperties()
 		ShowPropertyDialog(*this, theApp.options, propertySession);
 }
 
+void CHartreeFockDoc::OnReplotProperties()
+{
+	if (threadsList.empty() && mainPropertySession)
+		ShowPropertyDialog(*this, theApp.options, mainPropertySession);
+}
+
+void CHartreeFockDoc::OnUpdateReplotProperties(CCmdUI* ui)
+{
+	ui->Enable(threadsList.empty() && mainPropertySession);
+}
+
+Chart& CHartreeFockDoc::DisplayedChart()
+{
+	// Both views draw the same chart on the UI thread. Axis holds a pointer
+	// to its owning Chart, so copying a temporary dialog chart is unsafe.
+	return mainPropertySession ? PropertyChart(*mainPropertySession) : m_Chart;
+}
+
+void CHartreeFockDoc::ShowPropertyChart(std::shared_ptr<PropertySession> result)
+{
+	if (!threadsList.empty() || mainPropertySession == result) return;
+	if (!mainPropertySession) previousChartTitle = GetTitle();
+	mainPropertySession = std::move(result);
+	if (mainPropertySession)
+		SetTitle(L"Structure and spectroscopy  |  " + DisplayedChart().title);
+	else
+		SetTitle(previousChartTitle);
+	UpdateAllViews(nullptr);
+}
+
 void CHartreeFockDoc::OnComputationStart()
 {
 	if (!threadsList.empty()) {
@@ -1025,7 +1059,13 @@ void CHartreeFockDoc::StopThreads(bool cancel)
 	}
 
 	threadsList.clear();
-	if (keepPlot) {
+	// A failed or cancelled background job must not detach a published
+	// spectrum. Only a new main-chart result takes its place.
+	if (mainPropertySession && (cancel || computationFailed || !failure.IsEmpty() ||
+		(!spectrumRun && results.empty()))) {
+		SetTitle(L"Structure and spectroscopy  |  " + DisplayedChart().title);
+	}
+	else if (keepPlot) {
 		SetTitle(cancel ? L"Replot canceled" : L"Replot failed");
 	}
 	else if (!failure.IsEmpty()) {
@@ -1040,6 +1080,7 @@ void CHartreeFockDoc::StopThreads(bool cancel)
 	}
 	else {
 		SetChartData();
+		mainPropertySession.reset();
 		SetTitle(L"Finished");
 	}
 

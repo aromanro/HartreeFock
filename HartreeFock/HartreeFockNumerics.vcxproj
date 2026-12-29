@@ -65,6 +65,7 @@
     <ClCompile Include="Vibrations.cpp" />
     <ClCompile Include="Vibronic.cpp" />
     <ClCompile Include="Relaxation.cpp" />
+    <ClCompile Include="Phosphorescence.cpp" />
     <ClCompile Include="PropertyJob.cpp" />
     <ClCompile Include="Atom.cpp" />
     <ClCompile Include="Basis.cpp" />
@@ -135,6 +136,7 @@
     <ClInclude Include="EnergySurface.h" />
     <ClInclude Include="Vibrations.h" />
     <ClInclude Include="Relaxation.h" />
+    <ClInclude Include="Phosphorescence.h" />
     <ClInclude Include="PropertyJob.h" />
     <ClInclude Include="SCFCancellation.h" />
     <ClInclude Include="HartreeFockEigenABI.h" />

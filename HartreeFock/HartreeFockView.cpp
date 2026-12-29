@@ -54,7 +54,7 @@ void CHartreeFockView::OnDraw(CDC* pDC)
 	CRect rect;
 	GetClientRect(rect);
 
-	pDoc->m_Chart.Draw(pDC, rect);
+	pDoc->DisplayedChart().Draw(pDC, rect);
 }
 
 

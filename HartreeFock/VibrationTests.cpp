@@ -221,6 +221,41 @@ namespace {
         mustReject([&] { InfraredLines(top,298.,&cancelled); }, "Rotor cancellation");
     }
 
+    void bandTests()
+    {
+        using namespace Spectral;
+        using Shape = ElectronicSpectrum::LineShape;
+        const auto line = [](double cm, double weight) {
+            return WeightedLine{cm/wavenumberPerHartree,weight};
+        };
+        const std::vector<WeightedLine> absorb{line(20000.,1.),line(22000.,.02)};
+        const std::vector<WeightedLine> emit{line(17000.,20.),line(16000.,.5)};
+        for (auto shape : {Shape::Gaussian, Shape::Lorentzian}) {
+            const auto peak=CompareBands(absorb,emit,shape,5.);
+            require(peak.shiftCm && std::abs(*peak.shiftCm-3000.)<1.e-5 &&
+                std::abs(peak.emissionCm-17000.)<1.e-5 &&
+                std::abs(peak.absorptionCm-20000.)<1.e-5 && peak.gridErrorCm<1.e-5,
+                "Matched profile maxima or Stokes shift");
+            const auto blended=CompareBands({line(9999.,1.),line(10001.,1.)},{line(10000.,1.)},shape,10.);
+            require(blended.shiftCm && std::abs(*blended.shiftCm)<1.e-8,
+                "Band maximum taken from a stick instead of the broadened profile");
+            // An off-screen global maximum must not be replaced by a weaker visible one.
+            const auto window=SpectrumRange{15000.,19500.}.toEV(SpectrumUnit::InverseCentimeter);
+            const auto clipped=CompareBands({line(19000.,1.),line(20000.,2.)},emit,shape,10.,window);
+            require(!clipped.shiftCm && clipped.diagnostic.find("clipped")!=std::string::npos,
+                "Clipped Stokes maximum");
+            const auto ambiguous=CompareBands({line(19000.,1.),line(20000.,1.)},emit,shape,10.);
+            require(!ambiguous.shiftCm && ambiguous.diagnostic.find("Ambiguous")!=std::string::npos,
+                "Equally bright peaks require an ambiguity flag");
+            require(!CompareBands(absorb,{line(16000.,0.)},shape,5.).shiftCm,
+                "Stokes estimate for a dark band");
+        }
+        require(!CompareBands(absorb,emit,Shape::Stick,0.).shiftCm,"Stick spectrum labeled as band maxima");
+        std::atomic_bool stop{true};
+        mustReject([&]{ CompareBands(absorb,emit,Shape::Gaussian,5.,{},&stop); },"Band comparison cancellation");
+        mustReject([&]{ CompareBands(absorb,emit,Shape::Gaussian,0.); },"Zero-width band comparison");
+    }
+
     void radialTests()
     {
         constexpr double mass = 1000., omega = .01, shift = .4;
@@ -241,6 +276,13 @@ namespace {
                 std::abs(std::pow(RadialOverlaps(lower,upper)(0,0),2) -
                 std::exp(-.5*mass*omega*shift*shift)) < 1.e-11, "Harmonic DVR spacing or Franck-Condon factor");
             const auto emission = VibronicEmission(lower,upper,Eigen::RowVector3d(0.,2.,0.));
+            const auto absorption = VibronicAbsorption(lower,upper,Eigen::RowVector3d(0.,2.,0.));
+            const auto gridAbsorption = VibronicAbsorption(lower,upper,MatrixXd::Constant(c.radiiBohr.size(),1,2.));
+            require(absorption.size()==5 && absorption[1].lowerV==0 && absorption[1].upperV==1 &&
+                std::abs(absorption[1].energyHartree-.16)<1.e-11 &&
+                std::abs(absorption[1].weight - (2./3.)*.16*emission[5].dipoleStrength)<1.e-11 &&
+                std::abs(absorption[1].weight - gridAbsorption[1].weight)<1.e-11,
+                "Cold radial absorption or signed grid integral");
             const auto power = VibronicEmission(lower,upper,MatrixXd::Constant(c.radiiBohr.size(),1,2.),{},true);
             require(emission.size() == 25 && std::abs(emission.front().dipoleStrength - 4.*std::exp(-.8)) < 1.e-11 &&
                 std::abs(power[0].weight / emission[0].weight - .15) < 1.e-12, "Photon and power weights");
@@ -276,6 +318,11 @@ namespace {
 
     void vibronicTests(const NormalModes& m)
     {
+        require(VibronicStateCount(3,6,true)==84 && VibronicStateCount(3,6,false)==343 &&
+            VibronicStateCount(20,0,true)==1 && VibronicStateCount(20,0,false)==1,
+            "Per-mode versus total quantum cutoff");
+        mustReject([&]{ VibronicStateCount(18,6,true); },"Oversize Duschinsky table passed preflight");
+        mustReject([&]{ VibronicStateCount(1,-1,false); },"Negative IMDHO cutoff passed preflight");
         const auto gaps = EmissionGaps(-10.,-9.75,-9.98,-9.80,.015,.013);
         require(std::abs(gaps.absorption - .25) < 1.e-12 && std::abs(gaps.emission - .18) < 1.e-12 &&
             std::abs(gaps.adiabatic - .20) < 1.e-12 && std::abs(gaps.relaxation - .07) < 1.e-12 &&
@@ -284,6 +331,10 @@ namespace {
         const auto zero = DisplacedOscillators(m,VectorXd::Zero(6));
         require(zero.retainedProbability == 1. && HarmonicEmission(zero,.2,1.).size() == 1,
             "Zero-displacement emission");
+        const auto noShift=Spectral::CompareBands(HarmonicAbsorption(zero,.2,2.),HarmonicEmission(zero,.2,1.),
+            Spectral::ElectronicSpectrum::LineShape::Gaussian,50.);
+        require(noShift.shiftCm && std::abs(*noShift.shiftCm)<1.e-8,
+            "Zero-displacement Stokes shift");
         const auto u = m.cartesianModes.col(0);
         const double omega = zero.frequenciesHartree[0];
         const VectorXd gradient = -std::sqrt(1.6*omega*omega*omega) * u / u.squaredNorm();
@@ -292,6 +343,9 @@ namespace {
             std::abs(model.huangRhys[0]-.8) < 1.e-12 && model.shifts[0] > 0. &&
             std::abs(model.poisson(0,0)-std::exp(-.8)) < 1.e-12, "Huang-Rhys factors and progression");
         const auto photons = HarmonicEmission(model,.2,1.);
+        const auto absorption = HarmonicAbsorption(model,.2,1.);
+        require(absorption.size() >= 2 && std::abs(absorption[1].weight / absorption[0].weight -
+            .8*(.2+omega)/.2)<1.e-12,"IMDHO absorption oscillator strength");
         require(photons.size() >= 2 && std::abs(photons[1].weight / photons[0].weight -
             .8*std::pow((.2-omega)/.2,3)) < 1.e-12, "Vibronic photon-rate weighting");
     }
@@ -311,6 +365,13 @@ namespace {
             std::abs(e.upperHartree[2] - g.lowerHartree[2] - .94742258) < 1.e-7 &&
             (e.transitionDipole.col(2).array()*e.transitionDipole(0,2) > 0.).all() &&
             e.stateOverlap.minCoeff() > .99, "Tracked H2 potential and phase-aligned dipole grid");
+        s.method = PostHFMethod::FCI;
+        s.ci.twiceSpin = CISettings::allSpins;
+        s.quantity = CIScanQuantity::ExcitedTotal;
+        const auto triplet = ScanDiatomic(s,radius);
+        require((triplet.matchedRoots.array()==1).all() && triplet.lowerSpinSquared.norm()<1.e-10 &&
+            (triplet.upperSpinSquared.array()-2.).abs().maxCoeff()<1.e-10 &&
+            triplet.transitionDipole.isZero(0.),"Forbidden H2 triplet intensity on a spin-free curve");
     }
 
     void frameTests()
@@ -358,11 +419,20 @@ namespace {
             std::abs(displaced.factors(1,0)-.8*std::exp(-.8)) < 1.e-12 &&
             std::abs(displaced.factors.col(1).sum()-1.) < 1.e-12, "Displaced oscillator vs radial DVR");
         const auto band = DuschinskyEmission(displaced,.15,4.);
+        const auto row = FranckCondonFactors(t,0,20);
+        const auto absorption = DuschinskyAbsorption(row,.15,4.);
+        require(row.factors.rows()==1 && absorption.size()==21 &&
+            std::abs(absorption[1].weight-(2./3.)*.16*4.*.8*std::exp(-.8))<1.e-12,
+            "Duschinsky cold absorption row");
         require(std::abs(band[1].weight / band[0].weight - .8*std::pow(14./15.,3)) < 1.e-12,
             "Duschinsky progression weights");
         t.K.setZero();
         t.excitedOmega[0] = .04;
         const auto squeezed = FranckCondonFactors(t,2);
+        const auto up = DuschinskyAbsorption(FranckCondonFactors(t,0,2),.15,4.);
+        require(up.size()==2 && std::abs(up[1].energyHartree-.23)<1.e-12 &&
+            std::abs(up[1].weight-(2./3.)*.23*4.*.144)<1.e-12,
+            "Absorption used the ground vibrational spacing");
         require(std::abs(squeezed.factors(0,0)-.8) < 1.e-12 && squeezed.factors(1,0) == 0. &&
             std::abs(squeezed.factors(2,0)-.144) < 1.e-12, "Unequal-curvature Gaussian overlap");
         t.J.setZero();
@@ -375,6 +445,7 @@ void runVibrationTests(const std::filesystem::path& sto)
     Chemistry::Basis basis;
     basis.Load(sto.string());
     spectrumSampling();
+    bandTests();
     const auto h2 = radialFixture(basis,1,1.34591936);
     const auto lih = radialFixture(basis,3,3.);
     require(std::abs(h2.frequenciesCm[0] - 5481.24) < .02 && h2.intensities[0] < 1.e-18 &&
