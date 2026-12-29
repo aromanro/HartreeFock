@@ -12,6 +12,7 @@
 #include "RestrictedConfigurationIInteractionSingles.h"
 #include "UnrestrictedConfigurationInteractionSingles.h"
 #include "ElectronicSpectrum.h"
+#include "PostHF.h"
 #include "MOIntegrals.h"
 #include "SpinOrbitalsElectronElectronIntegralsRepository.h"
 #include "SpinOrbitalMP2.h"
@@ -1794,6 +1795,10 @@ END
 
 		const auto liNa = BasisSets::compatible(loaded, 3, 11);
 		const auto water = BasisSets::compatible(loaded, 1, 8);
+		constexpr int et = BasisSets::hydrogenETIndex;
+		if (BasisSets::select(BasisSets::compatible(loaded, 1, 1), et) != et ||
+			BasisSets::select(water, et) == et)
+			throw std::runtime_error("Even-tempered hydrogen basis must require H at both molecular sites");
 		for (int index : { 28, 29, 30 })
 			if (BasisSets::select(liNa, index) != index)
 				throw std::runtime_error("Compatible Li/Na basis changed");
@@ -1804,12 +1809,67 @@ END
 
 		// Missing files, unsupported pairs and stale saved indices.
 		loaded[28].atoms.clear();
+		loaded[et].atoms.clear();
 		const auto hydrogen = BasisSets::compatible(loaded, 1, 1);
-		if (BasisSets::select(hydrogen, 30) != BasisSets::defaultIndex ||
+		if (BasisSets::select(hydrogen, et) == et ||
+			BasisSets::select(hydrogen, 30) != BasisSets::defaultIndex ||
 			BasisSets::select(hydrogen, -1) != BasisSets::defaultIndex ||
 			BasisSets::select({ 23 }, 30) != 23 ||
 			BasisSets::select(BasisSets::compatible(loaded, 3, 0), 29) != -1)
 			throw std::runtime_error("Incorrect fallback for unavailable basis data");
+	}
+
+	void checkEvenTemperedHydrogen(const std::filesystem::path& directory)
+	{
+		const auto& entry = BasisSets::catalog[BasisSets::hydrogenETIndex];
+		Chemistry::Basis basis;
+		basis.Load((directory / entry.file).string());
+		checkBasisCounts(basis, entry.file, { 79 });
+		const auto& shells = basis.atoms.front().shells;
+		if (shells.size() != 19 + 20)
+			throw std::runtime_error("Expected 19s and 20p shells for even-tempered hydrogen");
+		for (int i = 0; i < 39; ++i)
+		{
+			const auto& aos = shells[i].basisFunctions;
+			const int exponent = i < 19 ? 14 - i : 5 - (i - 19);
+			if (aos.size() != (i < 19 ? 1u : 3u))
+				throw std::runtime_error("Incorrect even-tempered hydrogen shell");
+			for (const auto& ao : aos)
+				if (ao.gaussianOrbitals.size() != 1 || ao.gaussianOrbitals.front().alpha != std::ldexp(1., exponent))
+					throw std::runtime_error("Incorrect even-tempered hydrogen primitive");
+		}
+
+		auto mol = neutralAtom(basis, 1);
+		HartreeFock::UnrestrictedHartreeFock u;
+		u.addAsymmetry = false;
+		u.enforceAtomicSymmetry = true;
+		u.alpha = .5;
+		u.initGuess = 0.;
+		u.UseDIIS = true;
+		u.normalIterAfterDIIS = 0;
+		u.integralsRepository.SetUseLotsOfMemory(true);
+		u.Init(&mol);
+		const double energy = u.Calculate();
+		if (!u.converged || !(std::abs(energy + .49999968293101) < 1.e-8))
+			throw std::runtime_error("Incorrect even-tempered hydrogen ground state");
+
+		// The main chart groups each degenerate p triplet into one stick, in increasing
+		// wavelength order. These are the computed values from the benchmark, not observations.
+		const auto spectrum = HartreeFock::PostHFSpectrum(u, HartreeFock::PostHFMethod::CIS, {});
+		constexpr auto nm = Spectral::SpectrumUnit::Nanometer;
+		const auto sticks = spectrum.absorptionPlot(nm, Spectral::SpectrumRange{ 93.5, 124. }.toEV(nm));
+		constexpr std::pair<double, double> expected[] = {
+			{ 93.7228207, .0081388540 }, { 94.9221693, .0141907995 }, { 97.2017260, .0294274384 },
+			{ 102.5175983, .0803053390 }, { 121.5023722, .4144372625 }
+		};
+		if (sticks.points.size() != std::size(expected))
+			throw std::runtime_error("Expected five even-tempered hydrogen Lyman sticks");
+		for (size_t i = 0; i < sticks.points.size(); ++i)
+		{
+			const auto [wavelength, strength] = sticks.points[i];
+			if (!(std::abs(wavelength - expected[i].first) < 1.e-5 && std::abs(strength - expected[i].second) < 1.e-7))
+				throw std::runtime_error("Incorrect even-tempered hydrogen Lyman line near " + std::to_string(expected[i].first) + " nm");
+		}
 	}
 
 	void checkAugmentedBasis(const std::filesystem::path& file, const std::vector<unsigned>& expectedAOs,
@@ -2679,6 +2739,11 @@ int main(int argc, char** argv)
 		}
 
 		const std::filesystem::path sto = argc > 1 ? argv[1] : "sto3g.txt";
+		if (argc == 3 && std::string(argv[2]) == "--hydrogen-et") {
+			checkEvenTemperedHydrogen(sto.parent_path());
+			std::cout << "Even-tempered hydrogen UCIS Lyman spectrum passed\n";
+			return 0;
+		}
 		if (argc == 3 && std::string(argv[2]) == "--structure") { runStructureTests(sto); return 0; }
 		if (argc == 3 && std::string(argv[2]) == "--properties") { runPropertyTests(sto); return 0; }
 		if (argc == 3 && std::string(argv[2]) == "--phosphorescence") { runPhosphorescenceTests(sto); return 0; }

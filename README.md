@@ -115,7 +115,7 @@ Cancelled or failed calculations preserve the displayed spectrum. A successful r
 
 ### Absorption spectra
 
-Open **Computation > Absorption spectrum** for the chosen molecule or either atom. The HF settings and electron counts select a restricted or unrestricted reference for all seven methods. CIS(D) and UCIS(D) use the corrected energies with the corresponding CIS or UCIS transition dipoles.
+Open **Computation > Absorption spectrum** for the chosen molecule, either atom or [isolated hydrogen](#hydrogen-lyman-series). The HF settings and electron counts select a restricted or unrestricted reference. CIS(D) and UCIS(D) use the corrected energies with the corresponding CIS or UCIS transition dipoles.
 
 Under **Calculation limits**, set **Max states** to keep the lowest positive excitation energies, including dark states. **Cutoff (eV)** includes states at or below the given energy, regardless of the display unit. Each field defaults to 0 (unlimited). If both are set, only states meeting both limits are kept.
 
@@ -125,7 +125,15 @@ Under **Horizontal axis unit**, choose photon energy (eV or Hartree), vacuum wav
 
 **Sticks** display the discrete oscillator strengths. **Gaussian** and **Lorentzian** display oscillator-strength density per selected axis unit. Broadening uses a fixed energy width (FWHM in eV, default 0.20 eV). The density conversion preserves the area over matching intervals. In wavelength coordinates a broadened line can be asymmetric and its maximum can shift slightly from the stick. A narrower window clips the curve without renormalizing it.
 
-Use **Replot last** to change the axis unit, range, line shape or width while retaining the previously calculated states. Use **Calculate** to apply and save new calculation limits, geometry or method.
+Use **Replot last** to change the axis unit, range, line shape or width while retaining the previously calculated states. Use **Calculate** to apply and save a new target, calculation limits, geometry or method.
+
+#### Hydrogen Lyman series
+
+1. In **Computation > Absorption spectrum**, select **H (even-tempered)**. This target uses one neutral hydrogen atom and the [19s, 20p basis](HartreeFock/hydrogen-et.nw). It leaves your molecule settings intact and skips both **Auto diffuse** and the three extra p shells.
+2. Click **Lyman preset**. This selects **CIS / UCIS**, clears both calculation limits to zero and sets **Sticks** over **93.5–124 nm** in vacuum wavelength.
+3. Click **Calculate**. The main chart shows five lines, from Lyman α at **121.502 nm** to Lyman ε at **93.723 nm**. The weaker lines are shorter because stick heights show calculated oscillator strengths.
+
+To inspect the four shorter-wavelength lines, change the range to **93.5–104 nm** and click **Replot last**. See the [comparison with observed wavelengths](spectrum_comparison/README.md#atomic-hydrogen) for all five positions and the SCF settings used in the benchmark.
 
 #### Vertical ΔSCF
 
@@ -335,7 +343,9 @@ Basis sets added:
 - Besides 'split valence', polarization on heavy atoms: 6-31G*
 - 'Split valence', polarization on heavy atoms and hydrogen and diffusion functions on heavy atoms: 6-31+G**
 
-Under **Computation > Options > Molecule**, choose the atoms first. Both atom lists include all elements available in the loaded files. **Basis set** shows only sets that cover both selected elements, even for an isolated-atom spectrum. For example, choose Li and Na to make all three of the newer augmented sets available. The preview shows the selected basis's element coverage and Cartesian function count.
+Under **Computation > Options > Molecule**, choose the atoms first. Both atom lists include all elements available in the loaded files. **Basis set** shows only sets that cover both selected elements. For example, choose Li and Na to make all three of the newer augmented sets available. The preview shows the selected basis's element coverage and Cartesian function count.
+
+**H even-tempered (19s, 20p)** contains only hydrogen, with 79 Cartesian functions per atom. It appears on this page when both atoms are H and is also available for hydrogen geometries in **Structure and spectroscopy**. The [isolated hydrogen target](#hydrogen-lyman-series) works with any pair of atoms selected in Options.
 
 Changing an atom keeps the current basis when possible. If a core–valence or doubly augmented set becomes incompatible, the dialog first tries the corresponding aug-cc-pVDZ or aug-cc-pVTZ. Otherwise it prefers STO-6G and then the first compatible set. If none covers the pair, change an atom before applying. **Apply** or **OK** saves the selection for bond scans and new spectrum calculations. **Replot last** keeps the original calculation.
 
@@ -363,7 +373,7 @@ The two extra-layer choices extend d-aug-cc-pVDZ for spatially diffuse excited s
 
 For each element and angular momentum, the generator takes the two smallest distinct exponents `a < b`. Both must occur as uncontracted functions. Layer `k` uses `a * (a / b)^k`, with the same seven significant digits as the BSE export. The generator treats S and P in combined SP shells separately and skips ineligible channels. A molecule can have extra functions on just one element. If no shells qualify for the calculation, choose another basis or switch Auto diffuse off.
 
-The setting is saved and applies to new atomic and molecular spectra, bond scans and the isolated atoms used for binding energies. **Replot last** reuses the original spectrum. To use the separate 6-311++G** isolated hydrogen preset, turn Auto diffuse off.
+The setting is saved and applies to new atomic and molecular spectra, bond scans and the isolated atoms used for binding energies. The **H (even-tempered)** target always uses its original 79 functions. **Replot last** reuses the original spectrum. To use the separate three-p-shell preset for `6-311++G**`, turn Auto diffuse off.
 
 Start with small systems when using d-aug-cc-pVTZ. The integral transformation uses compact storage. The coupled-cluster methods need additional integrals and amplitude arrays that grow rapidly with basis size. A state limit does not reduce those allocations.
 

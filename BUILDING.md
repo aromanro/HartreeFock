@@ -29,12 +29,13 @@ Other CMake projects can add the `HartreeFock` source subdirectory and link
 `HartreeFock::Numerics`. The sibling DMRG project uses this target. The
 standalone build has no dependency on the DMRG project.
 
-The full CTest run includes 13 groups. To rerun just the eight [Phase 5](phase_5_plan.md)
+The full CTest run includes 14 groups. To rerun just the eight [Phase 5](phase_5_plan.md)
 groups or a single group, use the test label or an anchored name.
 
 ```powershell
 ctest --test-dir build-cmake -C Release -L phase5 --output-on-failure --no-tests=error
 ctest --test-dir build-cmake -C Release -R '^hartreefock_structure$' --output-on-failure --no-tests=error
+ctest --test-dir build-cmake -C Release -R '^hartreefock_hydrogen_et$' --output-on-failure --no-tests=error
 ```
 
 ## Native Visual Studio solution
@@ -73,11 +74,16 @@ the boundary regression. The other existing CTest groups use `--ci`, `--mrpt2`,
 | `hartreefock_emission` | `--emission` | CIS phase and root following, excited totals and analytical gradients against numerical and independent references |
 | `hartreefock_properties` | `--properties` | Job dispatch, water multimode cutoff convergence, LiH absorption and emission maxima, mass changes and cancellation |
 | `hartreefock_phosphorescence` | `--phosphorescence` | BH₂⁺ triplet optimization, parent matching, zero-coupling control, population and power weights, SiH₂ vibronic origins and cutoff convergence |
+| `hartreefock_hydrogen_et` | `--hydrogen-et` | Even-tempered hydrogen basis, 79 Cartesian functions and the five UCIS Lyman stick positions and strengths over 93.5–124 nm |
 
 For examples see [structure and derivatives](STRUCTURE.md), [relativistic
 corrections](RELATIVITY.md) and [vibrations and emission](VIBRATIONS.md).
 
-### Exercise the Windows dialog
+### Exercise the Windows dialogs
+
+The native GUI build copies [hydrogen-et.nw](HartreeFock/hydrogen-et.nw) alongside the executable with the other basis files. Keep this file when distributing the application. To exercise the [hydrogen Lyman preset](README.md#hydrogen-lyman-series), run `python tests/hydrogen_spectrum_smoke.py` from the repository root in an interactive Windows session after building the x64 Release application. Pass a different executable path as the first argument if needed.
+
+The hydrogen test sets `HARTREEFOCK_TEST_PROFILE` for its child process to keep the test settings separate from your normal profile. It starts with O and F selected and four extra diffuse layers. It checks the isolated H orbital count, five stick positions, a two-line replot and preservation of the molecule settings.
 
 After building the native x64 Release solution, run `python tests/property_dialog_smoke.py` from the repository root in an interactive Windows session. Use the default SCF settings with no extra diffuse layers. The test launches a separate copy of the application, sets a local STO-3G basis, runs H₂, LiH, Na, BH₂⁺ and SiH₂ examples, checks reports, export and replots, tests retention after cancellation and a rejected cutoff, then closes the test instance. It uses Python's standard library. Pass a different executable path as the first argument if needed.
 

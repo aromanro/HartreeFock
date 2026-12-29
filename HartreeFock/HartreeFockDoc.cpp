@@ -403,7 +403,7 @@ namespace {
 		explicit SpectrumDialog(const Options& o, bool canReplot = false)
 			: CDialog(IDD_SPECTRUM), allowReplot(canReplot),
 			  unit(o.spectrumUnit), shape(o.spectrumLineShape), fwhmEV(o.spectrumFwhmEV),
-			  target(o.spectrumTarget),
+			  target(static_cast<int>(o.spectrumTarget)),
 			  method(static_cast<int>(o.spectrumMethod)), guidedSpin(o.spectrumGuidedSpin),
 			  extend(!o.diffuseLayers && o.spectrumDiffuseH ? BST_CHECKED : BST_UNCHECKED)
 		{
@@ -434,7 +434,7 @@ namespace {
 		{
 			if (!replot)
 			{
-				o.spectrumTarget = target;
+				o.spectrumTarget = run.target;
 				o.spectrumMethod = run.method;
 				if (run.method == SpectrumMethod::DeltaSCF)
 				{
@@ -492,7 +492,7 @@ namespace {
 
 		bool HasRestrictedParent(const Options& o)
 		{
-			if (!o.restricted) return false;
+			if (!o.restricted || IsDlgButtonChecked(IDC_SPECTRUM_H_ET)) return false;
 			if (IsDlgButtonChecked(IDC_RADIO1)) return o.alphaElectrons == o.betaElectrons;
 
 			const CStringA atom(IsDlgButtonChecked(IDC_RADIO2) ? o.m_atom1 : o.m_atom2);
@@ -515,7 +515,14 @@ namespace {
 				(IsDlgButtonChecked(IDC_RADIO2) && o.m_atom1 == L"H") ||
 				(IsDlgButtonChecked(IDC_RADIO3) && o.m_atom2 == L"H");
 
+			const bool evenTempered = IsDlgButtonChecked(IDC_SPECTRUM_H_ET) == BST_CHECKED;
+			SetDlgItemText(IDC_SPECTRUM_BOND_LABEL, evenTempered
+				? L"19s, 20p (79 functions). Auto diffuse off."
+				: L"&Bond length (angstroms, molecule only)");
+			GetDlgItem(IDC_EDIT1)->ShowWindow(evenTempered ? SW_HIDE : SW_SHOW);
 			GetDlgItem(IDC_EDIT1)->EnableWindow(IsDlgButtonChecked(IDC_RADIO1));
+			GetDlgItem(IDC_SPECTRUM_LYMAN)->ShowWindow(evenTempered ? SW_SHOW : SW_HIDE);
+			GetDlgItem(IDC_DIFFUSE_H)->ShowWindow(evenTempered ? SW_HIDE : SW_SHOW);
 			GetDlgItem(IDC_DIFFUSE_H)->EnableWindow(!o.diffuseLayers && o.basis == BasisSets::diffuseHIndex && hydrogen);
 			GetDlgItem(IDC_SPECTRUM_FWHM)->EnableWindow(!IsDlgButtonChecked(IDC_SHAPE_STICK));
 			GetDlgItem(IDC_SPECTRUM_REPLOT)->EnableWindow(allowReplot);
@@ -580,6 +587,19 @@ namespace {
 			SetDlgItemText(IDC_SPECTRUM_LIMIT_HINT, hint);
 		}
 
+		void SetLymanPreset()
+		{
+			// Only the calculation and display settings change. UCIS supplies all line data.
+			GetDlgItem(IDC_RADIO4)->SendMessage(BM_CLICK);
+			GetDlgItem(IDC_SHAPE_STICK)->SendMessage(BM_CLICK);
+			SetDlgItemInt(IDC_SPECTRUM_MAX_STATES, 0);
+			SetDlgItemInt(IDC_SPECTRUM_CUTOFF, 0);
+			unit = static_cast<int>(Spectral::SpectrumUnit::Nanometer);
+			SendDlgItemMessage(IDC_SPECTRUM_UNIT, CB_SETCURSEL, unit);
+			SetDlgItemText(IDC_SPECTRUM_MIN, L"93.5");
+			SetDlgItemText(IDC_EDIT2, L"124");
+		}
+
 		BOOL OnInitDialog() override
 		{
 			const BOOL result = CDialog::OnInitDialog();
@@ -627,7 +647,12 @@ namespace {
 			}
 			if (HIWORD(w) == BN_CLICKED)
 			{
-				if (id == IDC_RADIO1 || id == IDC_RADIO2 || id == IDC_RADIO3 ||
+				if (id == IDC_SPECTRUM_LYMAN)
+				{
+					SetLymanPreset();
+					return TRUE;
+				}
+				if (id == IDC_RADIO1 || id == IDC_RADIO2 || id == IDC_RADIO3 || id == IDC_SPECTRUM_H_ET ||
 					id == IDC_RADIO4 || id == IDC_RADIO5 || id == IDC_SPECTRUM_CISD ||
 					id == IDC_SPECTRUM_EOMCCSD || id == IDC_SPECTRUM_EOMCCSD_TA_STAR || id == IDC_SPECTRUM_DELTA ||
 					id == IDC_SPECTRUM_NOCI || id == IDC_DELTA_GUIDED ||
@@ -637,7 +662,8 @@ namespace {
 
 				if (id == IDC_CI_SETUP && IsCISpectrum(SelectedCI()))
 				{
-					const int system = IsDlgButtonChecked(IDC_RADIO1) ? 0 : IsDlgButtonChecked(IDC_RADIO2) ? 1 : 2;
+					const int system = IsDlgButtonChecked(IDC_SPECTRUM_H_ET) ? static_cast<int>(SpectrumTarget::HydrogenET) :
+						IsDlgButtonChecked(IDC_RADIO1) ? 0 : IsDlgButtonChecked(IDC_RADIO2) ? 1 : 2;
 					const auto states = GetDlgItemInt(IDC_SPECTRUM_MAX_STATES);
 					CISettingsDialog dialog(CIMethod(SelectedCI()), run.ci, system,
 						IsDlgButtonChecked(IDC_DIFFUSE_H) && GetDlgItem(IDC_DIFFUSE_H)->IsWindowEnabled(),
@@ -817,7 +843,7 @@ namespace {
 				dx->PrepareEditCtrl(IDC_EDIT1);
 				dx->Fail();
 			}
-			run.target = static_cast<SpectrumRun::Target>(target);
+			run.target = static_cast<SpectrumTarget>(target);
 			run.method = static_cast<SpectrumMethod>(method);
 			run.diffuseH = extend == BST_CHECKED &&
 				GetDlgItem(IDC_DIFFUSE_H)->IsWindowEnabled();
@@ -914,7 +940,16 @@ bool CHartreeFockDoc::isFinished()
 void CHartreeFockDoc::StartThreads(const SpectrumRun* request)
 {
 	// Validate saved settings too, before replacing the current chart or starting a worker.
-	if (!request || !request->HasReference())
+	if (request && !request->HasReference() && request->target == SpectrumTarget::HydrogenET)
+	{
+		const auto* basis = GetBasis(BasisSets::hydrogenETIndex);
+		if (!basis || !basis->FindAtomByZ(1))
+		{
+			AfxMessageBox(L"Even-tempered hydrogen requires hydrogen-et.nw next to the application.", MB_ICONWARNING);
+			return;
+		}
+	}
+	else if (!request || !request->HasReference())
 	{
 		const auto& saved = theApp.options;
 		const auto* basis = GetBasis(saved);
@@ -958,7 +993,7 @@ void CHartreeFockDoc::StartThreads(const SpectrumRun* request)
 	else
 	{
 		spectrumRun.reset();
-		options = theApp.options;
+		options = request ? theApp.options.ForSpectrum(request->target) : theApp.options;
 		if (!request && options.CIScan())
 			std::tie(options.alphaElectrons, options.betaElectrons) = options.MolecularPopulations();
 	}
@@ -1250,7 +1285,7 @@ void CHartreeFockDoc::SetSpectrumChart()
 		break;
 	}
 	CString subject;
-	if (run.target == SpectrumRun::Target::Molecule)
+	if (run.target == SpectrumTarget::Molecule)
 	{
 		subject = options.m_atom1 + L"-" + options.m_atom2;
 		if (options.twoAtom1) subject += L"-" + options.m_atom1;
@@ -1259,8 +1294,8 @@ void CHartreeFockDoc::SetSpectrumChart()
 	}
 	else
 	{
-		subject = run.target == SpectrumRun::Target::Atom1
-			? options.m_atom1 : options.m_atom2;
+		subject = run.target == SpectrumTarget::Atom2 ? options.m_atom2 : options.m_atom1;
+		if (run.target == SpectrumTarget::HydrogenET) subject = BasisSets::catalog[BasisSets::hydrogenETIndex].name;
 		if (run.diffuseH) subject += L" (+3 diffuse p shells)";
 	}
 	if (options.diffuseLayers)

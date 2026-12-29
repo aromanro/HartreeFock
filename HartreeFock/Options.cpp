@@ -56,6 +56,22 @@ namespace {
 	}
 }
 
+Options Options::ForSpectrum(SpectrumTarget target) const
+{
+	// Both CI preview and the worker need the same atom and basis. Keep the
+	// molecule and its augmentation settings unchanged in the user's profile.
+	Options result = *this;
+	result.spectrumTarget = target;
+	if (target == SpectrumTarget::HydrogenET)
+	{
+		result.m_atom1 = L"H";
+		result.basis = BasisSets::hydrogenETIndex;
+		result.diffuseLayers = 0;
+		result.spectrumDiffuseH = false;
+	}
+	return result;
+}
+
 std::pair<int,int> Options::MolecularPopulations() const
 {
 	if (alphaElectrons || betaElectrons) return {alphaElectrons, betaElectrons};
@@ -237,7 +253,8 @@ void Options::Load()
 
 	// Absorption spectrum
 	const UINT target = theApp.GetProfileInt(L"options", L"SpectrumTarget", 0);
-	spectrumTarget = target <= 2 ? static_cast<int>(target) : 0;
+	spectrumTarget = target <= static_cast<UINT>(SpectrumTarget::HydrogenET)
+		? static_cast<SpectrumTarget>(target) : SpectrumTarget::Molecule;
 	const int legacy = theApp.GetProfileInt(L"options", L"SpectrumTDHF", 0) == 1 ? 1 : 0;
 	const UINT method = theApp.GetProfileInt(L"options", L"SpectrumMethod", legacy);
 	spectrumMethod = method <= static_cast<UINT>(SpectrumMethod::CASSCF)
@@ -342,7 +359,7 @@ void Options::Save()
 	SaveCI(L"options\\SpectrumCI", spectrumCI);
 
 	// Absorption spectrum
-	theApp.WriteProfileInt(L"options", L"SpectrumTarget", spectrumTarget);
+	theApp.WriteProfileInt(L"options", L"SpectrumTarget", static_cast<int>(spectrumTarget));
 	theApp.WriteProfileInt(L"options", L"SpectrumMethod", static_cast<int>(spectrumMethod));
 	theApp.WriteProfileInt(L"options", L"SpectrumMaxStates", spectrumMaxStates);
 	theApp.WriteProfileInt(L"options", L"SpectrumHoleOffset", spectrumHoleOffset);

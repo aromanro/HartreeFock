@@ -7,7 +7,8 @@
 #include <utility>
 #include <vector>
 
-// Values match the dialog's radio order and the saved SpectrumMethod setting.
+// Append only. Values match the dialog's radio order and the saved profile settings.
+enum class SpectrumTarget { Molecule = 0, Atom1, Atom2, HydrogenET };
 enum class SpectrumMethod { CIS = 0, TDHF = 1, CISD = 2, EOMCCSD = 3, EOMCCSDTaStar = 4, DeltaSCF = 5, NOCI = 6, FCI, CASCI, CASSCF }; // CISD means CIS(D) here.
 
 constexpr bool IsCISpectrum(SpectrumMethod method)
@@ -123,7 +124,8 @@ public:
 	bool PlotHOMO() const { return DisplayHOMOEnergy == 1 && !ExcitationScan() && !ExcitedTotalScan(); }
 
 	// Absorption spectrum
-	int spectrumTarget = 0;          // 0 molecule, 1 atom 1, 2 atom 2
+	SpectrumTarget spectrumTarget = SpectrumTarget::Molecule;
+	Options ForSpectrum(SpectrumTarget target) const;
 	SpectrumMethod spectrumMethod = SpectrumMethod::CIS;
 	int spectrumMaxStates = 0;        // 0 selects all states
 	double spectrumCutoffEV = 0.;    // 0 disables the excitation cutoff

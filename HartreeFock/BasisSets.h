@@ -13,6 +13,7 @@ namespace BasisSets {
 	inline constexpr int diffuseHIndex = 20;  // 6-311++G** accepts the optional extra p shells.
 	inline constexpr int augVDZIndex = 23;
 	inline constexpr int augVTZIndex = 28;
+	inline constexpr int hydrogenETIndex = 31;
 
 	struct Entry
 	{
@@ -53,7 +54,8 @@ namespace BasisSets {
 		{ L"d-aug-cc-pVTZ",   "d-aug-cc-pvtz.0.nw", augVTZIndex },
 		{ L"aug-cc-pVTZ",     "aug-cc-pvtz.1.nw" },
 		{ L"aug-cc-pCVDZ",    "aug-cc-pcvdz.0.nw", augVDZIndex },
-		{ L"aug-cc-pCVTZ",    "aug-cc-pcvtz.0.nw", augVTZIndex }
+		{ L"aug-cc-pCVTZ",    "aug-cc-pcvtz.0.nw", augVTZIndex },
+		{ L"H even-tempered (19s, 20p)", "hydrogen-et.nw" }
 	};
 
 	using Library = std::array<Chemistry::Basis, std::size(catalog)>;

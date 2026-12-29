@@ -96,7 +96,7 @@ HartreeFock::CISize CISettingsDialog::Preview(PostHFMethod method,
 	const HartreeFock::CISettings& ci, int target, bool diffuseH)
 {
 	using Chemistry::ChemUtils;
-	const auto& o = theApp.options;
+	const auto o = theApp.options.ForSpectrum(static_cast<SpectrumTarget>(target));
 	const auto* basis = static_cast<CMainFrame*>(theApp.m_pMainWnd)->GetDocument()->GetBasis(o);
 	auto z = [](const CString& name) { return ChemUtils::GetZForAtom(CStringA(name).GetString()); };
 	auto count = [&](unsigned int number) {
@@ -108,7 +108,7 @@ HartreeFock::CISize CISettingsDialog::Preview(PostHFMethod method,
 	};
 	if (target)
 	{
-		const auto number = z(target == 1 ? o.m_atom1 : o.m_atom2);
+		const auto number = z(o.spectrumTarget == SpectrumTarget::Atom2 ? o.m_atom2 : o.m_atom1);
 		const int orbitals = count(number) + (diffuseH ? 9 : 0);
 		const auto [na, nb] = ChemUtils::GetGroundStateElectronsForZ(number);
 		return PreviewCI(method, ci, orbitals, na, nb);
@@ -133,9 +133,10 @@ void CISettingsDialog::UpdatePreview()
 			PreviewCI(method, ci, previewOrbitals, previewAlpha, previewBeta) :
 			Preview(method, ci, target, diffuseH);
 		const double d = static_cast<double>(info.determinants);
-		preview.Format(L"Applied system has %d electrons in %d orbitals, %zu determinants.\r\n"
+		preview.Format(L"Applied system has %d %s in %d orbitals, %zu determinants.\r\n"
 			L"%zu states. One dense matrix %.3g MiB. CI limit %zu MiB.",
-			info.activeElectrons, info.activeOrbitals, info.determinants, info.spinStates,
+			info.activeElectrons, info.activeElectrons == 1 ? L"electron" : L"electrons",
+			info.activeOrbitals, info.determinants, info.spinStates,
 			d * d * sizeof(double) / 1048576., info.workspaceLimit / 1048576);
 		if (CorrectCAS(method, ci))
 		{

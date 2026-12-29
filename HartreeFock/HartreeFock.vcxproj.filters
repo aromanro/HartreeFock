@@ -347,6 +347,9 @@
     <None Include="aug-cc-pcvtz.0.nw">
       <Filter>Resource Files</Filter>
     </None>
+    <None Include="hydrogen-et.nw">
+      <Filter>Resource Files</Filter>
+    </None>
     <None Include="Vector3D.inl">
       <Filter>Source Files</Filter>
     </None>

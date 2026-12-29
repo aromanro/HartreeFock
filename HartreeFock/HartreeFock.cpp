@@ -82,14 +82,9 @@ BOOL CHartreeFockApp::InitInstance()
 	// AfxInitRichEdit2() is required to use RichEdit control	
 	// AfxInitRichEdit2();
 
-	// Standard initialization
-	// If you are not using these features and wish to reduce the size
-	// of your final executable, you should remove from the following
-	// the specific initialization routines you do not need
-	// Change the registry key under which our settings are stored
-	// TODO: You should modify this string to be something appropriate
-	// such as the name of your company or organization
-	SetRegistryKey(_T("Free App"));
+	// Calculating a spectrum saves preferences. Keep GUI tests in a separate profile.
+	SetRegistryKey(::GetEnvironmentVariableW(L"HARTREEFOCK_TEST_PROFILE", nullptr, 0)
+		? L"Free App\\GUI tests" : L"Free App");
 	LoadStdProfileSettings(0);  // Load standard INI file options (including MRU)
 
 

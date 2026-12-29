@@ -193,6 +193,9 @@
 #define IDC_PROP_QUANTA_LABEL           1152
 #define IDC_PROP_QUANTA                 1153
 #define IDC_PROP_SHOW_MAIN              1154
+#define IDC_SPECTRUM_H_ET               1155
+#define IDC_SPECTRUM_BOND_LABEL         1156
+#define IDC_SPECTRUM_LYMAN              1157
 
 // Next default values for new objects
 // 
@@ -200,7 +203,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        317
 #define _APS_NEXT_COMMAND_VALUE         32776
-#define _APS_NEXT_CONTROL_VALUE         1155
+#define _APS_NEXT_CONTROL_VALUE         1158
 #define _APS_NEXT_SYMED_VALUE           311
 #endif
 #endif

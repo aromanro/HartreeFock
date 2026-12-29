@@ -23,8 +23,7 @@ class CHartreeFockDoc;
 
 struct SpectrumRun
 {
-	enum class Target { Molecule, Atom1, Atom2 };
-	Target target = Target::Molecule;
+	SpectrumTarget target = SpectrumTarget::Molecule;
 	SpectrumMethod method = SpectrumMethod::CIS;
 	Spectral::ExcitationLimits limits;
 	HartreeFock::CISettings ci;

@@ -337,9 +337,7 @@ void HartreeFockThread::CalculateSpectrum()
 	auto& run = *spectrumRun;
 	if (run.method == SpectrumMethod::DeltaSCF || run.method == SpectrumMethod::NOCI) run.limits = {};
 	else run.limits.validate();
-	using Target = SpectrumRun::Target;
-
-	if (run.target == Target::Molecule)
+	if (run.target == SpectrumTarget::Molecule)
 	{
 		position = run.bondAngstrom;
 		if (run.diffuseH)
@@ -349,7 +347,7 @@ void HartreeFockThread::CalculateSpectrum()
 	}
 	else
 	{
-		const auto& atom = run.target == Target::Atom1 ? atom1 : atom2;
+		const auto& atom = run.target == SpectrumTarget::Atom2 ? atom2 : atom1;
 		atomicNumber = atom.Z;
 		if (!atomicNumber)
 			throw std::invalid_argument("Missing atomic basis.");
