@@ -162,6 +162,12 @@
     <ClInclude Include="GaussianMoment.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="CISettings.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="CISettingsDialog.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="PostHFProperyPage.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -261,6 +267,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="HartreeFockThread.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="CISettingsDialog.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="PostHFProperyPage.cpp">

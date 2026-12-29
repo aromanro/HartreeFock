@@ -43,6 +43,9 @@ public:
 	std::list<std::unique_ptr<HartreeFockThread>> threadsList;
 
 	std::vector<std::tuple<double, double, double>> results;
+	// Parallel to results on an overlap-tracked scan. Keep both surfaces,
+	// signed dipoles and diagnostics in atomic units after releasing the worker.
+	std::vector<HartreeFock::CISequencePoint> trackedResults;
 	bool convergenceProblem;
 
 	double atomsEnergy;

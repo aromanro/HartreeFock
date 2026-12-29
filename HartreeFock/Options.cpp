@@ -4,13 +4,81 @@
 #include "HartreeFock.h"
 #include "BasisSets.h"
 #include "Basis.h"
+#include "ChemUtils.h"
 #include "ElectronicSpectrum.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <climits>
 #include <cwchar>
 #include <set>
 #include <cmath>
+
+namespace {
+	HartreeFock::CISettings LoadCI(LPCTSTR key)
+	{
+		using namespace HartreeFock;
+		CISettings ci;
+		try {
+			ci.inactive = CIText::orbitals(theApp.GetProfileString(key, L"Inactive").GetString());
+			ci.active = CIText::orbitals(theApp.GetProfileString(key, L"Active").GetString());
+			if (!ci.active.empty()) CIText::validateLists(ci);
+			ci.frozen = CIText::orbitals(theApp.GetProfileString(key, L"Frozen").GetString());
+			ci.weights = CIText::weights(theApp.GetProfileString(key, L"Weights", L"1").GetString());
+			ci.twiceSpin = CIText::spin(theApp.GetProfileString(key, L"TwiceSpin", L"auto").GetString());
+			const UINT budget = theApp.GetProfileInt(key, L"WorkspaceMiB", 0);
+			if (budget <= INT_MAX) ci.workspaceMiB = static_cast<int>(budget);
+		}
+		catch (const std::invalid_argument&) {
+			// A damaged CAS selection requires an explicit new active list.
+			return {};
+		}
+		return ci;
+	}
+
+	void SaveCI(LPCTSTR key, const HartreeFock::CISettings& ci)
+	{
+		using namespace HartreeFock;
+		theApp.WriteProfileString(key, L"Inactive", CIText::format(ci.inactive, 1).c_str());
+		theApp.WriteProfileString(key, L"Active", CIText::format(ci.active, 1).c_str());
+		theApp.WriteProfileString(key, L"Frozen", CIText::format(ci.frozen, 1).c_str());
+		theApp.WriteProfileString(key, L"Weights", CIText::format(ci.weights, 0).c_str());
+		theApp.WriteProfileString(key, L"TwiceSpin", CIText::spin(ci.twiceSpin).c_str());
+		theApp.WriteProfileInt(key, L"WorkspaceMiB", ci.workspaceMiB);
+	}
+}
+
+std::pair<int,int> Options::MolecularPopulations() const
+{
+	if (alphaElectrons || betaElectrons) return {alphaElectrons, betaElectrons};
+	// Match Molecule::Init when both populations are left unspecified.
+	using Chemistry::ChemUtils;
+	const int n = (twoAtom1 ? 2 : 1) * ChemUtils::GetZForAtom(CStringA(m_atom1).GetString()) +
+		ChemUtils::GetZForAtom(CStringA(m_atom2).GetString());
+	return {n / 2, n - n / 2};
+}
+
+bool Options::CanComputeFragments() const
+{
+	if (ExcitationScan() || ExcitedTotalScan()) return false;
+	if (!CIScan()) return true;
+	if (postHFmethod != HartreeFock::PostHFMethod::FCI) return false;
+	// ComputeAtom uses neutral ground-state atoms. Reject a different total
+	// charge or a molecular spin unreachable from those fragment spins.
+	using Chemistry::ChemUtils;
+	const auto first = ChemUtils::GetZForAtom(CStringA(m_atom1).GetString());
+	const auto second = ChemUtils::GetZForAtom(CStringA(m_atom2).GetString());
+	if (!first || !second || alphaElectrons < 0 || betaElectrons < 0 ||
+		static_cast<unsigned>(alphaElectrons) + betaElectrons != first * (twoAtom1 ? 2 : 1) + second)
+		return false;
+	const int a = ChemUtils::GetUnpairedElectronsForZ(first);
+	const int b = ChemUtils::GetUnpairedElectronsForZ(second);
+	if (scanCI.twiceSpin == HartreeFock::CISettings::allSpins) return false;
+	const int spin = scanCI.twiceSpin == HartreeFock::CISettings::minimumSpin
+		? std::abs(alphaElectrons - betaElectrons) : scanCI.twiceSpin;
+	const int total = a * (twoAtom1 ? 2 : 1) + b;
+	return spin >= 2 * (std::max)(a, b) - total && spin <= total && (total - spin) % 2 == 0;
+}
 
 Options::Options()
 	:
@@ -152,13 +220,19 @@ void Options::Load()
 		? static_cast<HartreeFock::PostHFMethod>(scanMethod) : HartreeFock::PostHFMethod::MP2;
 	const UINT scanRoot = theApp.GetProfileInt(L"options", L"PostHFRoot", 1);
 	postHFRoot = scanRoot >= 1 && scanRoot <= HartreeFock::maxPostHFRoot ? static_cast<int>(scanRoot) : 1;
+	const UINT quantity = theApp.GetProfileInt(L"options", L"CIQuantity", 0);
+	ciQuantity = quantity <= static_cast<UINT>(HartreeFock::CIScanQuantity::ExcitedTotal)
+		? static_cast<HartreeFock::CIScanQuantity>(quantity) : HartreeFock::CIScanQuantity::GroundTotal;
+	scanCI = LoadCI(L"options\\ScanCI");
+	scanCI.followState = theApp.GetProfileInt(L"options\\ScanCI", L"FollowState", 0) == 1;
+	spectrumCI = LoadCI(L"options\\SpectrumCI");
 
 	// Absorption spectrum
 	const UINT target = theApp.GetProfileInt(L"options", L"SpectrumTarget", 0);
 	spectrumTarget = target <= 2 ? static_cast<int>(target) : 0;
 	const int legacy = theApp.GetProfileInt(L"options", L"SpectrumTDHF", 0) == 1 ? 1 : 0;
 	const UINT method = theApp.GetProfileInt(L"options", L"SpectrumMethod", legacy);
-	spectrumMethod = method <= static_cast<UINT>(SpectrumMethod::NOCI)
+	spectrumMethod = method <= static_cast<UINT>(SpectrumMethod::CASSCF)
 		? static_cast<SpectrumMethod>(method) : SpectrumMethod::CIS;
 	auto nonnegative = [](const wchar_t* key) {
 		const UINT value = theApp.GetProfileInt(L"options", key, 0);
@@ -254,6 +328,10 @@ void Options::Save()
 	theApp.WriteProfileInt(L"options", L"ComputePostHF", computePostHF ? 1 : 0);
 	theApp.WriteProfileInt(L"options", L"PostHFmethod", static_cast<int>(postHFmethod));
 	theApp.WriteProfileInt(L"options", L"PostHFRoot", postHFRoot);
+	theApp.WriteProfileInt(L"options", L"CIQuantity", static_cast<int>(ciQuantity));
+	SaveCI(L"options\\ScanCI", scanCI);
+	theApp.WriteProfileInt(L"options\\ScanCI", L"FollowState", scanCI.followState ? 1 : 0);
+	SaveCI(L"options\\SpectrumCI", spectrumCI);
 
 	// Absorption spectrum
 	theApp.WriteProfileInt(L"options", L"SpectrumTarget", spectrumTarget);

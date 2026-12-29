@@ -42,8 +42,9 @@ In **Computation > Options > Post Hartree-Fock**, check **Compute post-Hartree-F
 | --- | --- |
 | MP2, CCSD, CCSD(T) | The molecular total includes the chosen correlation correction. The binding energy uses the same method for the molecule and its separated atoms. The HOMO remains the HF orbital energy. |
 | CIS, CIS(D), TDHF, EOM-CCSD, EOM-CCSD(T)(a)* | The vertical excitation energy of the selected root. This plot takes precedence over the total, HOMO and binding chart selection. It uses the chart's energy and length units and sets the vertical range automatically. |
+| [FCI, CASCI and CASSCF](#fci-casci-and-casscf) | Choose the lowest total, an excitation gap or an excited total. Excited scans can follow the selected state by overlap. |
 
-Both groups support RHF and UHF. For excitations RHF selects singlets and UHF includes spin-conserving states. **Excited-state root** starts at 1 and counts positive energies, including dark states. For CIS(D) choose the parent CIS root. For EOM-CCSD(T)(a)* choose the relaxed EOM root before the final star shift. Only that root receives the final correction. Selection is by energy order at each geometry, so the electronic character can change at a crossing.
+All groups support RHF and UHF. For CIS through EOM, RHF selects singlets and UHF includes spin-conserving states. FCI and the CAS methods have a separate spin selection. **Excited-state root** starts at 1 and counts positive energies, including dark states. For CIS(D) choose the parent CIS root. For EOM-CCSD(T)(a)* choose the relaxed EOM root before the final star shift. Only that root receives the final correction. The default selection uses energy order at each geometry, so the electronic character can change at a crossing.
 
 For example, try H₂ with STO-3G and a scan from 0.6 to 0.8 Å. Compare the RHF CCSD ground-state curve with **CIS** root 1. Excitation scans skip the separated atoms. If a corrected total or binding curve falls entirely outside the saved vertical range, the chart fits the data for that plot. A failed geometry leaves a gap. Coupled-cluster methods can be expensive at every point, so start with a small basis, a short scan and few worker threads.
 
@@ -151,6 +152,46 @@ auto triples = eom.spectrum({5, 0.}, true);
 ```
 
 The numerical boundary tests cover H₂⁺, H₂, Li and water. The CTest case `hartreefock_eom_chplus` compares bright and dark CH⁺ transitions against [CCpy's all-electron Olsen-basis reference](https://github.com/piecuch-group/ccpy/blob/1acfa2c97/tests/chplus/test_eomccsdtastar_chplus.py). To run that case directly, pass `sto3g.txt --eom-chplus` to the numerical test executable. The CH⁺ test supplies its own basis.
+
+#### FCI, CASCI and CASSCF
+
+Choose a CI method under **Computation > Absorption spectrum** or **Computation > Options > Post Hartree-Fock** for bond scans. Open **CI setup** to check the orbital and determinant counts for the applied molecular or atomic settings. The scan and spectrum keep separate settings.
+
+| Method | Orbitals | Useful first calculation |
+|---|---|---|
+| FCI | All spatial orbitals in the chosen basis | H₂ or water in STO-3G |
+| CASCI | Fixed HF orbitals with an explicit occupation constraint | LiH with two active electrons in two orbitals |
+| CASSCF | The same constraint with optimized orbitals | Compare the lowest LiH singlet with the first two singlets optimized together |
+
+For **LiH in STO-3G** at 3 bohr (about 1.58753 Å), use two alpha and two beta electrons. Enter `1` under inactive and `2, 3` under active. Leave frozen blank. The inactive orbital stays doubly occupied and the three unlisted orbitals stay empty. In CASSCF, frozen columns retain their starting coefficients. An inactive orbital can relax unless you freeze it. The UHF starting frame uses the alpha orbitals as a common spatial basis for both spins.
+
+* **Twice the spin** accepts `auto` for the minimum spin compatible with the populations, `all` for the whole fixed-projection sector, or a nonnegative integer such as `0` for singlets or `2` for triplets. The selection applies before counting positive gaps. Dark states still count toward the root number.
+* **CASSCF weights** are relative weights in energy order in that sector. Use `1` for the lowest state or `1, 1` for a two-state average. Extra output states use the optimized orbitals with zero weight. For LiH, the lowest singlet energies are approximately −7.86250448 hartree with CASCI, −7.88121434 with single-state CASSCF and −7.88250433 with FCI. Equal singlet weights give individual energies −7.85516478 and −7.72558847 and oscillator strength 0.07684.
+* **CI quantity** selects the lowest total, an excitation gap or an excited total. Root 1 is the first positive gap from the lowest state in the selected sector. By default each geometry uses energy order. For an excited total or gap, enable **Follow state by overlap** to start with that root and follow its character across geometries. The program skips ambiguous assignments. Try smaller steps if a point is lost. CI scans run sequentially. Binding energies require compatible neutral atomic references and are disabled for active spaces and excited quantities.
+* **CI workspace** is in MiB. Zero selects 2048 MiB on x64 or 384 MiB on Win32. The estimate covers numerical scratch space and excludes the parent HF calculation, caches and other application data. Use a small positive state limit for spectra. Asking for every state without an energy cutoff can require a dense matrix and all eigenvectors. Smaller active spaces reduce both determinant counts and the cost of orbital optimization.
+
+For a converged reference `hf`, the numerical library exposes these operations in [CI.h](HartreeFock/CI.h) and [CASSCF.h](HartreeFock/CASSCF.h). C++ orbital and state indices start at zero. This example uses the LiH partition above.
+
+```cpp
+using namespace HartreeFock;
+CIRequest request;
+request.space = {{0}, {1, 2}, {3, 4, 5}, 1, 1};
+request.twiceSpin = 0;
+request.stateCount = 2;
+request.wantTransitionMoments = true;
+const auto fci = CalculateFCI(hf, request);  // replaces the partition with all orbitals
+const auto cas = CalculateCASCI(hf, request);
+CASSCFOptions options;
+options.weights = {1., 1.};
+const auto sa = CalculateCASSCF(hf, request, options);
+const auto density = ComputeCIDensity(sa, 0, 0, true);
+```
+
+`stateCount` includes the lowest state and zero requests all states. `totalHartree` contains individual energies including nuclear repulsion. `objective` is the weighted energy for CASSCF. The spectrum retains the parent HF reference and signed transition dipoles. Inspect `spinSquared`, `naturalOccupations`, `residualNorm` and `gradientNorm` to check a solution. Orbital optimization can converge to different stationary points from different starting orbitals.
+
+Use one [CISequence](HartreeFock/PostHF.h) per geometry grid for overlap tracking. Call `Calculate` on each converged reference in order. `Points()` retains both totals, the matched energy index, spin, signed dipole and convergence diagnostics for each accepted point. [CITracking.h](HartreeFock/CITracking.h) also exposes cross-geometry AO overlaps, orbital transport, state assignment and phase alignment. For a degenerate group use the subspace overlap to assess continuity.
+
+See the [theory and implementation guide](fci_cas_details.md) and [regression and benchmark commands](BUILDING.md#configuration-interaction-tests).
 
 ### Bond length scans
 
@@ -275,7 +316,7 @@ https://github.com/CrawfordGroup/ProgrammingProjects
 
 Projects for MP2, DIIS, CCSD(T), CIS and TDHF/RPA are implemented.
 DIIS, MP2, CIS and TDHF are implemented for both the restricted and unrestricted methods.
-The absorption spectrum supports CIS, TDHF, CIS(D), EOM-CCSD, EOM-CCSD(T)(a)*, ΔSCF and spin-projected NOCI for both references.
+The absorption spectrum supports CIS, TDHF, CIS(D), EOM-CCSD, EOM-CCSD(T)(a)*, ΔSCF, spin-projected NOCI, FCI, CASCI and CASSCF for both references.
 
 Projects 1 and 2 are not implemented here, maybe I'll add a python workbook for those in the python repository, 3 was already implemented obviously before finding this.
 Project 7 is also not implemented, also 9 and 13.

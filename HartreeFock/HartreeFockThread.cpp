@@ -112,7 +112,8 @@ void HartreeFockThread::Calculate() noexcept
 				const auto unit = static_cast<Spectral::SpectrumUnit>(opt.spectrumUnit);
 				Spectral::SpectrumRange window{ run.minEV, run.maxEV };
 				const auto& lines = run.spectrum.transitions;
-				const auto dark = run.method == SpectrumMethod::NOCI ? run.DarkStateCount() : 0;
+				const auto dark = run.method == SpectrumMethod::NOCI || IsCISpectrum(run.method)
+					? run.DarkStateCount() : 0;
 				if (run.IsDarkDelta() || (dark && dark == lines.size()))
 				{
 					// The sampler cannot infer bounds from lines of zero weight.
@@ -125,7 +126,7 @@ void HartreeFockThread::Calculate() noexcept
 				if (dark)
 				{
 					// Keep the calculated moments for diagnostics and replotting. Omit
-					// forbidden NOCI lines before broadening, even beside bright ones.
+					// forbidden lines before broadening, even beside bright ones.
 					auto visible = run.spectrum;
 					auto& plotted = visible.transitions;
 					plotted.erase(std::remove_if(plotted.begin(), plotted.end(),
@@ -150,8 +151,7 @@ void HartreeFockThread::Calculate() noexcept
 		}
 		else {
 			Scan();
-			// A vertical excitation has no separated-atom binding reference.
-			if (!opt.ExcitationScan())
+			if (opt.CanComputeFragments())
 			{
 				if (!terminate && computeFirstAtom) firstAtomEnergy = ComputeAtom(atom1);
 				if (!terminate && computeSecondAtom) secondAtomEnergy = ComputeAtom(atom2);
@@ -223,11 +223,19 @@ void HartreeFockThread::ApproachStart(const BondLengthScan& scan)
 	}
 }
 
-double HartreeFockThread::CalculatePoint()
+double HartreeFockThread::CalculatePoint(HartreeFock::CISequence* sequence)
 {
 	const double energy = algorithm->Calculate();
 	if (terminate || !opt.computePostHF) return energy;
 	try {
+		if (opt.CIScan()) {
+			if (sequence)
+				return sequence->Calculate(*algorithm, opt.postHFmethod, opt.postHFRoot, opt.scanCI, opt.ciQuantity);
+			auto ci = opt.scanCI;
+			// Separated neutral atoms have their own ground-state occupations.
+			if (atomicNumber) ci.twiceSpin = HartreeFock::CISettings::minimumSpin;
+			return HartreeFock::PostHFScanEnergy(*algorithm, opt.postHFmethod, opt.postHFRoot, ci, opt.ciQuantity);
+		}
 		return HartreeFock::PostHFScanEnergy(*algorithm, opt.postHFmethod, opt.postHFRoot);
 	}
 	catch (const std::domain_error& e) {
@@ -247,6 +255,8 @@ void HartreeFockThread::Scan()
 	algorithm->reuseDensity = true;
 	ApproachStart(scan);
 
+	std::optional<HartreeFock::CISequence> sequence;
+	if (opt.FollowCIState()) sequence.emplace();
 	for (int i = m_firstIndex; !terminate && i < m_endIndex; ++i)
 	{
 		position = scan.Distance(i);
@@ -256,7 +266,7 @@ void HartreeFockThread::Scan()
 
 		double result = 0;
 		try {
-			result = CalculatePoint();
+			result = CalculatePoint(sequence ? &*sequence : nullptr);
 			if (terminate) return;
 			if (!std::isfinite(result) || !std::isfinite(algorithm->HOMOEnergy))
 				throw std::runtime_error("The solver returned a non-finite energy.");
@@ -271,6 +281,7 @@ void HartreeFockThread::Scan()
 
 		if (!algorithm->converged) converged = false;
 		results.emplace_back(position, result * Hartree, algorithm->HOMOEnergy * Hartree);
+		if (sequence) trackedResults.push_back(sequence->Points().back());
 	}
 }
 
@@ -381,7 +392,12 @@ void HartreeFockThread::CalculateSpectrum()
 	if (!algorithm->converged || !std::isfinite(energy))
 		throw std::runtime_error("Spectrum requires a converged HF solution.");
 
-	if (run.method == SpectrumMethod::NOCI)
+	if (IsCISpectrum(run.method))
+	{
+		run.spectrum = HartreeFock::PostHFSpectrum(*algorithm, CIMethod(run.method), run.limits,
+			run.ci, &run.ciSummary);
+	}
+	else if (run.method == SpectrumMethod::NOCI)
 	{
 		auto result = HartreeFock::CalculateNOCI(*algorithm, run.noci);
 		if (terminate) return;

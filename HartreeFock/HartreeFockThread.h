@@ -27,6 +27,8 @@ struct SpectrumRun
 	Target target = Target::Molecule;
 	SpectrumMethod method = SpectrumMethod::CIS;
 	Spectral::ExcitationLimits limits;
+	HartreeFock::CISettings ci;
+	HartreeFock::CISummary ciSummary;
 	HartreeFock::DeltaSCFOptions delta;
 	HartreeFock::NOCIOptions noci;
 	double nociSpin = 0., nociGroundShiftHartree = 0.;
@@ -93,6 +95,7 @@ public:
 	~HartreeFockThread() override;
 
 	std::vector<std::tuple<double, double, double>> results;
+	std::vector<HartreeFock::CISequencePoint> trackedResults;
 	std::optional<SpectrumRun> spectrumRun;
 
 	void Calculate() noexcept override;
@@ -118,7 +121,7 @@ private:
 	void SetBondLength(double length);
 	void ApproachStart(const BondLengthScan& scan);
 	void Scan();
-	double CalculatePoint();
+	double CalculatePoint(HartreeFock::CISequence* sequence = nullptr);
 	double ComputeAtom(const Systems::AtomWithShells& atom);
 	void CalculateSpectrum();
 };

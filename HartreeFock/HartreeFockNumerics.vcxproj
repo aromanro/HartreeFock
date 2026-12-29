@@ -63,6 +63,14 @@
     <ClCompile Include="Coefficients.cpp" />
     <ClCompile Include="ContractedGaussianOrbital.cpp" />
     <ClCompile Include="ElectronicSpectrum.cpp" />
+    <ClCompile Include="CIIntegrals.cpp" />
+    <ClCompile Include="CISelective.cpp" />
+    <ClCompile Include="CISolver.cpp" />
+    <ClCompile Include="CIDirect.cpp" />
+    <ClCompile Include="CASSCF.cpp" />
+    <ClCompile Include="CITracking.cpp" />
+    <ClCompile Include="CIDensity.cpp" />
+    <ClCompile Include="CI.cpp" />
     <ClCompile Include="CCSpace.cpp" />
     <ClCompile Include="CCEquations.cpp" />
     <ClCompile Include="SpinOrbitalCCSD.cpp" />
@@ -102,6 +110,14 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="HartreeFockEigenABI.h" />
+    <ClInclude Include="CI.h" />
+    <ClInclude Include="CIDetail.h" />
+    <ClInclude Include="CISelective.h" />
+    <ClInclude Include="CISolver.h" />
+    <ClInclude Include="CIDirect.h" />
+    <ClInclude Include="CASSCF.h" />
+    <ClInclude Include="CITracking.h" />
+    <ClInclude Include="CISettings.h" />
     <ClInclude Include="CCSpace.h" />
     <ClInclude Include="CCEquations.h" />
     <ClInclude Include="SpinOrbitalCCSD.h" />

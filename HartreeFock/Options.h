@@ -4,10 +4,28 @@
 #include "PostHF.h"
 
 #include <cfloat>
+#include <utility>
 #include <vector>
 
 // Values match the dialog's radio order and the saved SpectrumMethod setting.
-enum class SpectrumMethod { CIS = 0, TDHF = 1, CISD = 2, EOMCCSD = 3, EOMCCSDTaStar = 4, DeltaSCF = 5, NOCI = 6 }; // CISD means CIS(D) here.
+enum class SpectrumMethod { CIS = 0, TDHF = 1, CISD = 2, EOMCCSD = 3, EOMCCSDTaStar = 4, DeltaSCF = 5, NOCI = 6, FCI, CASCI, CASSCF }; // CISD means CIS(D) here.
+
+constexpr bool IsCISpectrum(SpectrumMethod method)
+{
+	return method == SpectrumMethod::FCI || method == SpectrumMethod::CASCI || method == SpectrumMethod::CASSCF;
+}
+
+constexpr HartreeFock::PostHFMethod CIMethod(SpectrumMethod method)
+{
+	switch (method) {
+	case SpectrumMethod::FCI: return HartreeFock::PostHFMethod::FCI;
+	case SpectrumMethod::CASCI: return HartreeFock::PostHFMethod::CASCI;
+	case SpectrumMethod::CASSCF: return HartreeFock::PostHFMethod::CASSCF;
+	default: throw std::invalid_argument("Expected an FCI, CASCI or CASSCF spectrum method.");
+	}
+}
+static_assert(static_cast<int>(SpectrumMethod::NOCI) == 6 && static_cast<int>(SpectrumMethod::FCI) == 7 &&
+	static_cast<int>(SpectrumMethod::CASCI) == 8 && static_cast<int>(SpectrumMethod::CASSCF) == 9);
 
 class Options
 {
@@ -84,7 +102,25 @@ public:
 	HartreeFock::PostHFMethod postHFmethod = HartreeFock::PostHFMethod::MP2;
 	int postHFRoot = 1; // One-based, including dark states
 
-	bool ExcitationScan() const { return computePostHF && HartreeFock::IsExcitation(postHFmethod); }
+	HartreeFock::CISettings scanCI, spectrumCI;
+	HartreeFock::CIScanQuantity ciQuantity = HartreeFock::CIScanQuantity::GroundTotal;
+
+	bool CIScan() const { return computePostHF && HartreeFock::IsCI(postHFmethod); }
+	bool ExcitationScan() const {
+		return computePostHF && (HartreeFock::IsExcitation(postHFmethod) ||
+			(CIScan() && ciQuantity == HartreeFock::CIScanQuantity::Gap));
+	}
+	bool ExcitedTotalScan() const {
+		return CIScan() && ciQuantity == HartreeFock::CIScanQuantity::ExcitedTotal;
+	}
+	bool FollowCIState() const {
+		return CIScan() && ciQuantity != HartreeFock::CIScanQuantity::GroundTotal && scanCI.followState;
+	}
+	std::pair<int,int> MolecularPopulations() const;
+	// Fragment CAS spaces cannot be inferred from molecular indices.
+	bool CanComputeFragments() const;
+	bool PlotBinding() const { return DisplayHOMOEnergy == 2 && CanComputeFragments(); }
+	bool PlotHOMO() const { return DisplayHOMOEnergy == 1 && !ExcitationScan() && !ExcitedTotalScan(); }
 
 	// Absorption spectrum
 	int spectrumTarget = 0;          // 0 molecule, 1 atom 1, 2 atom 2

@@ -43,6 +43,14 @@ add_library(hartreefock_numerics STATIC
   UnrestrictedHartreeFock.cpp
   UnrestrictedConfigurationInteractionSingles.cpp
   ElectronicSpectrum.cpp
+  CIIntegrals.cpp
+  CISelective.cpp
+  CISolver.cpp
+  CIDirect.cpp
+  CASSCF.cpp
+  CITracking.cpp
+  CIDensity.cpp
+  CI.cpp
   CCSpace.cpp
   CCEquations.cpp
   SpinOrbitalCCSD.cpp
@@ -74,9 +82,10 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
 endif()
 
 if(BUILD_TESTING)
-  add_executable(hartreefock_boundary_tests NumericsBoundaryTests.cpp)
+  add_executable(hartreefock_boundary_tests NumericsBoundaryTests.cpp CITests.cpp CIBenchmark.cpp)
   target_link_libraries(hartreefock_boundary_tests PRIVATE HartreeFock::Numerics)
   add_test(NAME hartreefock_boundary COMMAND hartreefock_boundary_tests "${CMAKE_CURRENT_SOURCE_DIR}/sto3g.txt")
+  add_test(NAME hartreefock_ci COMMAND hartreefock_boundary_tests "${CMAKE_CURRENT_SOURCE_DIR}/sto3g.txt" --ci)
   add_test(NAME hartreefock_eom_chplus COMMAND hartreefock_boundary_tests "${CMAKE_CURRENT_SOURCE_DIR}/sto3g.txt" --eom-chplus)
   add_test(NAME hartreefock_noci_water COMMAND hartreefock_boundary_tests "${CMAKE_CURRENT_SOURCE_DIR}/sto3g.txt" --noci-water)
 endif()

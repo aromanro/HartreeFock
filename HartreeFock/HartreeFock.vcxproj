@@ -257,6 +257,8 @@
     <ClInclude Include="Options.h" />
     <ClInclude Include="OptionsPropertySheet.h" />
     <ClInclude Include="Orbital.h" />
+    <ClInclude Include="CISettings.h" />
+    <ClInclude Include="CISettingsDialog.h" />
     <ClInclude Include="PostHFProperyPage.h" />
     <ClInclude Include="PrimitiveShell.h" />
     <ClInclude Include="QuantumMatrix.h" />
@@ -292,6 +294,7 @@
     <ClCompile Include="NumberEdit.cpp" />
     <ClCompile Include="Options.cpp" />
     <ClCompile Include="OptionsPropertySheet.cpp" />
+    <ClCompile Include="CISettingsDialog.cpp" />
     <ClCompile Include="PostHFProperyPage.cpp" />
     <ClCompile Include="stdafx.cpp">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Create</PrecompiledHeader>

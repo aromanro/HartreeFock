@@ -1,5 +1,6 @@
 #pragma once
 
+#include "PostHF.h"
 
 // PostHFProperyPage
 
@@ -23,10 +24,13 @@ private:
 	void DoDataExchange(CDataExchange* pDX) override;
 	afx_msg void OnSelectionChanged();
 	afx_msg void OnRootChanged();
+	afx_msg void OnCISetup();
 
 	int computePostHF;
 	int method;
 	int root;
+	int quantity;
+	HartreeFock::CISettings ci;
 };
 
 

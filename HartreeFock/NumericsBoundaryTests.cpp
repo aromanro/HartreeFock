@@ -2655,6 +2655,8 @@ END
 
 }
 
+void runCITests(const std::filesystem::path&, bool benchmark, bool fullDense);
+
 int main(int argc, char** argv)
 {
 	try {
@@ -2667,6 +2669,11 @@ int main(int argc, char** argv)
 		}
 
 		const std::filesystem::path sto = argc > 1 ? argv[1] : "sto3g.txt";
+		if (argc == 3 && (std::string(argv[2]) == "--ci" || std::string(argv[2]) == "--ci-benchmark" ||
+			std::string(argv[2]) == "--ci-benchmark-dense")) {
+			runCITests(sto, std::string(argv[2]) != "--ci", std::string(argv[2]) == "--ci-benchmark-dense");
+			return 0;
+		}
 		if (argc == 3 && std::string(argv[2]) == "--eom-chplus") {
 			checkCHPlusEOM();
 			std::cout << "CH+ EOM-CCSD(T)(a)* bright and dark states passed\n";

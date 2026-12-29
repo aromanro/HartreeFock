@@ -36,6 +36,7 @@
 #define IDD_HARTREEFOCKPROPERTYPAGE     311
 #define IDD_COMPUTATIONPROPERTYPAGE     312
 #define IDD_POSTHFPROPERTYPAGE          313
+#define IDD_CI_SETUP                    315
 #define IDC_RADIO1                      1000
 #define IDC_RADIO2                      1001
 #define IDC_EDIT1                       1002
@@ -116,14 +117,28 @@
 #define IDC_NOCI_TRACK                  1079
 #define IDC_NOCI_MIX_GROUND             1080
 #define IDC_NOCI_HINT                   1081
+#define IDC_SPECTRUM_FCI                1082
+#define IDC_SPECTRUM_CASCI              1083
+#define IDC_SPECTRUM_CASSCF             1084
+#define IDC_CI_SETUP                    1085
+#define IDC_CI_QUANTITY_LABEL           1086
+#define IDC_CI_QUANTITY                 1087
+#define IDC_CI_INACTIVE                 1088
+#define IDC_CI_ACTIVE                   1089
+#define IDC_CI_FROZEN                   1090
+#define IDC_CI_WEIGHTS                  1091
+#define IDC_CI_SPIN                     1092
+#define IDC_CI_WORKSPACE                1093
+#define IDC_CI_PREVIEW                  1094
+#define IDC_CI_FOLLOW                   1095
 
 // Next default values for new objects
 // 
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        315
+#define _APS_NEXT_RESOURCE_VALUE        316
 #define _APS_NEXT_COMMAND_VALUE         32774
-#define _APS_NEXT_CONTROL_VALUE         1082
+#define _APS_NEXT_CONTROL_VALUE         1096
 #define _APS_NEXT_SYMED_VALUE           311
 #endif
 #endif
