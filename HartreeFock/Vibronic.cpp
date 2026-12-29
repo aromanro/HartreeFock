@@ -1,6 +1,7 @@
 #include "Vibrations.h"
 #include "EnergySurface.h"
 #include <Eigen/Eigenvalues>
+#include <Eigen/QR>
 #include <Eigen/SVD>
 #include <algorithm>
 #include <cmath>
@@ -115,6 +116,7 @@ namespace HartreeFock {
             x.head<3>() = center - axis*(r[i]*mass[1]/mass.sum());
             x.tail<3>() = center + axis*(r[i]*mass[0]/mass.sum());
             auto p = EvaluateSurface(s,x,i ? &prior : nullptr,cancel);
+            curve.field.include(p.field);
             curve.stateOverlap[i] = p.stateOverlap;
             if (excited) {
                 if (!(p.gapHartree > 0.)) throw std::runtime_error("Missing positive tracked excitation.");
@@ -139,8 +141,10 @@ namespace HartreeFock {
         return curve;
     }
 
-    RadialLevels SolveRadial(const VectorXd& r, const VectorXd& potential, double mass,
-        int count, int J, const std::atomic_bool* cancel, double maxEdgeProbability)
+    // Reuse the full diagonalization for two possible extra upper levels.
+    // An unresolved probe must not reject the requested band.
+    static RadialLevels solveRadial(const VectorXd& r, const VectorXd& potential, double mass,
+        int count, int J, const std::atomic_bool* cancel, double maxEdgeProbability, bool probe)
     {
         checkCancel(cancel);
         const double h = spacing(r);
@@ -173,6 +177,22 @@ namespace HartreeFock {
         if (eig.info() != Eigen::Success || !eig.eigenvalues().allFinite())
             throw std::runtime_error("Radial Hamiltonian diagonalization failed.");
 
+        const int candidates = probe ? (std::min)(count+2,int(n)) : count;
+        const double wall = (std::min)(effective[0],effective[r.size()-1]);
+        const Eigen::Index edge = (std::max)(Eigen::Index(1), Eigen::Index(std::ceil(.03*(n+1.))));
+        const VectorXd edges = (eig.eigenvectors().topLeftCorner(edge,candidates).colwise().squaredNorm() +
+            eig.eigenvectors().bottomLeftCorner(edge,candidates).colwise().squaredNorm()).transpose();
+        if (eig.eigenvalues()[count-1] + base >= wall || edges.head(count).maxCoeff() > maxEdgeProbability)
+            throw std::runtime_error("Radial domain does not contain both turning points and tails. Extend it or request fewer levels.");
+        // Localization at the center alone can also mean the grid is much
+        // too coarse. Check the upper tenth of the sine-basis kinetic spectrum.
+        const Eigen::Index high = (n+9)/10;
+        const MatrixXd tail = sine.rightCols(high).transpose() * eig.eigenvectors().leftCols(candidates);
+        if (tail.leftCols(count).colwise().squaredNorm().maxCoeff() > 1.e-5)
+            throw std::runtime_error("Radial grid does not resolve the wavefunctions. Increase the point count at fixed endpoints.");
+        while (candidates > count && eig.eigenvalues()[count] + base < wall &&
+            edges[count] <= maxEdgeProbability && tail.col(count).squaredNorm() <= 1.e-5)
+            ++count;
         RadialLevels levels;
         levels.radiiBohr = r;
         levels.J = J;
@@ -180,19 +200,14 @@ namespace HartreeFock {
         levels.energiesHartree = eig.eigenvalues().head(count).array() + base;
         levels.wavefunctions = MatrixXd::Zero(r.size(),count);
         levels.wavefunctions.middleRows(1,n) = eig.eigenvectors().leftCols(count) / std::sqrt(h);
-        const Eigen::Index edge = (std::max)(Eigen::Index(1), Eigen::Index(std::ceil(.03*(n+1.))));
-        levels.edgeProbability = (eig.eigenvectors().topLeftCorner(edge,count).colwise().squaredNorm() +
-            eig.eigenvectors().bottomLeftCorner(edge,count).colwise().squaredNorm()).transpose();
-        if (levels.energiesHartree.maxCoeff() >= (std::min)(effective[0],effective[r.size()-1]) ||
-            levels.edgeProbability.maxCoeff() > maxEdgeProbability)
-            throw std::runtime_error("Radial domain does not contain both turning points and tails. Extend it or request fewer levels.");
-        // Localization at the center alone can also mean the grid is much
-        // too coarse. Check the upper tenth of the sine-basis kinetic spectrum.
-        const Eigen::Index high = (n+9)/10;
-        const MatrixXd tail = sine.rightCols(high).transpose() * eig.eigenvectors().leftCols(count);
-        if (tail.colwise().squaredNorm().maxCoeff() > 1.e-5)
-            throw std::runtime_error("Radial grid does not resolve the wavefunctions. Increase the point count at fixed endpoints.");
+        levels.edgeProbability = edges.head(count);
         return levels;
+    }
+
+    RadialLevels SolveRadial(const VectorXd& r, const VectorXd& potential, double mass,
+        int count, int J, const std::atomic_bool* cancel, double maxEdgeProbability)
+    {
+        return solveRadial(r,potential,mass,count,J,cancel,maxEdgeProbability,false);
     }
 
     MatrixXd RadialOverlaps(const RadialLevels& lower, const RadialLevels& upper)
@@ -201,8 +216,86 @@ namespace HartreeFock {
         return h * lower.wavefunctions.transpose() * upper.wavefunctions;
     }
 
+    double RadialFitLevel::termCm(int J) const
+    {
+        if (J < 0 || !(bCm > 0.) || !std::isfinite(dCm) || !std::isfinite(bCm) || !std::isfinite(originCm))
+            throw std::invalid_argument("Invalid rotational quantum number or fitted constants.");
+        const double x = J*(J+1.);
+        const double term = originCm + x*(bCm-dCm*x);
+        if (!std::isfinite(term)) throw std::runtime_error("Nonfinite fitted rotational term.");
+        return term;
+    }
+
+    double RadialFit::transitionCm(int lowerV, int upperV, int lowerJ, int upperJ) const
+    {
+        if (lowerV < 0 || upperV <= lowerV || size_t(upperV) >= levels.size() ||
+            lowerJ < 0 || upperJ < 0 || lowerJ > maxJ || upperJ > maxJ || std::abs(upperJ-lowerJ) != 1)
+            throw std::invalid_argument("Use a P or R absorption line within the fitted v and J range.");
+        return levels[upperV].termCm(upperJ) - levels[lowerV].termCm(lowerJ);
+    }
+
+    namespace {
+        MatrixXd fitTable(int levels, int maxJ)
+        {
+            // J=0 fixes the origin. Two distinct nonzero J values are needed
+            // to separate B from D. The final R line can use J=10000+1.
+            if (maxJ < 2 || maxJ > 10001 || levels < 1 || levels > 2048)
+                throw std::invalid_argument("Fit at least one vibrational level through J=2 or higher (maximum 10001).");
+            return MatrixXd(maxJ+1,levels);
+        }
+
+        RadialFit fitTerms(const MatrixXd& energies, const std::atomic_bool* cancel)
+        {
+            checkCancel(cancel);
+            RadialFit fit;
+            fit.maxJ = int(energies.rows()-1);
+            const double scale = fit.maxJ*(fit.maxJ+1.);
+            MatrixXd design(fit.maxJ,2);
+            for (int j = 1; j <= fit.maxJ; ++j) {
+                const double x = j*(j+1.)/scale;
+                design.row(j-1) << x,-x*x;
+            }
+            // Use one scaled QR for every v. Subtract the exact J=0 term
+            // before converting to inverse centimetres to remove the large
+            // common electronic energy without fitting a floating intercept.
+            const Eigen::ColPivHouseholderQR<MatrixXd> qr(design);
+            if (qr.rank() != 2) throw std::runtime_error("Singular rotational fit.");
+            for (int v = 0; v < energies.cols(); ++v) {
+                checkCancel(cancel);
+                const VectorXd shifts = (energies.col(v).tail(fit.maxJ).array() - energies(0,v)) *
+                    Spectral::wavenumberPerHartree;
+                const Eigen::Vector2d coefficients = qr.solve(shifts);
+                const VectorXd error = design * coefficients - shifts;
+                RadialFitLevel level;
+                level.originCm = (energies(0,v)-energies(0,0))*Spectral::wavenumberPerHartree;
+                level.bCm = coefficients[0]/scale;
+                level.dCm = coefficients[1]/(scale*scale);
+                level.rmsCm = error.norm()/std::sqrt(fit.maxJ+1.); // zero residual at J=0
+                level.maxErrorCm = error.cwiseAbs().maxCoeff();
+                if (!std::isfinite(level.originCm) || !coefficients.allFinite() || !std::isfinite(level.rmsCm) ||
+                    !(level.bCm > 0.) || level.bCm <= 2.*level.dCm*fit.maxJ*fit.maxJ)
+                    throw std::runtime_error("Invalid or decreasing fitted rotational terms. Reduce the J range.");
+                fit.levels.push_back(level);
+            }
+            return fit;
+        }
+    }
+
+    RadialFit FitRadialConstants(const DiatomicCurve& curve, double mass, int levels, int maxJ,
+        const std::atomic_bool* cancel)
+    {
+        checkCancel(cancel);
+        auto energies = fitTable(levels,maxJ);
+        for (int j = 0; j <= maxJ; ++j) {
+            const auto shell = SolveRadial(curve.radiiBohr,curve.lowerHartree,mass,levels,j,cancel);
+            energies.row(j) = shell.energiesHartree.transpose();
+        }
+        return fitTerms(energies,cancel);
+    }
+
     std::vector<RadialTransition> RadialInfrared(const DiatomicCurve& curve, double mass,
-        int levels, int populatedLevels, int maxLowerJ, double temperatureK, const std::atomic_bool* cancel)
+        int levels, int populatedLevels, int maxLowerJ, double temperatureK, const std::atomic_bool* cancel,
+        double evenSpinWeight, double oddSpinWeight, RadialDiagnostics* diagnostics, RadialFit* fit)
     {
         checkCancel(cancel);
         const double h = spacing(curve.radiiBohr);
@@ -210,39 +303,121 @@ namespace HartreeFock {
             populatedLevels < 1 || populatedLevels >= levels || maxLowerJ < 0 || maxLowerJ > 10000 ||
             !(temperatureK >= 0. && std::isfinite(temperatureK)))
             throw std::invalid_argument("Invalid signed permanent dipoles or lower rovibrational population settings.");
+        if (!std::isfinite(evenSpinWeight) || !std::isfinite(oddSpinWeight) ||
+            evenSpinWeight < 0. || oddSpinWeight < 0. || (evenSpinWeight == 0. && oddSpinWeight == 0.))
+            throw std::invalid_argument("Provide nonnegative finite even and odd J spin weights with at least one positive.");
+        const auto spin = [&](int j) { return j%2 ? oddSpinWeight : evenSpinWeight; };
+        const int firstJ = evenSpinWeight == 0. ? 1 : 0;
+        if (maxLowerJ < firstJ)
+            throw std::invalid_argument("An odd-only species requires maximum lower J of at least one.");
         const double kT = temperatureK * BoltzmannHartreePerK;
+        const int lastJ = kT == 0. ? firstJ : maxLowerJ - int(spin(maxLowerJ) == 0.);
+        RadialDiagnostics stats;
+        if (diagnostics) stats.secondLevelWeight=0.;
         std::vector<RadialTransition> lines;
+        MatrixXd energies;
+        if (fit) energies = fitTable(levels,maxLowerJ+1);
         // Stream adjacent J pairs. The transpose supplies the P branch for
         // J+1 -> J and avoids retaining or recomputing previous eigensystems.
-        auto current = SolveRadial(curve.radiiBohr,curve.lowerHartree,mass,levels,0,cancel);
-        const double e0 = current.energiesHartree[0];
+        const auto shell = [&](int j) {
+            auto state = solveRadial(curve.radiiBohr,curve.lowerHartree,mass,levels,j,cancel,1.e-6,diagnostics != nullptr);
+            if (fit) energies.row(j) = state.energiesHartree.head(levels).transpose();
+            return state;
+        };
+        auto current = shell(0), next = shell(1);
+        // Shift by the lowest allowed energy before dividing by kT. Remove
+        // a common log weight so extremely large/small spin weights are safe.
+        const double e0 = firstJ ? next.energiesHartree[0] : current.energiesHartree[0];
+        double reference = std::log(spin(firstJ));
+        if (kT > 0. && !firstJ && lastJ >= 1 && oddSpinWeight > 0.)
+            reference = (std::max)(reference,std::log(oddSpinWeight)-(next.energiesHartree[0]-e0)/kT);
         const auto population = [&](const RadialLevels& state, int v) {
-            if (kT == 0.) return (v == 0 && state.J == 0) ? 1. : 0.;
-            return (2.*state.J+1.) * std::exp(-(state.energiesHartree[v]-e0)/kT);
+            if (kT == 0.) return v == 0 && state.J == firstJ ? 1. : 0.;
+            const double weight = spin(state.J);
+            if (weight == 0.) return 0.;
+            return (2.*state.J+1.) * std::exp(std::log(weight)-reference-(state.energiesHartree[v]-e0)/kT);
+        };
+        // Adding centrifugal energy can only raise the lowest eigenvalue.
+        // Once even the larger spin weight and maximum magnetic degeneracy
+        // give zero population, no later lower shell can contribute. A fit
+        // still needs all requested terms, independently of temperature.
+        const double maxLogWeight = std::log((std::max)(evenSpinWeight,oddSpinWeight))-reference+
+            std::log(2.*(maxLowerJ+2)+1.);
+        const auto exhausted = [&](const RadialLevels& state) {
+            if (kT==0. || state.J<=firstJ) return false;
+            const double bound = maxLogWeight-(state.energiesHartree[0]-e0)/kT;
+            return bound<0. && std::exp(bound)==0.;
         };
         double partition = 0.;
-        for (int j = 0; j <= maxLowerJ; ++j) {
-            auto next = SolveRadial(curve.radiiBohr,curve.lowerHartree,mass,levels,j+1,cancel);
+        for (int j = 0; j <= lastJ; ++j) {
+            if (exhausted(current)) break;
+            if (j) next = shell(j+1);
             const MatrixXd moment = h * current.wavefunctions.transpose() *
                 curve.permanentDipole.asDiagonal() * next.wavefunctions;
+            if (diagnostics) stats.nextVRatio += population(current,populatedLevels);
             for (int v = 0; v < populatedLevels; ++v) {
-                partition += population(current,v);
-                for (int w = v+1; w < levels; ++w) {
-                    const auto append = [&](const RadialLevels& a, const RadialLevels& b, double mu) {
+                checkCancel(cancel);
+                const double r = population(current,v), p = j < lastJ ? population(next,v) : 0.;
+                partition += r;
+                for (int w = v+1; w < levels + (diagnostics ? 2 : 0); ++w) {
+                    const auto append = [&](const RadialLevels& a, const RadialLevels& b, double prob) {
+                        if (prob == 0.) return;
+                        if (w >= b.energiesHartree.size()) {
+                            if (w==levels) stats.levelCheckComplete=false;
+                            stats.secondLevelWeight.reset();
+                            return;
+                        }
                         const double e = b.energiesHartree[w] - a.energiesHartree[v];
-                        const double prob = population(a,v);
+                        if (e <= 0.) return;
+                        const double mu = a.J < b.J ? moment(v,w) : moment(w,v);
                         const double strength = mu*mu * (j+1.) / (2.*a.J+1.);
-                        if (e > 0. && prob > 0.) lines.push_back({v,w,a.J,b.J,e,strength,2.*e*strength*prob});
+                        const double weight = 2.*e*strength*prob;
+                        if (w > levels) {
+                            if (stats.secondLevelWeight) *stats.secondLevelWeight += weight;
+                        } else if (w == levels) stats.nextLevelWeight += weight;
+                        else lines.push_back({v,w,a.J,b.J,e,strength,weight});
                     };
-                    append(current,next,moment(v,w));
-                    if (j < maxLowerJ) append(next,current,moment(w,v));
+                    append(current,next,r);
+                    append(next,current,p);
                 }
             }
             current = std::move(next);
-            if (kT == 0.) break;
         }
         if (!(partition > 0. && std::isfinite(partition))) throw std::runtime_error("Invalid radial partition sum.");
-        for (auto& line : lines) line.weight /= partition;
+        for (auto& line : lines) {
+            line.weight /= partition;
+            stats.includedWeight += line.weight;
+        }
+        // Zero temperature and spin exclusions can skip high shells in
+        // the population sum. Fit a fixed range independent of populations.
+        if (fit) for (int j = current.J+1; j <= maxLowerJ+1; ++j) current = shell(j);
+        if (diagnostics) {
+            // Probe both parities. The R branch already supplies Jmax+1
+            // unless the last requested lower shell has zero spin weight.
+            // At most one extra solve is needed, with no upper states.
+            for (int j = maxLowerJ+1; kT > 0. && j <= maxLowerJ+2; ++j) {
+                if (exhausted(current)) break;
+                if (spin(j) == 0.) continue;
+                if (current.J != j) {
+                    try {
+                        current = SolveRadial(curve.radiiBohr,curve.lowerHartree,mass,populatedLevels,j,cancel);
+                    } catch (const std::runtime_error&) {
+                        checkCancel(cancel);
+                        stats.jCheckComplete = false;
+                        continue;
+                    }
+                }
+                for (int v = 0; v < populatedLevels; ++v)
+                    stats.nextJRatio += population(current,v);
+            }
+            stats.nextVRatio /= partition;
+            stats.nextJRatio /= partition;
+            stats.nextLevelWeight /= partition;
+            if (stats.secondLevelWeight) *stats.secondLevelWeight /= partition;
+            checkCancel(cancel);
+        }
+        if (fit) *fit = fitTerms(energies,cancel);
+        if (diagnostics) *diagnostics = stats;
         return lines;
     }
 

@@ -134,6 +134,25 @@ namespace {
         }
     };
 
+    void validateMoments(const Reference& r) {
+        const int n=r.n;
+        const auto& moments=r.hf.GetMomentMatrix();
+        for (const M* m:{&moments.matrix,&moments.matrixY,&moments.matrixZ})
+            if (m->rows()!=n || m->cols()!=n || !m->allFinite() || !m->isApprox(m->transpose(),1.e-10))
+                throw std::invalid_argument("Invalid AO position matrix");
+        // S and h alone cannot detect a common shift of all nuclei.
+        // Every Cartesian AO is centered on its own first moment.
+        int i=0;
+        for (const auto& atom:r.mol.atoms) for (const auto& shell:atom.shells)
+            for (const auto& ao:shell.basisFunctions) {
+                const Eigen::Vector3d center(ao.center.X,ao.center.Y,ao.center.Z);
+                const Eigen::Vector3d cached(moments.matrix(i,i),moments.matrixY(i,i),moments.matrixZ(i,i));
+                if (!((cached-center*r.hf.GetOverlapMatrix().matrix(i,i)).norm()<1.e-9*(1.+cached.norm())))
+                    throw std::invalid_argument("AO position matrices no longer match the nuclear frame");
+                ++i;
+            }
+    }
+
     struct Explicit {
         HFDerivatives out;
         Matrices S;
@@ -156,21 +175,7 @@ namespace {
                 F[0]=F[1]=S;
             }
             if(dipole) {
-                const auto& moments=r.hf.GetMomentMatrix();
-                for (const M* m:{&moments.matrix,&moments.matrixY,&moments.matrixZ})
-                    if (m->rows()!=n || m->cols()!=n || !m->allFinite() || !m->isApprox(m->transpose(),1.e-10))
-                        throw std::invalid_argument("Invalid AO position matrix");
-                // S and h alone cannot detect a common shift of all nuclei.
-                // Every Cartesian AO is centered on its own first moment.
-                int i=0;
-                for (const auto& atom:r.mol.atoms) for (const auto& shell:atom.shells)
-                    for (const auto& ao:shell.basisFunctions) {
-                        const Eigen::Vector3d center(ao.center.X,ao.center.Y,ao.center.Z);
-                        const Eigen::Vector3d cached(moments.matrix(i,i),moments.matrixY(i,i),moments.matrixZ(i,i));
-                        if (!((cached-center*r.hf.GetOverlapMatrix().matrix(i,i)).norm()<1.e-9*(1.+cached.norm())))
-                            throw std::invalid_argument("AO position matrices no longer match the nuclear frame");
-                        ++i;
-                    }
+                validateMoments(r);
                 out.dipoleJacobian=M::Zero(3,d);
                 for(int a=0;a<d/3;++a)
                     out.dipoleJacobian.block<3,3>(0,3*a).diagonal().setConstant(r.mol.atoms[a].Z);
@@ -305,6 +310,23 @@ namespace {
         return A;
     }
 
+    M solveResponse(const M& A,const M& rhs,double& residual)
+    {
+        if(!rhs.allFinite()) throw std::runtime_error("Nonfinite CPHF right hand side");
+        const int size=int(A.rows());
+        M solution=M::Zero(size,rhs.cols());
+        if(size) {
+            Eigen::FullPivLU<M> solver(A);
+            if(!solver.isInvertible() || solver.rcond()<1.e-11)
+                throw std::runtime_error("Ill-conditioned HF response at this geometry");
+            solution=solver.solve(rhs);
+            residual=(A*solution-rhs).norm()/(1.+rhs.norm());
+            if (!(residual<1.e-8))
+                throw std::runtime_error("CPHF residual too large");
+        }
+        return solution;
+    }
+
     void response(const Reference& r,Explicit& e,const Excitation* cis)
     {
         const int size=r.size();
@@ -315,25 +337,16 @@ namespace {
             rhs.col(x)=-trial.residual;
             if(cis) e.out.gradient[x]+=cis->explicitPart[x]+trial.excitation;
         }
-        if(!rhs.allFinite()) throw std::runtime_error("Nonfinite CPHF right hand side");
-        if(cis) A.transposeInPlace();
-        M solution=M::Zero(size,cis ? 1 : r.d);
-        if(size) {
-            Eigen::FullPivLU<M> solver(A);
-            if(!solver.isInvertible() || solver.rcond()<1.e-11)
-                throw std::runtime_error("Ill-conditioned HF response at this geometry");
-            const M target=cis ? M(-source) : rhs;
-            solution=solver.solve(target);
-            e.out.responseResidual=(A*solution-target).norm()/(1.+target.norm());
-            if (!(e.out.responseResidual<1.e-8))
-                throw std::runtime_error("CPHF residual too large");
-        }
         // Z solves A^T Z = -d(omega)/dK. The fixed-coordinate residual
         // derivative is -rhs. No displaced SCF or finite differencing.
         if (cis) {
-            e.out.gradient-=rhs.transpose()*solution.col(0);
+            if(!rhs.allFinite()) throw std::runtime_error("Nonfinite CPHF right hand side");
+            A.transposeInPlace();
+            const M z=solveResponse(A,-source,e.out.responseResidual);
+            e.out.gradient-=rhs.transpose()*z.col(0);
             return;
         }
+        const M solution=solveResponse(A,rhs,e.out.responseResidual);
         const auto& moments=r.hf.GetMomentMatrix();
         const M* axes[]={&moments.matrix,&moments.matrixY,&moments.matrixZ};
         for(int y=0;y<r.d;++y) {
@@ -363,6 +376,58 @@ Eigen::MatrixXd RHFResponseMatrix(const RestrictedHartreeFock& hf) {
     Reference r(hf,true);
     V source;
     return responseMatrix(r,nullptr,source);
+}
+
+Eigen::Vector3d RelaxedDipole(const HartreeFockAlgorithm& hf,
+                             const SpinPair& densityAO,const SpinPair& gradientVO) {
+    validate(hf);
+    Reference r(hf,true);
+    validateMoments(r);
+    for (int s=0;s<2;++s) {
+        const auto& d=densityAO[s];
+        const auto& g=gradientVO[s];
+        const auto& a=r.channel[s];
+        if (d.rows()!=r.n || d.cols()!=r.n || !d.allFinite() ||
+            g.rows()!=a.virt.cols() || g.cols()!=a.occ.cols() || !g.allFinite())
+            throw std::invalid_argument("Invalid density or orbital gradient for relaxed dipole");
+    }
+
+    // dE_corr/dK includes the change in the Fock matrix induced by
+    // rotating the HF density. RHF has one rotation shared by both spins.
+    const auto potential=interaction(hf,densityAO);
+    V source=V::Zero(r.size());
+    for (int s=0;s<2;++s) {
+        const auto& a=r.channel[s];
+        if (!a.size()) continue;
+        const M g=gradientVO[s]+2.*a.virt.transpose()*potential[s]*a.occ;
+        source.segment(r.restricted ? 0 : a.offset,a.size())+=Eigen::Map<const V>(g.data(),a.size());
+    }
+
+    // One adjoint solve gives the density response for all three axes.
+    // For a field perturbation the explicit HF residual is Cv^T r Co.
+    M correction=densityAO[0]+densityAO[1];
+    if (!source.isZero(0.)) {
+        V unused;
+        M A=responseMatrix(r,nullptr,unused);
+        A.transposeInPlace();
+        double residual=0.;
+        const M z=solveResponse(A,-source,residual);
+        for (int s=0;s<r.spins();++s) {
+            const auto& a=r.channel[s];
+            if (!a.size()) continue;
+            const Eigen::Map<const M> block(z.data()+a.offset,a.virt.cols(),a.occ.cols());
+            const M half=a.virt*block*a.occ.transpose();
+            correction+=.5*(half+half.transpose());
+        }
+    }
+    check(hf);
+    const auto mu=hf.GetMoment();
+    const auto& m=hf.GetMomentMatrix();
+    const Eigen::Vector3d result(mu.X-dot(correction,m.matrix),
+                                 mu.Y-dot(correction,m.matrixY),
+                                 mu.Z-dot(correction,m.matrixZ));
+    if (!result.allFinite()) throw std::runtime_error("Nonfinite relaxed dipole");
+    return result;
 }
 
 HFDerivatives AnalyticalHF(const HartreeFockAlgorithm& hf,bool second,bool dipole) {

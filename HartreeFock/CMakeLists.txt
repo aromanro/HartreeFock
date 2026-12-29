@@ -15,12 +15,15 @@ set(CMAKE_MFC_FLAG 2)
 add_library(hartreefock_numerics STATIC
   GaussianDerivatives.cpp
   HFDerivatives.cpp
+  MP2Dipole.cpp
   CISGeometry.cpp
   Relativity.cpp
   SpinInteraction.cpp
   EnergySurface.cpp
   GeometryOptimizer.cpp
   Vibrations.cpp
+  AnharmonicField.cpp
+  Anharmonic.cpp
   Vibronic.cpp
   Relaxation.cpp
   Phosphorescence.cpp
@@ -109,14 +112,20 @@ if(BUILD_TESTING)
     GaussianDerivativeTests.cpp
     HFDerivativeTests.cpp
     StructureTests.cpp
+    MP2DipoleTests.cpp
     RelativityTests.cpp
     VibrationTests.cpp
+    RotorSpinTests.cpp
+    RotorModelTests.cpp
+    RadialFitTests.cpp
+    AnharmonicTests.cpp
+    AnharmonicFieldTests.cpp
     EmissionTests.cpp
     PropertyJobTests.cpp
     PhosphorescenceTests.cpp
   )
   target_link_libraries(hartreefock_boundary_tests PRIVATE HartreeFock::Numerics)
-  foreach(group IN ITEMS gaussian response structure soc vibrations emission properties phosphorescence)
+  foreach(group IN ITEMS gaussian response structure soc vibrations anharmonic emission properties phosphorescence)
     add_test(NAME hartreefock_${group}
       COMMAND hartreefock_boundary_tests "${CMAKE_CURRENT_SOURCE_DIR}/sto3g.txt" --${group})
     set_tests_properties(hartreefock_${group} PROPERTIES LABELS phase5)

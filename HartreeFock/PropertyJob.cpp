@@ -63,6 +63,210 @@ namespace {
             <<"\nAnalytical minus numerical\n"<<r.difference<<'\n';
         if(r.fine.size()) out<<"Full step\n"<<r.coarse<<"\nHalf step\n"<<r.fine<<'\n';
     }
+    void sensitivity(std::ostream& out,const char* label,const std::optional<StepSensitivity>& change) {
+        if(change) out<<label<<"   step sensitivity |D(h/2) - D(h)|   max "<<change->maximum
+                      <<"   RMS "<<change->rms<<'\n';
+    }
+
+    void fieldReport(std::ostream& text,const SurfaceSpec& s,const FieldDiagnostics& field) {
+        if(!field.evaluations) return;
+        text<<"Finite-field steps "<<s.fieldStep<<" and "<<s.fieldStep/2.<<" au, Richardson extrapolated"
+            <<"\nField evaluations "<<field.evaluations<<"   minimum occupied overlap "<<field.minimumOverlap
+            <<"   max SCF residual "<<field.maxResidual
+            <<"\nField sensitivity max |mu(F/2) - mu(F)| "<<field.maximumChange<<" au\n";
+        if(field.maximumChange>1.e-5)
+            text<<"Warning: dipoles change by more than 1e-5 au. Check convergence with another field step.\n";
+    }
+
+    void tensorReport(std::ostream& text,const AnharmonicField& f) {
+        const int n=int(f.modes.size());
+        text<<"Normal-coordinate derivatives before Taylor factorials, unique symmetric entries\n"
+            <<"Modes   cubic or quartic (cm^-1)   dipole xyz through third order (au)\n";
+        for(int i=0;i<n;++i) {
+            const int a=f.modes[i]+1;
+            text<<a<<"   -   "<<f.dipole1.col(i).transpose()<<'\n';
+            for(int j=i;j<n;++j) {
+                const int b=f.modes[j]+1;
+                text<<a<<','<<b<<"   -   "<<f.dipole2.col(i*n+j).transpose()<<'\n';
+                for(int k=j;k<n;++k) {
+                    const int c=f.modes[k]+1;
+                    text<<a<<','<<b<<','<<c<<"   "<<f.cubicCm(i,j*n+k)<<"   "
+                        <<f.dipole3.col((i*n+j)*n+k).transpose()<<'\n';
+                    for(int l=k;l<n;++l)
+                        text<<a<<','<<b<<','<<c<<','<<f.modes[l]+1<<"   "<<f.quarticCm(i*n+j,k*n+l)<<'\n';
+                }
+            }
+        }
+    }
+
+    bool anharmonicReport(PropertyOutput& out,std::ostream& text,const PropertyResult& result,
+                          const PropertyDisplay& d,Stop cancel) {
+        const auto& job=result.job;
+        const auto& f=*result.forceField;
+        const auto& o=d.anharmonic;
+        const bool vpt=o.method==AnharmonicMethod::VPT2;
+        out.anharmonic=AnharmonicInfrared(f,o,d.temperatureK,cancel);
+        const auto& s=*out.anharmonic;
+        out.ordinate=d.absoluteIR ? "IR intensity (km/mol)" : "IR intensity (relative)";
+        text<<"\nAnharmonic IR, "<<(vpt ? "VPT2 with resonance mixing" : "VCI")
+            <<", J=0, local quartic potential and cubic dipole\nActive harmonic modes";
+        for(int k:f.modes) text<<"  "<<k+1;
+        text<<"\nDimensionless step "<<job.forceField.step
+            <<(f.numerical ? ", energy and dipole differences" : ", Hessian and dipole Jacobian differences")
+            <<"\nForce field evaluations "<<f.evaluations<<"   minimum overlap "<<f.minOverlap
+            <<"   max SCF residual "<<f.maxResidual<<'\n';
+        fieldReport(text,job.surface,f.field);
+        if(job.forceField.extrapolate)
+            text<<"Richardson extrapolated. Max changes from h to h/2 for cubic and quartic (cm^-1) "
+                <<f.cubicChangeCm<<"  "<<f.quarticChangeCm<<", quadratic and cubic dipole (au) "
+                <<f.dipole2Change<<"  "<<f.dipole3Change<<'\n';
+        text<<"Basis "<<s.levels.size()<<" states   total quanta cuts (basis, final, populated) "
+            <<o.basisQuanta<<", "<<o.maxQuanta<<", "<<o.populatedQuanta
+            <<"\nActive-mode ZPE (cm^-1) "<<s.levels.front().energyCm
+            <<"\nTemperature (K) "<<d.temperatureK<<"   omitted population within basis "<<s.omittedPopulation<<'\n';
+        if(s.omittedPopulation>1.e-3) text<<"Warning: increase the populated cutoff and check thermal convergence.\n";
+        if(vpt) {
+            text<<"Resonance window (cm^-1) "<<o.resonanceCm<<"   coupled pairs "<<s.resonantPairs
+                <<"   max perturbative mixing ratio "<<s.maxMixingRatio<<'\n';
+            if(s.boundaryResonances) text<<"Warning: "<<s.boundaryResonances
+                <<" resonant couplings outside the basis. Increase the basis cutoff.\n";
+            if(s.maxMixingRatio>.3) text<<"Warning: strong perturbative mixing. Check the resonance window or compare with VCI.\n";
+        } else {
+            text<<"Maximum final-state weight in last basis shell "<<s.maxBoundaryWeight<<'\n';
+            if(s.maxBoundaryWeight>.01) text<<"Warning: check VCI convergence with a larger basis.\n";
+        }
+        text<<"Level   cm^-1 above ground   population   dominant quanta in active order   weight   other components >= 1%\n";
+        for(int i=0;i<int(s.levels.size());++i) {
+            check(cancel);
+            const auto& l=s.levels[i];
+            text<<i<<"   "<<l.energyCm-s.levels.front().energyCm<<"   "<<l.population<<"   (";
+            for(int q:l.quanta) text<<' '<<q;
+            text<<" ) "<<l.character;
+            for(int j=0;j<s.basis.rows();++j) {
+                const double w=s.coefficients(j,i)*s.coefficients(j,i);
+                if(w<.01 || std::equal(l.quanta.begin(),l.quanta.end(),s.basis.row(j).begin())) continue;
+                text<<"   ( "<<s.basis.row(j)<<" ) "<<w;
+            }
+            text<<'\n';
+        }
+        text<<"Band   lower -> upper level   cm^-1   "<<out.ordinate<<"   transition dipole xyz (au)\n";
+        bool dark=true;
+        for(const auto& t:s.lines) {
+            check(cancel);
+            const auto& q=s.levels[t.upper].quanta;
+            const char* label=t.lower ? "Hot band" :
+                std::accumulate(q.begin(),q.end(),0)==1 ? "Fundamental" :
+                std::count_if(q.begin(),q.end(),[](int v){return v!=0;})>1 ? "Combination" : "Overtone";
+            const double strength=t.weight*(d.absoluteIR ? IRKmPerMolFactor : 1.);
+            if(t.weight>d.irNoiseFloor) dark=false;
+            out.lines.push_back({t.wavenumberCm/Spectral::wavenumberPerHartree,strength});
+            text<<label<<"   "<<t.lower<<" -> "<<t.upper<<"   "<<t.wavenumberCm<<"   "<<strength
+                <<"   "<<t.dipole.transpose()<<'\n';
+        }
+        if(s.lines.empty()) text<<"No active anharmonic transitions at these cutoffs.\n";
+        tensorReport(text,f);
+        return dark;
+    }
+
+    void rotorReport(std::ostream& text,const SurfaceSpec& s,const PropertyDisplay& display,
+                     const NormalModes* modes=nullptr) {
+        const bool linear=!modes || modes->rotor==Rotor::Linear;
+        const auto& r=display.rotor;
+        const bool custom=modes && r.custom();
+        text<<(!modes ? "Radial rotor with centrifugal potential" :
+            custom ? "Effective rotor" : "Rigid rotor, equal upper and lower constants")
+            <<", T = "<<display.temperatureK<<" K\n";
+        if(custom) {
+            const auto lower=r.lower.constantsCm.value_or(modes->rotationalCm);
+            auto state=[&](const RotorState& x) {
+                const auto abc=x.constantsCm.value_or(lower);
+                if(linear) text<<" B "<<abc[1];
+                else text<<" A,B,C "<<abc.transpose();
+                text<<"   D "<<x.distortionCm;
+            };
+            const auto band=[&](const RotorBand& b) {
+                state(b.upper);
+                if(linear) text<<"   q "<<b.doublingCm;
+                else text<<"   zeta "<<b.zeta;
+                text<<'\n';
+            };
+            text<<"Rotational constants and isotropic D in cm^-1\nLower";
+            state(r.lower);
+            text<<"\nDefault upper";
+            band(r.band);
+            for(const auto& [index,b]:r.bands) {
+                text<<"Upper mode "<<index+1;
+                band(b);
+            }
+            if(r.maxLowerJ) text<<"Maximum lower J "<<*r.maxLowerJ
+                <<". Populations normalized over this range. Check convergence with a larger cutoff.\n";
+            else text<<"Automatic thermal J cutoff.\n";
+            if(linear) text<<"Perpendicular bends use f - e = q J(J+1), q in cm^-1. P/R reach e and Q reaches f.\n";
+            else text<<"Upper and lower principal axes coincide.\n";
+        }
+        if(linear) {
+            text<<"Spin-free Sigma model. Assumes zero electronic orbital angular momentum along the axis.\n"
+                <<"Nuclear spin weights (even J, odd J) ";
+        } else {
+            if(r.usesCoriolis(modes->frequenciesCm.size())) text<<"Spin-free symmetric top with first-order axial Coriolis coupling. "
+                <<"Perpendicular components use l = K' - K and dimensionless zeta.\n";
+            else text<<"Spin-free top model for nondegenerate vibrations. No Coriolis coupling.\n";
+            if(modes->exchangeAxis>=0)
+                text<<"C2 exchange about axis "<<"abc"[modes->exchangeAxis]
+                    <<". Nuclear spin weights (symmetric, antisymmetric) ";
+            else
+                text<<"No unique supported C2 exchange. Equal nuclear spin weights ";
+        }
+        text<<display.evenSpinWeight<<", "<<display.oddSpinWeight
+            <<". Magnetic degeneracy 2J+1 included once.\n";
+        if(!s.restricted || s.molecule.alphaElectrons!=s.molecule.betaElectrons ||
+           (s.method && IsCI(*s.method) && s.ci.twiceSpin!=0))
+            text<<"Warning: electronic term unverified. Check the spin-free model before interpreting open-shell bands.\n";
+        text<<"Electronic fine structure and spin splittings are omitted.\n";
+    }
+
+    void radialFitReport(std::ostream& text,const RadialFit& fit,bool fitted) {
+        text<<"DVR effective constants, J = 0 through "<<fit.maxJ
+            <<"\nG(v) - G(0) + B_v X - D_v X^2, X = J(J+1). All terms in cm^-1.\n"
+            <<"v   G(v) - G(0)   B_v   D_v   RMS error   max |error|\n";
+        for(size_t v=0;v<fit.levels.size();++v) {
+            const auto& level=fit.levels[v];
+            text<<v<<"   "<<level.originCm<<"   "<<level.bCm<<"   "<<level.dCm<<"   "
+                <<level.rmsCm<<"   "<<level.maxErrorCm<<'\n';
+        }
+        if(fit.maxJ==2) text<<"Two nonzero J values fix both constants. Increase the range to test the fit.\n";
+        text<<(fitted ? "Fitted line positions" : "DVR line positions")
+            <<". Populations, strengths and integrated weights use DVR results.\n";
+    }
+
+    bool radialConvergence(std::ostream& text,const RadialDiagnostics& d) {
+        constexpr double tolerance=.001;
+        text<<"Local cutoff checks before plot filters. Populations normalized over the included lower states.\n"
+            <<"Increase in partition sum   next two J shells "<<100.*d.nextJRatio<<"%   next lower v "
+            <<100.*d.nextVRatio<<"%\nIntegrated IR weight "<<d.includedWeight<<'\n';
+        if(d.levelCheckComplete)
+            text<<"Additional weight from next final v "<<d.nextLevelWeight<<'\n';
+        if(d.secondLevelWeight)
+            text<<"Additional weight from second omitted final v "<<*d.secondLevelWeight<<'\n';
+        else if(d.levelCheckComplete)
+            text<<"Second omitted final v outside the resolved grid. Checked one extra level.\n";
+        if(!d.jCheckComplete)
+            text<<"Warning: incomplete J check. The grid could not resolve both additional shells.\n";
+        if(!d.levelCheckComplete)
+            text<<"Warning: next final level could not be verified. Check grid extent and resolution.\n";
+        const bool population=d.nextJRatio+d.nextVRatio>tolerance;
+        const bool finalState=d.levelCheckComplete &&
+            d.nextLevelWeight+d.secondLevelWeight.value_or(0.)>tolerance*d.includedWeight;
+        if(population)
+            text<<"Warning: population cutoff changes the partition sum by more than 0.1%. Increase "
+                <<(d.nextJRatio>=d.nextVRatio ? "maximum lower J" : "populated levels and total levels")
+                <<" and replot.\n";
+        if(finalState)
+            text<<"Warning: "<<(d.secondLevelWeight ? "next two final levels add" : "next final level adds")
+                <<" more than 0.1% to the intensity. Increase total levels and replot.\n";
+        text<<"These increments do not bound the full tail. Check larger limits for convergence.\n";
+        return population || finalState || !d.jCheckComplete || !d.levelCheckComplete;
+    }
     const char* method(DerivativeMethod m) {
         switch(m) {
         case DerivativeMethod::Analytical: return "analytical";
@@ -198,6 +402,7 @@ PropertyResult CalculateProperties(const PropertyJob& j,Stop cancel,
     case PropertyTask::Energy:
         result.derivatives.emplace();
         result.derivatives->center=EvaluateSurface(s,x,nullptr,cancel);
+        result.derivatives->field=result.derivatives->center.field;
         result.derivatives->maxResidual=result.derivatives->center.residual;
         result.derivatives->evaluations=1;
         break;
@@ -205,17 +410,33 @@ PropertyResult CalculateProperties(const PropertyJob& j,Stop cancel,
         result.derivatives=Differentiate(s,x,j.derivatives,cancel);
         break;
     case PropertyTask::Optimize:
+    case PropertyTask::AnharmonicIR:
     case PropertyTask::Infrared: {
         const auto& r=j.derivatives;
-        if (j.task==PropertyTask::Infrared && (r.hessian==DerivativeMethod::None ||
+        if (j.task!=PropertyTask::Optimize && (r.hessian==DerivativeMethod::None ||
             r.dipoleJacobian==DerivativeMethod::None))
             throw std::invalid_argument("IR needs both a Hessian and a dipole Jacobian.");
+        if(j.task==PropertyTask::AnharmonicIR) {
+            ValidateForceFieldOptions(j.forceField);
+            if(r.gradient==DerivativeMethod::None || s.method==PostHFMethod::CIS || s.quantity!=CIScanQuantity::GroundTotal)
+                throw std::invalid_argument("Choose a ground state and gradient for anharmonic IR.");
+            if(j.forceField.modes.empty() && x.size()-6>maxAnharmonicModes)
+                throw std::length_error("Select up to eight active modes for anharmonic IR.");
+            if(x.size()<6 || std::any_of(j.forceField.modes.begin(),j.forceField.modes.end(),
+                                         [&](int k){return k>=x.size()-5;}))
+                throw std::invalid_argument("Active vibrational mode is out of range.");
+        }
         ValidateDerivativeRequest(s,r);
         result.optimization=OptimizeGeometry(s,opt,cancel);
         if(!result.optimization->converged) throw std::runtime_error(result.optimization->diagnostic);
         const auto& point=result.optimization->point;
         result.geometry=MoleculeAt(s,point.coordinates);
         result.derivatives=Differentiate(s,point,r,cancel);
+        if(j.task==PropertyTask::AnharmonicIR) {
+            const auto& eq=*result.derivatives;
+            const auto modes=AnalyzeVibrations(result.geometry,eq.hessian,eq.dipoleJacobian,j.massesU);
+            result.forceField=BuildAnharmonicField(s,eq,modes,j.forceField,cancel);
+        }
         break;
     }
     case PropertyTask::Relaxation:
@@ -255,6 +476,16 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
     text.imbue(std::locale::classic());
     text<<std::setprecision(12);
     const auto& m=result.geometry;
+    if(job.task==PropertyTask::AnharmonicIR) {
+        if(!result.forceField || !result.derivatives || !result.derivatives->hessian.size())
+            throw std::invalid_argument("Missing anharmonic force field or equilibrium derivatives.");
+        if(display.resolveRotation) throw std::invalid_argument("Anharmonic IR reports vibrational bands at J=0.");
+        if(display.massesU.size()) {
+            const auto masses=job.massesU.size()?job.massesU:IsotopeMasses(m);
+            if(display.massesU.size()!=masses.size() || !display.massesU.isApprox(masses,1.e-12))
+                throw std::invalid_argument("Recalculate the anharmonic force field after changing isotope masses.");
+        }
+    }
     const bool correctedCAS=spec.method && CorrectCAS(*spec.method,spec.ci);
     if(spec.method) {
         const std::wstring name=PostHFName(*spec.method);
@@ -302,11 +533,16 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
         if (spec.scalarCorrection) text<<"Parent "<<p.totalHartree-p.massVelocity-p.darwin
             <<"   mass-velocity "<<p.massVelocity<<"   Darwin "<<p.darwin<<" hartree\n";
         if(p.dipoleSource!=DipoleSource::Unavailable) {
-            const char* labels[]={"","HF","CI","HF approximation","CI parent approximation"};
+            const char* labels[]={"","HF","CI","HF approximation","CI parent approximation",
+                                  "Finite-field","Relaxed MP2"};
             text<<"Permanent dipole (au), "<<labels[int(p.dipoleSource)]<<"   "<<p.dipole.transpose()<<'\n';
         }
+        fieldReport(text,spec,r.field);
         if (r.step) text<<"Step "<<r.step<<" bohr"<<(job.derivatives.extrapolate?" and half step, extrapolated":"")
             <<"   minimum state overlap "<<r.minimumStateOverlap<<'\n';
+        sensitivity(text,"Gradient (hartree/bohr)",r.gradientSensitivity);
+        sensitivity(text,"Hessian (hartree/bohr^2)",r.hessianSensitivity);
+        sensitivity(text,"Dipole Jacobian (au)",r.dipoleSensitivity);
         if(r.gradient.size()) text<<"Gradient (hartree/bohr), "<<method(job.derivatives.gradient)<<"\n"
             <<Eigen::Map<const Eigen::Matrix<double,3,Eigen::Dynamic>>(r.gradient.data(),3,r.gradient.size()/3).transpose()<<'\n';
         comparison(text,"Gradient",r.gradientComparison);
@@ -327,31 +563,49 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
             else if(modes.imaginary) text<<"Negative internal curvature. This is not a minimum.\n";
             else if(modes.marginal || modes.borderlineLinear) text<<"Marginal modes or uncertain linearity. Check convergence.\n";
             else text<<"Minimum verified by internal curvatures.\n";
+            const auto unit=display.absoluteIR ? IRIntensityUnit::KmPerMol : IRIntensityUnit::Relative;
+            const auto& intensities=display.absoluteIR ? modes.intensitiesKmPerMol : modes.intensities;
+            if(job.task==PropertyTask::AnharmonicIR) text<<"Harmonic reference\n";
             text<<"Masses (u) "<<modes.massesU.transpose()<<"\nRigid rank "<<modes.rigidRank
                 <<"   ZPE (positive modes, hartree) "<<modes.zpeHartree<<"\nRotational constants (cm^-1) "
-                <<modes.rotationalCm.transpose()<<"\nMode   cm^-1 (negative means imaginary)   relative IR intensity\n";
+                <<modes.rotationalCm.transpose()<<"\nMode   cm^-1 (negative means imaginary)";
+            if(intensities.size()) text<<(display.absoluteIR ? "   IR intensity (km/mol)" : "   relative IR intensity");
+            text<<'\n';
             for(int i=0;i<modes.frequenciesCm.size();++i) {
                 text<<i+1<<"   "<<modes.frequenciesCm[i];
-                if(modes.intensities.size()) text<<"   "<<modes.intensities[i];
+                if(intensities.size()) text<<"   "<<intensities[i];
                 text<<'\n';
             }
-            if(modes.frequenciesCm.size() && r.dipoleJacobian.size() && stationary &&
+            if(job.task==PropertyTask::AnharmonicIR)
+                darkIR=anharmonicReport(out,text,result,display,cancel);
+            else if(modes.frequenciesCm.size() && r.dipoleJacobian.size() && stationary &&
                 !modes.imaginary && !modes.marginal && !modes.borderlineLinear) {
-                out.ordinate="IR intensity (relative)";
+                out.ordinate=display.absoluteIR ? "IR intensity (km/mol)" : "IR intensity (relative)";
                 // Decide on whole fundamentals before splitting them. A weak
                 // rotational component of a bright band must survive.
                 darkIR=modes.intensities.size() && modes.intensities.maxCoeff()<=display.irNoiseFloor;
                 if(display.resolveRotation) {
-                    text<<"Rigid rotor, equal spin weights, T = "<<display.temperatureK<<" K\n"
-                        <<"Mode   branch   lower J,sublevel   upper J,sublevel   cm^-1   relative intensity\n";
-                    for (const auto& t:RotationalBands(modes,display.temperatureK,cancel)) {
+                    rotorReport(text,spec,display,&modes);
+                    const bool linear=modes.rotor==Rotor::Linear;
+                    const bool axial=display.rotor.usesCoriolis(modes.frequenciesCm.size());
+                    text<<"Mode   branch   lower J,sublevel   upper J,sublevel   cm^-1   "
+                        <<(display.absoluteIR ? "IR intensity (km/mol)" : "relative intensity")<<"   lower parity";
+                    if(linear) text<<"   upper bend parity";
+                    if(axial) text<<"   lower K   upper K";
+                    text<<'\n';
+                    for (const auto& t:RotationalBands(modes,display.temperatureK,cancel,
+                            display.evenSpinWeight,display.oddSpinWeight,unit,display.rotor)) {
                         check(cancel);
                         const char branch=t.upperJ<t.lowerJ?'P':t.upperJ>t.lowerJ?'R':'Q';
                         out.lines.push_back({t.wavenumberCm/Spectral::wavenumberPerHartree,t.weight});
                         text<<t.mode+1<<"   "<<branch<<"   "<<t.lowerJ<<','<<t.lowerSublevel
-                            <<"   "<<t.upperJ<<','<<t.upperSublevel<<"   "<<t.wavenumberCm<<"   "<<t.weight<<'\n';
+                            <<"   "<<t.upperJ<<','<<t.upperSublevel<<"   "<<t.wavenumberCm<<"   "<<t.weight
+                            <<"   "<<(t.exchangeParity>0 ? "+" : t.exchangeParity<0 ? "-" : "n/a");
+                        if(linear) text<<"   "<<(t.upperParity>0 ? "e" : t.upperParity<0 ? "f" : "n/a");
+                        if(axial) text<<"   "<<t.lowerK<<"   "<<t.upperK;
+                        text<<'\n';
                     }
-                } else out.lines=InfraredLines(modes,-1.,cancel);
+                } else out.lines=InfraredLines(modes,-1.,cancel,unit);
             }
             text<<"Cartesian displacements (columns)\n"<<modes.cartesianModes<<"\nHessian (hartree/bohr^2), "
                 <<method(job.derivatives.hessian)<<"   raw asymmetry "<<r.hessianAsymmetry<<"\n"<<r.hessian<<'\n';
@@ -525,15 +779,27 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
         const auto masses=display.massesU.size()?display.massesU:
             (job.massesU.size()?job.massesU:IsotopeMasses(m));
         text<<"Radial DVR   masses (u) "<<masses.transpose()<<"   reduced mass "<<mass<<" electron masses\n";
-        if(job.task==PropertyTask::RadialIR)
-            text<<"T = "<<display.temperatureK<<" K   populated levels "<<job.populatedLevels
-                <<"   maximum lower J "<<job.maxJ<<'\n';
-        if(job.task==PropertyTask::RadialIR) text<<"Signed dipoles about the center of mass (atom 1 to 2).\n";
         if(curve.approximateDipole) text<<"Parent dipole approximation\n";
+        if(spec.dipoleMethod==DipoleMethod::RelaxedMP2) text<<"Relaxed MP2 permanent dipoles\n";
+        fieldReport(text,spec,curve.field);
         std::vector<RadialTransition> transitions;
         if(job.task==PropertyTask::RadialIR) {
             out.ordinate="Radial IR (relative)";
-            transitions=RadialInfrared(curve,mass,job.levels,job.populatedLevels,job.maxJ,display.temperatureK,cancel);
+            const int levels=display.levels.value_or(job.levels);
+            const int populated=display.populatedLevels.value_or(job.populatedLevels);
+            const int maxJ=display.maxJ.value_or(job.maxJ);
+            if(display.radialModel!=RadialModel::DVR && display.radialModel!=RadialModel::Compare &&
+               display.radialModel!=RadialModel::Fitted)
+                throw std::invalid_argument("Unknown radial line model.");
+            if(display.radialModel!=RadialModel::DVR) out.radialFit.emplace();
+            rotorReport(text,spec,display);
+            text<<"Total levels "<<levels<<"   populated levels "<<populated<<"   maximum lower J "<<maxJ
+                <<"\nSigned dipoles about the center of mass (atom 1 to 2).\n";
+            auto& diagnostics=out.radialIR.emplace();
+            transitions=RadialInfrared(curve,mass,levels,populated,maxJ,display.temperatureK,cancel,
+                display.evenSpinWeight,display.oddSpinWeight,&diagnostics,out.radialFit ? &*out.radialFit : nullptr);
+            out.radialCutoffWarning=radialConvergence(text,diagnostics);
+            if(out.radialFit) radialFitReport(text,*out.radialFit,display.radialModel==RadialModel::Fitted);
         } else {
             const int nl=display.levels.value_or(job.levels);
             const int nu=display.upperLevels.value_or(job.upperLevels ? job.upperLevels : nl);
@@ -558,13 +824,28 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
             transitions=absorption ? std::move(up) : std::move(down);
             text<<"J = 0 radial overlaps\n"<<overlaps<<"\nWeight in "<<out.ordinate<<'\n';
         }
-        text<<"Lower v,J   upper v,J   cm^-1    strength    weight\n";
+        text<<"Lower v,J   upper v,J   cm^-1    strength    weight";
+        if(out.radialFit) text<<"    DVR cm^-1    fit cm^-1    fit - DVR cm^-1";
+        text<<'\n';
+        double maximumError=0.;
         for (const auto& t:transitions) {
             check(cancel);
-            out.lines.push_back({t.energyHartree,t.weight});
+            const double dvr=t.energyHartree*Spectral::wavenumberPerHartree;
+            double fit=0.;
+            if(out.radialFit) {
+                fit=out.radialFit->transitionCm(t.lowerV,t.upperV,t.lowerJ,t.upperJ);
+                maximumError=(std::max)(maximumError,std::abs(fit-dvr));
+            }
+            const bool useFit=out.radialFit && display.radialModel==RadialModel::Fitted;
+            if(useFit && !(fit>0.))
+                throw std::runtime_error("Nonpositive fitted frequency. Reduce the fit range or use DVR positions.");
+            out.lines.push_back({useFit ? fit/Spectral::wavenumberPerHartree : t.energyHartree,t.weight});
             text<<t.lowerV<<','<<t.lowerJ<<"   "<<t.upperV<<','<<t.upperJ<<"   "
-                <<t.energyHartree*Spectral::wavenumberPerHartree<<"   "<<t.dipoleStrength<<"   "<<t.weight<<'\n';
+                <<(useFit ? fit : dvr)<<"   "<<t.dipoleStrength<<"   "<<t.weight;
+            if(out.radialFit) text<<"   "<<dvr<<"   "<<fit<<"   "<<fit-dvr;
+            text<<'\n';
         }
+        if(out.radialFit) text<<"Maximum line |fit - DVR| "<<maximumError<<" cm^-1\n";
         text<<"R (bohr)   lower E   [upper E]   dipole (au)   overlap";
         if(curve.matchedRoots.size()) text<<"   matched root   lower <S^2>   upper <S^2>";
         text<<'\n';
@@ -597,7 +878,7 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
             <<" cm^-1   stick threshold "<<display.stickThreshold<<'\n';
         else text<<(display.profile==Spectral::ElectronicSpectrum::LineShape::Gaussian?"Gaussian":"Lorentzian")
             <<"   FWHM "<<display.widthCm<<" cm^-1\n";
-        if(!result.curve && !(result.derivatives && display.resolveRotation)) {
+        if(!result.curve && !out.anharmonic && !(result.derivatives && display.resolveRotation)) {
             text<<"Line centers (cm^-1)   "<<out.ordinate<<'\n';
             for(const auto& line:out.lines) {
                 check(cancel);

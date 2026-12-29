@@ -2719,8 +2719,14 @@ void runGaussianTests(const std::filesystem::path&);
 void runResponseTests(const std::filesystem::path&);
 void runRelativityTests(const std::filesystem::path&);
 void runVibrationTests(const std::filesystem::path&);
+void runRotorSpinTests();
+void runRotorModelTests();
+void runRadialFitTests();
+void runAnharmonicTests();
+void runAnharmonicFieldTests(const std::filesystem::path&);
 void runEmissionTests(const std::filesystem::path&);
 void runStructureTests(const std::filesystem::path&);
+void runMP2DipoleTests(const std::filesystem::path&);
 void runPropertyTests(const std::filesystem::path&);
 void runPhosphorescenceTests(const std::filesystem::path&);
 void runCITests(const std::filesystem::path&, bool benchmark, bool fullDense);
@@ -2744,11 +2750,26 @@ int main(int argc, char** argv)
 			std::cout << "Even-tempered hydrogen UCIS Lyman spectrum passed\n";
 			return 0;
 		}
-		if (argc == 3 && std::string(argv[2]) == "--structure") { runStructureTests(sto); return 0; }
+		if (argc == 3 && std::string(argv[2]) == "--structure") {
+			runStructureTests(sto);
+			runMP2DipoleTests(sto);
+			return 0;
+		}
 		if (argc == 3 && std::string(argv[2]) == "--properties") { runPropertyTests(sto); return 0; }
 		if (argc == 3 && std::string(argv[2]) == "--phosphorescence") { runPhosphorescenceTests(sto); return 0; }
 		if (argc == 3 && std::string(argv[2]) == "--soc") { runRelativityTests(sto); return 0; }
-		if (argc == 3 && std::string(argv[2]) == "--vibrations") { runVibrationTests(sto); return 0; }
+		if (argc == 3 && std::string(argv[2]) == "--vibrations") {
+			runVibrationTests(sto);
+			runRotorSpinTests();
+			runRotorModelTests();
+			runRadialFitTests();
+			return 0;
+		}
+		if (argc == 3 && std::string(argv[2]) == "--anharmonic") {
+			runAnharmonicTests();
+			runAnharmonicFieldTests(sto);
+			return 0;
+		}
 		if (argc == 3 && std::string(argv[2]) == "--emission") { runEmissionTests(sto); return 0; }
 		if (argc == 3 && std::string(argv[2]) == "--response") { runResponseTests(sto); return 0; }
 		if (argc == 3 && std::string(argv[2]) == "--gaussian") { runGaussianTests(sto); return 0; }

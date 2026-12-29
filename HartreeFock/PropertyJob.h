@@ -2,12 +2,14 @@
 #include "Relaxation.h"
 #include "Relativity.h"
 #include "Phosphorescence.h"
+#include "Anharmonic.h"
 
 namespace HartreeFock {
     enum class PropertyTask { Energy, Derivatives, Optimize, Infrared, SpinOrbit, Relaxation,
-                              RadialIR, RadialEmission, Phosphorescence, VibronicPhosphorescence };
+                              RadialIR, RadialEmission, Phosphorescence, VibronicPhosphorescence, AnharmonicIR };
     // Default keeps absorption for fixed-geometry SOC and photons for emission jobs.
     enum class Observation { Absorption, Photons, Power, Default };
+    enum class RadialModel { DVR, Compare, Fitted };
     struct PropertyJob {
         PropertyTask task = PropertyTask::Derivatives;
         SurfaceSpec surface;
@@ -19,6 +21,7 @@ namespace HartreeFock {
         Eigen::VectorXd massesU, radiiBohr;
         int levels = 3, populatedLevels = 1, maxJ = 10;
         int upperLevels = 0; // zero keeps the original equal radial level counts
+        ForceFieldOptions forceField;
     };
 
     // Expensive, geometry-dependent data. Keep separate from display and
@@ -32,6 +35,7 @@ namespace HartreeFock {
         std::optional<RelaxationResult> relaxation;
         std::optional<DiatomicCurve> curve;
         std::optional<PhosphorescenceResult> phosphorescence;
+        std::optional<AnharmonicField> forceField;
     };
     struct PropertyDisplay {
         Spectral::SpectrumUnit unit = Spectral::SpectrumUnit::InverseCentimeter;
@@ -48,6 +52,13 @@ namespace HartreeFock {
         Eigen::VectorXd massesU;
         std::vector<double> populations; // optional explicit mixed-state populations
         std::optional<int> maxQuanta, levels, upperLevels; // replot without changing the saved job
+        std::optional<int> populatedLevels, maxJ; // radial IR lower-state limits
+        // Linear even/odd J or symmetric/antisymmetric under the detected C2 exchange.
+        double evenSpinWeight = 1., oddSpinWeight = 1.;
+        bool absoluteIR = false; // harmonic and anharmonic integrated intensities in km/mol
+        RotorModel rotor;
+        RadialModel radialModel = RadialModel::DVR;
+        AnharmonicOptions anharmonic;
     };
     struct MolecularBands {
         // Vibrational overlap sums before energy filtering, independent of display thresholds.
@@ -62,6 +73,10 @@ namespace HartreeFock {
         std::string report;
         std::string ordinate;
         std::optional<MolecularBands> bands;
+        std::optional<RadialDiagnostics> radialIR;
+        bool radialCutoffWarning = false;
+        std::optional<RadialFit> radialFit;
+        std::optional<AnharmonicSpectrum> anharmonic;
     };
 
     PropertyResult CalculateProperties(const PropertyJob&, const std::atomic_bool* cancel=nullptr,

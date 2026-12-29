@@ -29,7 +29,7 @@ Other CMake projects can add the `HartreeFock` source subdirectory and link
 `HartreeFock::Numerics`. The sibling DMRG project uses this target. The
 standalone build has no dependency on the DMRG project.
 
-The full CTest run includes 14 groups. To rerun just the eight [Phase 5](phase_5_plan.md)
+The full CTest run includes 15 groups. To rerun just the nine [Phase 5](phase_5_plan.md)
 groups or a single group, use the test label or an anchored name.
 
 ```powershell
@@ -68,11 +68,12 @@ the boundary regression. The other existing CTest groups use `--ci`, `--mrpt2`,
 |---|---|---|
 | `hartreefock_gaussian` | `--gaussian` | Gaussian center derivatives through second order, shifted powers, Coulomb centers, ERI permutations and Boys table growth |
 | `hartreefock_response` | `--response` | RHF and UHF response, Cartesian gradients, Hessians and permanent dipole Jacobians |
-| `hartreefock_structure` | `--structure` | Numerical and analytical comparisons, projected BFGS, trial rollback, corrected totals and two-surface LiH relaxation |
+| `hartreefock_structure` | `--structure` | Cartesian derivatives, relaxed MP2 vs finite fields, CCSD vs FCI dipoles and Jacobians, projected BFGS, trial rollback, corrected totals and two-surface LiH relaxation |
 | `hartreefock_soc` | `--soc` | Spin–orbit signs, multiplets, mixed strengths, Na splitting and scalar mass–velocity and Darwin terms |
-| `hartreefock_vibrations` | `--vibrations` | Isotopes, normal modes, IR intensities, rotational branches, radial spectra and Franck–Condon overlaps |
+| `hartreefock_vibrations` | `--vibrations` | Normal modes, IR units, spin weights, [effective rotor and Coriolis tests](HartreeFock/RotorModelTests.cpp), [DVR fits](HartreeFock/RadialFitTests.cpp), radial cutoffs and Franck–Condon overlaps |
+| `hartreefock_anharmonic` | `--anharmonic` | [VPT2, VCI, resonances and hot bands](HartreeFock/AnharmonicTests.cpp), [force fields](HartreeFock/AnharmonicFieldTests.cpp) for water, HD⁺ and MP2 HeH⁺ |
 | `hartreefock_emission` | `--emission` | CIS phase and root following, excited totals and analytical gradients against numerical and independent references |
-| `hartreefock_properties` | `--properties` | Job dispatch, water multimode cutoff convergence, LiH absorption and emission maxima, mass changes and cancellation |
+| `hartreefock_properties` | `--properties` | Job dispatch, MP2 IR, unit changes, water IR and vibronic bands, hydrogen fluoride cutoffs and fitted line positions, LiH band maxima, mass changes and cancellation |
 | `hartreefock_phosphorescence` | `--phosphorescence` | BH₂⁺ triplet optimization, parent matching, zero-coupling control, population and power weights, SiH₂ vibronic origins and cutoff convergence |
 | `hartreefock_hydrogen_et` | `--hydrogen-et` | Even-tempered hydrogen basis, 79 Cartesian functions and the five UCIS Lyman stick positions and strengths over 93.5–124 nm |
 
@@ -85,9 +86,9 @@ The native GUI build copies [hydrogen-et.nw](HartreeFock/hydrogen-et.nw) alongsi
 
 The hydrogen test sets `HARTREEFOCK_TEST_PROFILE` for its child process to keep the test settings separate from your normal profile. It starts with O and F selected and four extra diffuse layers. It checks the isolated H orbital count, five stick positions, a two-line replot and preservation of the molecule settings.
 
-After building the native x64 Release solution, run `python tests/property_dialog_smoke.py` from the repository root in an interactive Windows session. Use the default SCF settings with no extra diffuse layers. The test launches a separate copy of the application, sets a local STO-3G basis, runs H₂, LiH, Na, BH₂⁺ and SiH₂ examples, checks reports, export and replots, tests retention after cancellation and a rejected cutoff, then closes the test instance. It uses Python's standard library. Pass a different executable path as the first argument if needed.
+After building the native x64 Release solution, run `python tests/property_dialog_smoke.py` from the repository root in an interactive Windows session. The test launches a separate copy of the application in the GUI test profile with zero extra diffuse layers. It checks derivative sensitivity, radial scan recovery, spin weights, cutoff replots, main charts, export, cancellation and retention of results. It uses Python's standard library. Pass a different executable path as the first argument if needed. Run the property and hydrogen smoke tests sequentially because they share the test profile.
 
-The [Windows smoke test](tests/property_dialog_smoke.py) exercises **Show in main chart**, switching between results, **Replot main spectrum**, and restoring the previous chart. It uses Windows `PrintWindow` to render its own document view off screen and checks for the plotted series in bright, dark and restored views. No desktop screenshot is needed.
+The [Windows smoke test](tests/property_dialog_smoke.py) exercises the correlated dipole choices, field step, harmonic intensity units, rotor parameters and mode overrides, DVR fit comparison, **Show in main chart**, **Replot main spectrum**, and restoring the previous chart. It also checks recovery from an oversized anharmonic basis, VPT2 and VCI replots, water hot bands, saved settings and changes that require a new force field. It uses Windows `PrintWindow` to render its own document view off screen and checks for the plotted series in bright, dark and restored views. No desktop screenshot is needed.
 
 ### Regenerate the Phase 5 reference values
 

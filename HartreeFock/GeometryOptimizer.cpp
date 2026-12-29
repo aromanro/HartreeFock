@@ -44,7 +44,7 @@ namespace HartreeFock {
         }
     }
 
-    OptimizationResult OptimizeGeometry(const SurfaceSpec& s, const OptimizationOptions& o,
+    OptimizationResult OptimizeGeometry(const SurfaceSpec& requested, const OptimizationOptions& o,
         const std::atomic_bool* cancel, const SurfacePoint* initialAnchor)
     {
         auto positive=[](double v) { return v>0. && std::isfinite(v); };
@@ -56,6 +56,10 @@ namespace HartreeFock {
         derivative.gradient=o.gradient;
         derivative.step=o.differenceStep;
         derivative.extrapolate=o.extrapolate;
+        ValidateDerivativeRequest(requested,derivative);
+        // Only the accepted minimum needs a correlated permanent dipole.
+        auto s=requested;
+        s.dipoleMethod=DipoleMethod::Default;
         OptimizationResult out;
         const auto initial=CoordinatesBohr(s.molecule);
         auto first=initialAnchor ? DifferentiateTrial(s,initial,*initialAnchor,derivative,cancel)
@@ -167,6 +171,14 @@ namespace HartreeFock {
                 out.diagnostic="Geometry line search exhausted. "+failure;
                 break;
             }
+        }
+        if (out.converged && requested.dipoleMethod!=DipoleMethod::Default) {
+            auto finalPoint=EvaluateSurface(requested,out.point.coordinates,&out.point,cancel);
+            ++out.evaluations;
+            if (std::abs(finalPoint.totalHartree-out.point.totalHartree)>1.e-9)
+                throw std::runtime_error("Dipole calculation changed the optimized energy.");
+            finalPoint.stateOverlap=(std::min)(finalPoint.stateOverlap,out.point.stateOverlap);
+            out.point=std::move(finalPoint);
         }
         return out;
     }

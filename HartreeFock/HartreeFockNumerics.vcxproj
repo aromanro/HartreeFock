@@ -57,12 +57,15 @@
   <ItemGroup>
     <ClCompile Include="GaussianDerivatives.cpp" />
     <ClCompile Include="HFDerivatives.cpp" />
+    <ClCompile Include="MP2Dipole.cpp" />
     <ClCompile Include="CISGeometry.cpp" />
     <ClCompile Include="Relativity.cpp" />
     <ClCompile Include="SpinInteraction.cpp" />
     <ClCompile Include="EnergySurface.cpp" />
     <ClCompile Include="GeometryOptimizer.cpp" />
     <ClCompile Include="Vibrations.cpp" />
+    <ClCompile Include="AnharmonicField.cpp" />
+    <ClCompile Include="Anharmonic.cpp" />
     <ClCompile Include="Vibronic.cpp" />
     <ClCompile Include="Relaxation.cpp" />
     <ClCompile Include="Phosphorescence.cpp" />
@@ -130,11 +133,13 @@
   <ItemGroup>
     <ClInclude Include="GaussianDerivatives.h" />
     <ClInclude Include="HFDerivatives.h" />
+    <ClInclude Include="MP2Dipole.h" />
     <ClInclude Include="CISGeometry.h" />
     <ClInclude Include="Relativity.h" />
     <ClInclude Include="RelativityDetail.h" />
     <ClInclude Include="EnergySurface.h" />
     <ClInclude Include="Vibrations.h" />
+    <ClInclude Include="Anharmonic.h" />
     <ClInclude Include="Relaxation.h" />
     <ClInclude Include="Phosphorescence.h" />
     <ClInclude Include="PropertyJob.h" />

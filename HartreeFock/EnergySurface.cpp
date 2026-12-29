@@ -4,6 +4,7 @@
 #include "CISGeometry.h"
 #include "Constants.h"
 #include "HFDerivatives.h"
+#include "MP2Dipole.h"
 #include "RelativityDetail.h"
 #include "SCFCancellation.h"
 #include "RestrictedHartreeFock.h"
@@ -23,6 +24,14 @@ namespace HartreeFock {
     using Eigen::VectorXd;
     using Eigen::Vector3d;
 
+    void FieldDiagnostics::include(const FieldDiagnostics& other)
+    {
+        evaluations+=other.evaluations;
+        maximumChange=(std::max)(maximumChange,other.maximumChange);
+        minimumOverlap=(std::min)(minimumOverlap,other.minimumOverlap);
+        maxResidual=(std::max)(maxResidual,other.maxResidual);
+    }
+
     struct SurfaceAnchor {
         SurfaceSpec spec;
         double energy = 0.;
@@ -36,6 +45,19 @@ namespace HartreeFock {
         void check(Stop cancel)
         {
             if (cancel && *cancel) throw std::runtime_error("Structure calculation cancelled.");
+        }
+
+        void validateDipole(const SurfaceSpec& s)
+        {
+            if (s.dipoleMethod==DipoleMethod::Default) return;
+            if (s.scalarCorrection || s.quantity!=CIScanQuantity::GroundTotal ||
+                (s.method!=PostHFMethod::MP2 && s.method!=PostHFMethod::CCSD && s.method!=PostHFMethod::CCSD_T))
+                throw std::invalid_argument("Correlated dipoles require ground-state MP2, CCSD or CCSD(T).");
+            if (s.dipoleMethod==DipoleMethod::FiniteField) {
+                if (!(s.fieldStep>=1.e-6 && s.fieldStep<=.05))
+                    throw std::invalid_argument("Use a field step from 1e-6 to 0.05 au.");
+            } else if (s.dipoleMethod!=DipoleMethod::RelaxedMP2 || s.method!=PostHFMethod::MP2)
+                throw std::invalid_argument("The relaxed MP2 dipole requires an MP2 surface.");
         }
 
         bool sameBasis(const Systems::AtomWithShells& a, const Systems::AtomWithShells& b)
@@ -58,6 +80,16 @@ namespace HartreeFock {
             return true;
         }
 
+        // A different dipole request can reuse the electronic state as a
+        // trial anchor, but must not reuse moments from the previous model.
+        bool sameDipole(const SurfaceSpec& s,const SurfaceSpec& old)
+        {
+            if (s.dipoleMethod!=old.dipoleMethod) return false;
+            if (s.dipoleMethod==DipoleMethod::FiniteField) return s.fieldStep==old.fieldStep;
+            if (s.dipoleMethod==DipoleMethod::RelaxedMP2) return true;
+            return s.allowReferenceDipole==old.allowReferenceDipole;
+        }
+
         void validateAnchor(const SurfacePoint& point, const SurfaceSpec& s, const Systems::Molecule& m)
         {
             if (!point.anchor) throw std::invalid_argument("The surface point has no state anchor.");
@@ -70,7 +102,6 @@ namespace HartreeFock {
                     s.root!=old.root) ||
                 (s.method && IsCI(*s.method) && !SameCISurface(*s.method,old.ci,s.ci)) ||
                 s.quantity != old.quantity || s.scalarCorrection != old.scalarCorrection ||
-                s.allowReferenceDipole != old.allowReferenceDipole ||
                 m.atoms.size() != past.atoms.size() || m.alphaElectrons != past.alphaElectrons ||
                 m.betaElectrons != past.betaElectrons ||
                 !std::equal(m.atoms.begin(), m.atoms.end(), past.atoms.begin(), sameBasis))
@@ -204,10 +235,16 @@ namespace HartreeFock {
                 p.stateOverlap=(std::min)(p.stateOverlap,cis.overlap);
                 return;
             }
+            if (s.dipoleMethod==DipoleMethod::RelaxedMP2) {
+                p.dipole=AnalyticalMP2Dipole(hf);
+                p.totalHartree+=hf.GetMP2Energy();
+                p.dipoleSource=DipoleSource::RelaxedMP2;
+                return;
+            }
             if (s.method) p.totalHartree=PostHFScanEnergy(hf,*s.method);
             if (s.scalarCorrection) addScalar(p,CalculateScalarCorrection(hf));
             const bool approximate=s.method.has_value() || s.scalarCorrection;
-            if (!approximate || s.allowReferenceDipole) {
+            if (!approximate || (s.allowReferenceDipole && s.dipoleMethod==DipoleMethod::Default)) {
                 p.dipole=vectorOf(hf.GetMoment());
                 p.dipoleSource=approximate ? DipoleSource::ReferenceHF : DipoleSource::HF;
             }
@@ -222,7 +259,7 @@ namespace HartreeFock {
 
         template<class HF>
         SurfacePoint solve(const SurfaceSpec& s, const VectorXd& x, const SurfacePoint* anchor,
-            Stop cancel, const PointRequest& request)
+            Stop cancel, const PointRequest& request, const Vector3d* field=nullptr)
         {
             check(cancel);
             auto next=std::make_shared<SurfaceAnchor>();
@@ -230,6 +267,7 @@ namespace HartreeFock {
             auto& m=next->spec.molecule;
             m=MoleculeAt(s,x);
             if (anchor) validateAnchor(*anchor,s,m);
+            if (field) m.ElectricField={field->x(),field->y(),field->z()};
             const auto* old=anchor ? anchor->anchor.get() : nullptr;
             PointSolver<HF> hf(s.maxIterations);
             SCFCancellation bridge(cancel,hf);
@@ -248,8 +286,8 @@ namespace HartreeFock {
             check(cancel);
             MatrixXd cross;
             if (old) {
-                cross=CICrossOverlap(old->spec.molecule,m,&hf.terminate);
-                if (s.seedFromAnchor) hf.seed(*old,cross);
+                cross=field ? hf.GetOverlapMatrix().matrix : CICrossOverlap(old->spec.molecule,m,&hf.terminate);
+                if (field || s.seedFromAnchor) hf.seed(*old,cross);
             } else if (request.seedAtCenter)
                 hf.seed(*request.seedAtCenter,hf.GetOverlapMatrix().matrix);
             SurfacePoint point;
@@ -271,6 +309,8 @@ namespace HartreeFock {
                 subspace(old->beta,next->beta,cross));
             if (!(point.stateOverlap>=s.minimumOverlap)) throw std::runtime_error("Lost occupied HF subspace.");
             correlated(hf,s,point,*next,old);
+            // The core includes +F.r. SCF and post-HF totals omit -F.sum(Z R).
+            if (field) point.totalHartree+=hf.GetNuclearElectricFieldEnergy();
             if (!(point.stateOverlap>=s.minimumOverlap) || !std::isfinite(point.totalHartree) ||
                 !std::isfinite(point.gapHartree) || !point.dipole.allFinite() ||
                 !point.transitionDipole.allFinite() || (point.root && !(point.gapHartree>0.)))
@@ -290,9 +330,42 @@ namespace HartreeFock {
             return point;
         }
 
+        // Every probe starts from the same zero-field state. Never reuse a
+        // perturbed anchor for another sign, axis or nuclear displacement.
+        void finiteField(const SurfaceSpec& s, SurfacePoint& center, Stop cancel)
+        {
+            auto energy=[&](int axis,double strength) {
+                const Vector3d field=strength*Vector3d::Unit(axis);
+                try {
+                    const auto p=s.restricted ?
+                        solve<RestrictedHartreeFock>(s,center.coordinates,&center,cancel,{},&field) :
+                        solve<UnrestrictedHartreeFock>(s,center.coordinates,&center,cancel,{},&field);
+                    center.field.include({1,0.,p.stateOverlap,p.residual});
+                    return p.totalHartree;
+                } catch (const std::exception& e) {
+                    std::ostringstream error;
+                    error<<"Failed field probe along "<<"xyz"[axis]<<" at "<<strength<<" au. "<<e.what();
+                    throw std::runtime_error(error.str());
+                }
+            };
+            for (int i=0; i<3; ++i) {
+                auto moment=[&](double h) {
+                    const double plus=energy(i,h);
+                    const double minus=energy(i,-h);
+                    return (minus-plus)/(2.*h);
+                };
+                const double coarse=moment(s.fieldStep), fine=moment(s.fieldStep/2.);
+                center.dipole[i]=(4.*fine-coarse)/3.;
+                center.field.maximumChange=(std::max)(center.field.maximumChange,std::abs(fine-coarse));
+            }
+            if (!center.dipole.allFinite()) throw std::runtime_error("Nonfinite finite-field dipole.");
+            center.dipoleSource=DipoleSource::FiniteField;
+        }
+
         SurfacePoint evaluate(const SurfaceSpec& s, const VectorXd& x, const SurfacePoint* old,
             Stop cancel, const PointRequest& request={})
         {
+            validateDipole(s);
             if (s.maxIterations<1 || s.maxDIISiterations<0 || s.normalIterAfterDIIS<0 ||
                 !(s.minimumOverlap>0. && s.minimumOverlap<=1.) || !(s.mixing>0. && s.mixing<=1.) ||
                 !std::isfinite(s.initialGuess) || !std::isfinite(s.asymmetry))
@@ -307,8 +380,10 @@ namespace HartreeFock {
                 throw std::invalid_argument("A structure calculation requires a supported, tracked total energy.");
             if (s.scalarCorrection && s.method && (!ci || CorrectCAS(*s.method,s.ci)))
                 throw std::invalid_argument("Scalar corrections require an HF or uncorrected CI parent.");
-            return s.restricted ? solve<RestrictedHartreeFock>(s,x,old,cancel,request)
-                                : solve<UnrestrictedHartreeFock>(s,x,old,cancel,request);
+            auto point=s.restricted ? solve<RestrictedHartreeFock>(s,x,old,cancel,request)
+                                    : solve<UnrestrictedHartreeFock>(s,x,old,cancel,request);
+            if (s.dipoleMethod==DipoleMethod::FiniteField) finiteField(s,point,cancel);
+            return point;
         }
     }
 
@@ -356,6 +431,11 @@ namespace HartreeFock {
     {
         auto m=MoleculeAt(s,point.coordinates);
         validateAnchor(point,s,m);
+        if (!sameDipole(s,point.anchor->spec))
+            throw std::invalid_argument("Recalculate the retained dipole and its derivatives after changing the dipole model or field step.");
+        if (s.dipoleMethod==DipoleMethod::FiniteField &&
+            !(point.field.minimumOverlap>=s.minimumOverlap))
+            throw std::invalid_argument("The retained field probes fail the requested occupied-space overlap threshold.");
         return m;
     }
 
@@ -426,6 +506,7 @@ namespace HartreeFock {
 
         void validate(const SurfaceSpec& s, const DerivativeRequest& r)
         {
+            validateDipole(s);
             for (auto m : {r.gradient,r.hessian,r.dipoleJacobian})
                 if (!numerical(m) && !analytic(m) && m!=Method::None && m!=Method::GradientDifference)
                     throw std::invalid_argument("Invalid derivative method.");
@@ -438,7 +519,8 @@ namespace HartreeFock {
             const bool parentDipole=s.scalarCorrection ||
                 (s.method && (!IsCI(*s.method) || CorrectCAS(*s.method,s.ci)));
             if (r.dipoleJacobian!=Method::None &&
-                (s.method==PostHFMethod::CIS || (parentDipole && !s.allowReferenceDipole)))
+                (s.method==PostHFMethod::CIS || (parentDipole && !s.allowReferenceDipole &&
+                    s.dipoleMethod==DipoleMethod::Default)))
                 throw std::invalid_argument("This surface has no requested permanent dipole. Select a supported dipole model.");
             if (!(r.step>0. && std::isfinite(r.step) && r.maxHessianAsymmetry>0. &&
                 std::isfinite(r.maxHessianAsymmetry)))
@@ -478,6 +560,8 @@ namespace HartreeFock {
             if (numerical(r.gradient)) values.gradient.resize(n);
             if (numerical(r.hessian) || semi) values.hessian.resize(n,n);
             if (numerical(r.dipoleJacobian)) values.dipole.resize(3,n);
+            auto energyOnly=s;
+            energyOnly.dipoleMethod=DipoleMethod::Default;
             auto displacement=[&](Eigen::Index i, double di, HFDerivatives* g=nullptr,
                 Eigen::Index j=-1, double dj=0.) {
                 check(cancel);
@@ -490,10 +574,11 @@ namespace HartreeFock {
                     };
                     if (unresolved(i,di) || (j>=0 && unresolved(j,dj)))
                         throw std::runtime_error("Unresolvable coordinate step.");
-                    auto p=evaluate(s,trial,&center,cancel,{g});
+                    auto p=evaluate(j<0 && values.dipole.size() ? s : energyOnly,trial,&center,cancel,{g});
                     if (g && (g->gradient.size()!=n || !g->gradient.allFinite()))
                         throw std::runtime_error("Invalid displaced gradient.");
                     ++result.evaluations;
+                    result.field.include(p.field);
                     result.maxResidual=(std::max)(result.maxResidual,p.residual);
                     result.minimumStateOverlap=(std::min)(result.minimumStateOverlap,p.stateOverlap);
                     return p;
@@ -532,6 +617,14 @@ namespace HartreeFock {
             return values;
         }
 
+        template<class Values>
+        std::optional<StepSensitivity> sensitivity(const Values& coarse, const Values& fine)
+        {
+            if (!fine.size()) return std::nullopt;
+            const auto change=fine-coarse;
+            return StepSensitivity{change.cwiseAbs().maxCoeff(),change.norm()/std::sqrt(double(change.size()))};
+        }
+
         DerivativeComparison compare(const MatrixXd& a, const MatrixXd& n,
             const MatrixXd& coarse, const MatrixXd& fine)
         {
@@ -556,7 +649,8 @@ namespace HartreeFock {
             DerivativeResult out;
             HFDerivatives exact;
             const bool need=analytic(r.gradient) || analytic(r.hessian) || analytic(r.dipoleJacobian);
-            if (!center || need) {
+            const bool changed=center && center->anchor && !sameDipole(s,center->anchor->spec);
+            if (!center || need || changed) {
                 out.center=evaluate(s,x,center ? center : parent,cancel,{need ? &exact : nullptr,
                     analytic(r.hessian),analytic(r.dipoleJacobian)});
                 ++out.evaluations;
@@ -574,6 +668,7 @@ namespace HartreeFock {
             }
             out.maxResidual=(std::max)(out.center.residual,exact.responseResidual);
             out.minimumStateOverlap=out.center.stateOverlap;
+            out.field=out.center.field;
             if (r.dipoleJacobian!=Method::None && out.center.dipoleSource==DipoleSource::Unavailable)
                 throw std::invalid_argument("This surface has no requested permanent dipole. Select a supported dipole model.");
 
@@ -593,6 +688,9 @@ namespace HartreeFock {
                 coarse=differences(s,r,r.step,out,cancel);
                 if (r.extrapolate) {
                     fine=differences(s,r,r.step/2.,out,cancel);
+                    out.gradientSensitivity=sensitivity(coarse.gradient,fine.gradient);
+                    out.hessianSensitivity=sensitivity(coarse.hessian,fine.hessian);
+                    out.dipoleSensitivity=sensitivity(coarse.dipole,fine.dipole);
                     extrapolated.extrapolate(coarse,fine);
                 }
             }

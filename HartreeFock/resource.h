@@ -38,6 +38,8 @@
 #define IDD_POSTHFPROPERTYPAGE          313
 #define IDD_CI_SETUP                    315
 #define IDD_PROPERTIES                  316
+#define IDD_ROTOR_MODEL                 317
+#define IDD_ANHARMONIC_MODEL            318
 #define IDC_RADIO1                      1000
 #define IDC_RADIO2                      1001
 #define IDC_EDIT1                       1002
@@ -196,14 +198,44 @@
 #define IDC_SPECTRUM_H_ET               1155
 #define IDC_SPECTRUM_BOND_LABEL         1156
 #define IDC_SPECTRUM_LYMAN              1157
+#define IDC_PROP_SPIN_WEIGHTS           1158
+#define IDC_PROP_WEIGHTS_LABEL          1159
+#define IDC_PROP_POP_LABEL              1160
+#define IDC_PROP_DIPOLE_MODEL           1161
+#define IDC_PROP_FIELD_LABEL            1162
+#define IDC_PROP_FIELD_STEP             1163
+#define IDC_PROP_IR_UNITS               1164
+#define IDC_PROP_ROTOR_MODEL            1165
+#define IDC_PROP_ROTOR_STATUS           1166
+#define IDC_PROP_RADIAL_MODEL           1167
+#define IDC_ROTOR_LOWER                 1168
+#define IDC_ROTOR_UPPER                 1169
+#define IDC_ROTOR_LOWER_D               1170
+#define IDC_ROTOR_UPPER_D               1171
+#define IDC_ROTOR_Q                     1172
+#define IDC_ROTOR_ZETA                  1173
+#define IDC_ROTOR_MAX_J                 1174
+#define IDC_ROTOR_MODES                 1175
+#define IDC_ROTOR_RESET                 1176
+#define IDC_PROP_ANH_MODEL              1177
+#define IDC_PROP_ANH_STATUS             1178
+#define IDC_ANH_MODES                   1179
+#define IDC_ANH_STEP                    1180
+#define IDC_ANH_EXTRAP                  1181
+#define IDC_ANH_NUMERICAL               1182
+#define IDC_ANH_SOLVER                  1183
+#define IDC_ANH_RESONANCE               1184
+#define IDC_ANH_BASIS                   1185
+#define IDC_ANH_FINAL                   1186
+#define IDC_ANH_POPULATED               1187
 
 // Next default values for new objects
 // 
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        317
+#define _APS_NEXT_RESOURCE_VALUE        319
 #define _APS_NEXT_COMMAND_VALUE         32776
-#define _APS_NEXT_CONTROL_VALUE         1158
+#define _APS_NEXT_CONTROL_VALUE         1188
 #define _APS_NEXT_SYMED_VALUE           311
 #endif
 #endif

@@ -141,6 +141,67 @@ namespace {
         }
     }
 
+    void absoluteIntensityTests()
+    {
+        // A unit charge separation with a reduced mass of 1 u gives
+        // |d(mu)/dQ|^2 = e^2/u. Reference values use the equivalent alpha^2 a0
+        // conversion in https://github.com/psi4/psi4/blob/master/psi4/driver/qcdb/vib.py
+        Systems::Molecule mol;
+        mol.atoms.emplace_back(3);
+        mol.atoms.emplace_back(1);
+        mol.atoms[1].SetPosition({0.,0.,2.});
+        const VectorXd masses = VectorXd::Constant(2,2.);
+        MatrixXd D = MatrixXd::Zero(3,6);
+        D(2,2) = -1.;
+        D(2,5) = 1.;
+        const MatrixXd H = D.transpose()*D;
+        const auto m = AnalyzeVibrations(mol,H,D,masses);
+        constexpr double expected = 974.8801098;
+        constexpr auto absolute = IRIntensityUnit::KmPerMol;
+        const auto relative = InfraredLines(m);
+        const auto sticks = InfraredLines(m,-1.,nullptr,absolute);
+        require(relative.size() == 1 && sticks.size() == 1 && m.intensitiesKmPerMol.size() == 1 &&
+            std::abs(relative[0].weight * ElectronMassesPerU - 1.) < 1.e-12 &&
+            sticks[0].energyHartree == relative[0].energyHartree &&
+            sticks[0].weight == m.intensitiesKmPerMol[0] && std::abs(sticks[0].weight-expected) < 1.e-6,
+            "Absolute harmonic intensity for a unit dipole derivative");
+        const auto debye = AnalyzeVibrations(mol,H,(Bohr/DebyePerAtomicUnit)*D,masses);
+        require(std::abs(debye.intensitiesKmPerMol[0]-42.2560615) < 1.e-6,
+            "Absolute intensity per squared debye/angstrom per u");
+        const auto heavy = AnalyzeVibrations(mol,H,D,2.*masses);
+        require(std::abs(2.*heavy.intensitiesKmPerMol[0]-expected) < 1.e-6,
+            "Isotope dependence of absolute harmonic intensity");
+        require(AnalyzeVibrations(mol,H,MatrixXd::Zero(3,6),masses).intensitiesKmPerMol[0] == 0. &&
+            AnalyzeVibrations(mol,H).intensitiesKmPerMol.size() == 0, "Dark and uncomputed IR intensities");
+        mustReject([&] { InfraredLines(m,-1.,nullptr,static_cast<IRIntensityUnit>(42)); },
+            "Unknown IR intensity unit accepted");
+        mustReject([&] { AnalyzeVibrations(mol,H,1.e154*D,masses); },
+            "Overflowed absolute IR intensity accepted");
+
+        const auto resolved = InfraredLines(m,298.,nullptr,absolute);
+        const auto bands = RotationalBands(m,298.,nullptr,1.,1.,absolute);
+        const auto original = RotationalBands(m,298.);
+        require(resolved.size() == bands.size() && bands.size() == original.size() && bands.size() > 1,
+            "Changed number of rotational lines in km/mol");
+        double sum = 0.;
+        for (std::size_t i = 0; i < bands.size(); ++i) {
+            require(bands[i].wavenumberCm == original[i].wavenumberCm && bands[i].weight == resolved[i].weight &&
+                std::abs(bands[i].weight-original[i].weight*IRKmPerMolFactor) < 1.e-10,
+                "Rotational line scaling in km/mol");
+            sum += bands[i].weight;
+        }
+        require(std::abs(sum-expected) < 1.e-6, "Rotational band area in km/mol");
+        const auto profile = Spectral::SampleLines(sticks,Spectral::SpectrumUnit::InverseCentimeter,
+            Spectral::ElectronicSpectrum::LineShape::Gaussian,.0005);
+        double area = 0.;
+        for (std::size_t i = 1; i < profile.points.size(); ++i) {
+            const auto [x,y] = profile.points[i];
+            const auto [u,v] = profile.points[i-1];
+            area += .5 * (x-u)*(v+y);
+        }
+        require(std::abs(area-expected) < 1.e-4, "Broadened band area in km/mol");
+    }
+
     void rotationalTests(const NormalModes& lih)
     {
         const auto sticks = InfraredLines(lih);
@@ -300,6 +361,63 @@ namespace {
             require(cold.size() == 1 && std::abs(cold[0].weight - 1./mass) < 1.e-5 &&
                 cold[0].energyHartree > omega, "Signed radial dipole and centrifugal term");
         }
+        // The extra probes must predict the effects of three separate
+        // extensions without changing the displayed lines or partition.
+        auto c = curve(61,3.);
+        c.permanentDipole.array() += .5*(c.radiiBohr.array()-4.).square();
+        RadialDiagnostics d;
+        const auto band = RadialInfrared(c,mass,2,1,1,2000.,nullptr,1.,3.,&d);
+        const auto moreJ = RadialInfrared(c,mass,2,1,3,2000.,nullptr,1.,3.);
+        const auto moreV = RadialInfrared(c,mass,3,2,1,2000.,nullptr,1.,3.);
+        const auto moreLevels = RadialInfrared(c,mass,3,1,1,2000.,nullptr,1.,3.);
+        double included = 0., extra = 0.;
+        for (const auto& t : moreLevels) (t.upperV == 1 ? included : extra) += t.weight;
+        require(band.size()==3 && d.jCheckComplete && d.levelCheckComplete &&
+            d.nextJRatio>1. && d.nextVRatio>.1 && extra>1.e-6 &&
+            std::abs(d.nextJRatio+1.-band[0].weight/moreJ[0].weight)<1.e-10 &&
+            std::abs(d.nextVRatio+1.-band[0].weight/moreV[0].weight)<1.e-10 &&
+            std::abs(d.includedWeight-included)<1.e-14 && std::abs(d.nextLevelWeight-extra)<1.e-14,
+            "Radial J, lower v and final-level cutoff sensitivity");
+        const auto lowest = [&](int j) {
+            return SolveRadial(c.radiiBohr,c.lowerHartree,mass,1,j).energiesHartree[0];
+        };
+        const auto prob = [](const RadialTransition& t) { return t.weight/(2.*t.energyHartree*t.dipoleStrength); };
+        const double ratio = 9.*std::exp(-(lowest(1)-lowest(0))/(BoltzmannHartreePerK*2000.));
+        require(band[0].lowerJ==0 && band[1].lowerJ==1 && std::abs(prob(band[1])/prob(band[0])-ratio)<1.e-10,
+            "Radial spin and magnetic degeneracies");
+        const auto scaled = RadialInfrared(c,mass,2,1,1,2000.,nullptr,1.e307,3.e307);
+        for (size_t i=0; i<band.size(); ++i)
+            require(std::abs(scaled.at(i).weight-band[i].weight)<1.e-14, "Radial spin-weight scale invariance");
+        for (int j : {0,1}) {
+            const auto even = RadialInfrared(c,mass,2,1,j,300.,nullptr,1.,0.,&d);
+            require(even.size()==1 && even[0].lowerJ==0 && d.jCheckComplete && d.nextJRatio>1.,
+                "Even-only population missed the next allowed J");
+        }
+        for (double t : {0.,1.e-6}) {
+            const auto odd = RadialInfrared(c,mass,2,1,4,t,nullptr,0.,1.,&d);
+            require(odd.size()==2 && d.nextJRatio==0. && d.nextVRatio==0. &&
+                odd[0].upperJ==0 && odd[1].upperJ==2, "Cold odd-only radial branches");
+            for (const auto& line : odd)
+                require(line.lowerJ==1 && std::abs(prob(line)-1.)<1.e-12, "Cold radial normalization");
+        }
+        mustReject([&]{ RadialInfrared(c,mass,2,1,0,0.,nullptr,0.,1.); }, "No allowed lower J");
+        mustReject([&]{ RadialInfrared(c,mass,2,1,1,0.,nullptr,0.,0.); }, "Zero radial spin weights");
+        mustReject([&]{ RadialInfrared(c,mass,2,1,1,0.,nullptr,-1.,1.); }, "Negative radial spin weight");
+        std::atomic_bool stop{true};
+        mustReject([&]{ RadialInfrared(c,mass,2,1,1,300.,&stop,1.,1.,&d); }, "Radial cancellation");
+        const auto narrow = curve(61,1.4);
+        const auto clipped = RadialInfrared(narrow,mass,2,1,0,300.,nullptr,1.,1.,&d);
+        require(clipped.size()==1 && !d.levelCheckComplete && d.jCheckComplete,
+            "Clipped diagnostic level invalidated a valid radial band");
+        // A double well with a nearly degenerate J=1 pair. The outer wall
+        // admits both levels at J=0,1 but fails for the J=2 population probe.
+        auto shallow = curve(61,3.);
+        const auto radius = shallow.radiiBohr.array();
+        shallow.lowerHartree = .1*((radius-4.).square()-1.).square()-1./(mass*radius.square());
+        shallow.lowerHartree.tail(1).setConstant(.01388);
+        const auto partial = RadialInfrared(shallow,mass,2,1,0,300.,nullptr,1.,1.,&d);
+        require(partial.size()==1 && !d.jCheckComplete && d.nextJRatio>0.,
+            "Unavailable J probe discarded a valid line or the partial population check");
         auto bad = curve(61,.5);
         mustReject([&] { SolveRadial(bad.radiiBohr,bad.lowerHartree,mass,4); }, "Clipped turning points");
         bad = curve(9,3.);
@@ -445,6 +563,7 @@ void runVibrationTests(const std::filesystem::path& sto)
     Chemistry::Basis basis;
     basis.Load(sto.string());
     spectrumSampling();
+    absoluteIntensityTests();
     bandTests();
     const auto h2 = radialFixture(basis,1,1.34591936);
     const auto lih = radialFixture(basis,3,3.);

@@ -1,10 +1,13 @@
 #include "EnergySurface.h"
 #include "Constants.h"
 #include "Relaxation.h"
+#include "RestrictedHartreeFock.h"
+#include "SpinOrbitalCCSD.h"
 #include <Eigen/Geometry>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
@@ -17,6 +20,15 @@ namespace {
     void require(bool value, const char* message)
     {
         if (!value) throw std::runtime_error(message);
+    }
+
+    void checkSensitivity(const std::optional<StepSensitivity>& reported,
+        const Eigen::MatrixXd& coarse, const Eigen::MatrixXd& fine)
+    {
+        const Eigen::ArrayXXd delta=(fine-coarse).array();
+        require(reported && std::abs(reported->maximum-delta.abs().maxCoeff())<1.e-12 &&
+            std::abs(reported->rms-std::sqrt(delta.square().mean()))<1.e-12,
+            "Incorrect change between full and half step derivatives.");
     }
 
     template<class Action>
@@ -86,19 +98,24 @@ namespace {
         auto moved=x;
         moved[5]=1.7;
         const auto anchored=DifferentiateTrial(s,moved,center,{});
-        const auto again=Differentiate(s,anchored.center,{});
+        DerivativeRequest r;
+        r.extrapolate=true;
+        const auto again=Differentiate(s,anchored.center,r);
         require(anchored.evaluations==1 && anchored.center.stateOverlap<.999 &&
             again.minimumStateOverlap==anchored.center.stateOverlap &&
+            !again.gradientSensitivity &&
             (again.gradient-anchored.gradient).norm()<1.e-9,
             "Re-evaluating the gradient lost the incoming state overlap.");
         // Independent, normalized bonding orbital expression in phase_5_plan.md.
         const double g[]={.02842840984,.02844764653,.02845245547};
         const double h[]={.48203660861,.48200546841,.48199768362};
-        DerivativeRequest r;
+        r.extrapolate=false;
         r.gradient=r.hessian=r.dipoleJacobian=Method::Numerical;
         for (int i=0; i<3; ++i) {
             r.step=.01/(1<<i);
             const auto v=Differentiate(s,center,r);
+            require(!v.gradientSensitivity && !v.hessianSensitivity && !v.dipoleSensitivity,
+                "A single numerical step cannot estimate step sensitivity.");
             require(v.evaluations==72 && std::abs(v.gradient[5]-g[i])<1.e-9 &&
                 std::abs(v.hessian(5,5)-h[i])<1.e-7 && v.dipoleJacobian.norm()<1.e-8,
                 "H2 finite difference benchmark or axial solve reuse.");
@@ -121,6 +138,8 @@ namespace {
         r.hessian=Method::GradientDifference;
         auto b=Differentiate(s,x,r);
         require(b.evaluations==25 && (a.hessian-b.hessian).norm()<1.e-7 &&
+            b.hessianSensitivity && b.hessianSensitivity->maximum>1.e-7 &&
+            b.hessianSensitivity->rms>0. && !b.hessianComparison &&
             b.hessianAsymmetry<1.e-7 && (a.gradient-b.gradient).norm()<1.e-9,
             "H2 Hessian from analytical gradients.");
         s.restricted=false;
@@ -148,6 +167,9 @@ namespace {
         const auto a=Differentiate(s,x,r);
         require(a.gradientComparison->maximum<1.e-6 && a.hessianComparison->maximum<1.e-5 &&
             a.dipoleComparison->maximum<1.e-5,"Cartesian energy versus response derivatives.");
+        checkSensitivity(a.gradientSensitivity,a.gradientComparison->coarse,a.gradientComparison->fine);
+        checkSensitivity(a.hessianSensitivity,a.hessianComparison->coarse,a.hessianComparison->fine);
+        checkSensitivity(a.dipoleSensitivity,a.dipoleComparison->coarse,a.dipoleComparison->fine);
         Vector3d sum=Vector3d::Zero(), torque=Vector3d::Zero();
         const Eigen::Matrix3d rotation=Eigen::AngleAxisd(.83,Vector3d(1.,.2,.7).normalized()).toRotationMatrix();
         for (int i=0; i<x.size(); i+=3) {
@@ -161,6 +183,8 @@ namespace {
         s.useOrthonormalBasis=true;
         s.seedFromAnchor=true;
         auto b=Differentiate(s,x,r);
+        require(b.gradientSensitivity && !b.hessianSensitivity && !b.dipoleSensitivity,
+            "Step sensitivity reported for omitted derivatives.");
         require(std::abs(a.center.totalHartree-b.center.totalHartree)<1.e-8 &&
             b.gradientComparison->maximum<1.e-6,"Rigid motion, SCF metric or warm-start mismatch.");
         for (int i=0; i<x.size(); i+=3)
@@ -230,9 +254,23 @@ namespace {
         r.gradient=r.dipoleJacobian=Method::Numerical;
         reject([&]{Differentiate(h2,mp,r);});
         h2.allowReferenceDipole=true;
-        auto diff=Differentiate(h2,x,r);
-        require(diff.center.dipoleSource==DipoleSource::ReferenceHF &&
+        r.hessian=Method::Numerical;
+        reject([&]{MoleculeAt(h2,mp);});
+        auto diff=Differentiate(h2,mp,r);
+        require(diff.evaluations==73 && diff.center.dipoleSource==DipoleSource::ReferenceHF &&
             std::abs(diff.gradient[5]-.02844764653)>1.e-4,"MP2 missing at displaced points.");
+        // MP2 has no analytical comparison route. Check the diagnostics
+        // against independent full and half steps on the same reference.
+        r.extrapolate=true;
+        const auto both=Differentiate(h2,diff.center,r);
+        r.extrapolate=false;
+        r.step*=.5;
+        const auto half=Differentiate(h2,diff.center,r);
+        require(both.evaluations==144 && !both.gradientComparison && !both.hessianComparison &&
+            !both.dipoleComparison,"Step diagnostics repeated solves or assumed an analytical reference.");
+        checkSensitivity(both.gradientSensitivity,diff.gradient,half.gradient);
+        checkSensitivity(both.hessianSensitivity,diff.hessian,half.hessian);
+        checkSensitivity(both.dipoleSensitivity,diff.dipoleJacobian,half.dipoleJacobian);
         h2.method=PostHFMethod::FCI;
         auto ci=EvaluateSurface(h2,x);
         require(std::abs(ci.totalHartree+1.137275943617)<1.e-9 && ci.dipole.norm()<1.e-9 &&
@@ -291,6 +329,116 @@ namespace {
             std::abs(corrected.totalHartree-corrected.gapHartree-ground.totalHartree)<1.e-8 &&
             corrected.dipoleSource==DipoleSource::ParentCI && ground.dipoleSource==DipoleSource::ParentCI,
             "Ground and tracked excited SC-NEVPT2 surface corrections or dipole labels.");
+    }
+
+    void correlatedDipoles(const Chemistry::Basis& basis)
+    {
+        // Two electrons make CCSD exact. Use the independent FCI density
+        // for an off-axis polar ion, including the sign and nuclear term.
+        std::istringstream input("2\nHeH+\nHe .1 -.2 .3\nH .7 .6 1.5\n");
+        SurfaceSpec s;
+        s.molecule=ReadXYZ(input,basis,GeometryUnit::Bohr,1,1);
+        const auto x=CoordinatesBohr(s.molecule);
+        DerivativeRequest r;
+        r.gradient=Method::None;
+        r.dipoleJacobian=Method::Numerical;
+        s.method=PostHFMethod::FCI;
+        const auto exact=Differentiate(s,x,r);
+        s.dipoleMethod=DipoleMethod::FiniteField;
+        reject([&]{ ValidateDerivativeRequest(s,r); });
+        s.method=PostHFMethod::CCSD;
+        for (double step : {0.,-1.e-3,1.e-16,.1,std::numeric_limits<double>::quiet_NaN()}) {
+            s.fieldStep=step;
+            reject([&]{ EvaluateSurface(s,x); });
+        }
+        s.fieldStep=.002;
+        const auto cc=Differentiate(s,x,r);
+        const auto jacError=(cc.dipoleJacobian-exact.dipoleJacobian).norm();
+        const auto muError=(cc.center.dipole-exact.center.dipole).norm();
+        std::cout<<"CCSD field vs FCI density, dipole and Jacobian "<<muError<<" "<<jacError<<"\n";
+        require(cc.center.dipoleSource==DipoleSource::FiniteField &&
+            muError<2.e-6 && jacError<2.e-5 && std::abs(cc.center.totalHartree-exact.center.totalHartree)<1.e-8,
+            "Field derivatives of CCSD did not reproduce FCI.");
+        require(cc.evaluations==13 && cc.field.evaluations==13*12 && cc.field.minimumOverlap>.99 &&
+            cc.field.maxResidual<1.e-6 && cc.field.maximumChange>0. && cc.field.maximumChange<1.e-4 &&
+            s.molecule.ElectricField.Length()==0., "Missing field diagnostics or leaked applied field.");
+        s.fieldStep*=.5;
+        DerivativeRequest none;
+        none.gradient=Method::None;
+        reject([&]{MoleculeAt(s,cc.center);});
+        const auto smaller=Differentiate(s,cc.center,none);
+        require(smaller.evaluations==1 && smaller.field.evaluations==12 &&
+            smaller.field.maximumChange<.4*cc.center.field.maximumChange &&
+            (smaller.center.dipole-cc.center.dipole).norm()<1.e-6,"Field-step refinement or stale dipole.");
+        s.method=PostHFMethod::CCSD_T;
+        s.restricted=false;
+        s.addAsymmetry=false;
+        s.allowReferenceDipole=true;
+        const Vector3d shift(.14,-.27,.35);
+        VectorXd translated=x;
+        translated.head<3>()+=shift;
+        translated.tail<3>()+=shift;
+        const auto triples=EvaluateSurface(s,translated);
+        require(triples.dipoleSource==DipoleSource::FiniteField &&
+            (triples.dipole-exact.center.dipole-shift).norm()<2.e-6,
+            "UHF CCSD(T) dipole sign, origin dependence or parent fallback.");
+        s.dipoleMethod=DipoleMethod::RelaxedMP2;
+        reject([&]{ EvaluateSurface(s,x); });
+        s.method=PostHFMethod::MP2;
+        s.restricted=true;
+        const auto relaxed=Differentiate(s,x,r);
+        s.dipoleMethod=DipoleMethod::FiniteField;
+        s.allowReferenceDipole=false;
+        reject([&]{MoleculeAt(s,relaxed.center);});
+        r.hessian=Method::Numerical;
+        const auto field=Differentiate(s,relaxed.center,r);
+        require(relaxed.center.dipoleSource==DipoleSource::RelaxedMP2 && !relaxed.field.evaluations &&
+            field.evaluations==73 && field.field.evaluations==13*12 &&
+            (relaxed.center.dipole-field.center.dipole).norm()<2.e-6 &&
+            (relaxed.dipoleJacobian-field.dipoleJacobian).norm()<2.e-5 &&
+            std::abs(relaxed.center.totalHartree-field.center.totalHartree)<1.e-10,
+            "MP2 correlated dipole, numerical Jacobian or mixed displacement cost.");
+        s.dipoleMethod=DipoleMethod::Default;
+        s.allowReferenceDipole=true;
+        const auto parent=Differentiate(s,field.center,none);
+        require(parent.evaluations==1 && !parent.field.evaluations &&
+            parent.center.dipoleSource==DipoleSource::ReferenceHF &&
+            (parent.center.dipole-field.center.dipole).norm()>1.e-5,
+            "Changing to the parent HF dipole reused a stale correlated moment.");
+        s.dipoleMethod=DipoleMethod::FiniteField;
+        s.minimumOverlap=1.;
+        reject([&]{ EvaluateSurface(s,x); });
+        reject([&]{ Differentiate(s,field.center,none); });
+    }
+
+    void triplesDipole(SurfaceSpec lih)
+    {
+        // Unlike the two-electron case, LiH has a nonzero (T) contribution.
+        // Difference the correction alone with independently converged SCFs.
+        auto correction=[&](double field) {
+            auto m=lih.molecule;
+            m.ElectricField.Z=field;
+            RestrictedHartreeFock ref;
+            ref.normalIterAfterDIIS=0;
+            ref.Init(&m);
+            ref.Calculate();
+            require(ref.converged,"LiH field reference failed.");
+            SpinOrbitalCCSD cc(ref);
+            cc.solve();
+            return cc.triplesCorrection();
+        };
+        auto derivative=[&](double h) { return (correction(-h)-correction(h))/(2.*h); };
+        const double expected=(4.*derivative(.0002)-derivative(.0004))/3.;
+        lih.dipoleMethod=DipoleMethod::FiniteField;
+        lih.method=PostHFMethod::CCSD;
+        const auto x=CoordinatesBohr(lih.molecule);
+        const auto cc=EvaluateSurface(lih,x);
+        lih.method=PostHFMethod::CCSD_T;
+        const auto triples=EvaluateSurface(lih,x);
+        const double actual=triples.dipole.z()-cc.dipole.z();
+        std::cout<<"LiH triples dipole contribution "<<actual<<" vs "<<expected<<"\n";
+        require(std::abs(expected)>1.e-5 && std::abs(actual-expected)<2.e-8,
+            "The field dipole lost the triples contribution.");
     }
 
     void scalarSurface(SurfaceSpec s)
@@ -379,6 +527,8 @@ void runStructureTests(const std::filesystem::path& sto)
     checkCartesian(lih);
     checkCartesian(water);
     checkCorrelated(h2,lih);
+    correlatedDipoles(basis);
+    triplesDipole(lih);
     scalarSurface(h2);
     checkRollback(h2);
     for (double r : {1.,1.9}) {

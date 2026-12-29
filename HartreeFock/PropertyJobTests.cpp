@@ -23,9 +23,247 @@ namespace {
         const auto smooth=PresentProperties(data,profile);
         if (smooth.lines.size()!=1 || !smooth.plot.points.empty())
             throw std::runtime_error("Spurious broadened IR intensity for a dark band.");
+        profile.absoluteIR=true;
+        if(!PresentProperties(data,profile).plot.points.empty())
+            throw std::runtime_error("Changing harmonic units changed the IR noise cutoff.");
         profile.irNoiseFloor=0.;
         if(PresentProperties(data,profile).plot.points.empty())
             throw std::runtime_error("The raw IR display override had no effect.");
+    }
+
+    void correlatedIR(const Chemistry::Basis& basis) {
+        using namespace HartreeFock;
+        PropertyJob j;
+        std::istringstream input("2\nHeH+\nHe 0 0 0\nH 0 0 1.5\n");
+        j.surface.molecule=ReadXYZ(input,basis,GeometryUnit::Bohr,1,1);
+        j.surface.method=PostHFMethod::MP2;
+        j.surface.dipoleMethod=DipoleMethod::FiniteField;
+        j.task=PropertyTask::Energy;
+        const auto energy=PresentProperties(CalculateProperties(j),{});
+        if(energy.report.find("Field evaluations 12")==std::string::npos ||
+            energy.report.find("Field sensitivity")==std::string::npos)
+            throw std::runtime_error("Missing field-step diagnostics.");
+
+        j.task=PropertyTask::Infrared;
+        auto& d=j.derivatives;
+        d.gradient=d.hessian=d.dipoleJacobian=DerivativeMethod::Numerical;
+        const auto field=CalculateProperties(j);
+        const auto relative=PresentProperties(field,{});
+        PropertyDisplay display;
+        display.absoluteIR=true;
+        const auto absolute=PresentProperties(field,display);
+        j.surface.dipoleMethod=DipoleMethod::RelaxedMP2;
+        const auto relaxed=PresentProperties(CalculateProperties(j),display);
+        if(field.derivatives->field.evaluations!=156 || field.optimization->point.field.evaluations!=12 ||
+            relative.lines.size()!=1 || absolute.lines.size()!=1 || relaxed.lines.size()!=1 ||
+            relative.ordinate!="IR intensity (relative)" || absolute.ordinate!="IR intensity (km/mol)" ||
+            absolute.report.find("IR intensity (km/mol)")==std::string::npos ||
+            relaxed.report.find("Relaxed MP2")==std::string::npos ||
+            relative.lines[0].energyHartree!=absolute.lines[0].energyHartree ||
+            !(absolute.lines[0].weight>0.) ||
+            std::abs(absolute.lines[0].weight/relative.lines[0].weight-IRKmPerMolFactor)>1.e-7 ||
+            std::abs(absolute.lines[0].weight/relaxed.lines[0].weight-1.)>1.e-4)
+            throw std::runtime_error("MP2 harmonic IR, unit replot or field evaluation count.");
+
+        j.task=PropertyTask::RadialIR;
+        j.radiiBohr=Eigen::VectorXd::LinSpaced(51,.5,4.);
+        j.levels=2;
+        j.maxJ=0;
+        const auto radial=CalculateProperties(j);
+        j.surface.dipoleMethod=DipoleMethod::FiniteField;
+        const auto scan=CalculateProperties(j);
+        const auto plot=PresentProperties(scan,display);
+        if(scan.curve->approximateDipole || radial.curve->approximateDipole ||
+            scan.curve->field.evaluations!=51*12 || plot.ordinate!="Radial IR (relative)" ||
+            plot.report.find("Finite-field")==std::string::npos ||
+            PresentProperties(radial,{}).report.find("Relaxed MP2")==std::string::npos ||
+            (scan.curve->permanentDipole-radial.curve->permanentDipole).cwiseAbs().maxCoeff()>2.e-5)
+            throw std::runtime_error("Correlated radial dipoles or units.");
+    }
+
+    void radialIRReplot(const Chemistry::Basis& basis) {
+        using namespace HartreeFock;
+        // Saved hydrogen fluoride 6-31+G** CCSD energies and RHF dipoles
+        // from spectrum_comparison/hf-ccsd-curve.csv. No electronic solves.
+        PropertyResult saved;
+        auto& job=saved.job;
+        job.task=PropertyTask::RadialIR;
+        job.levels=2;
+        job.maxJ=1;
+        job.surface.method=PostHFMethod::CCSD;
+        std::istringstream input("2\nHF\nH 0 0 0\nF 0 0 1.76\n");
+        job.surface.molecule=saved.geometry=ReadXYZ(input,basis,GeometryUnit::Bohr);
+        auto& curve=saved.curve.emplace();
+        curve.radiiBohr=Eigen::VectorXd::LinSpaced(31,1.,2.9);
+        curve.stateOverlap=Eigen::VectorXd::Ones(31);
+        curve.approximateDipole=true;
+        const auto m=IsotopeMasses(saved.geometry);
+        curve.reducedMass=ElectronMassesPerU*m[0]*m[1]/m.sum();
+        curve.lowerHartree.resize(31);
+        curve.lowerHartree<<
+            -99.652294564559867,-99.798732256576727,-99.911380167608016,-99.997743957270345,
+            -100.06354534603973,-100.11318858209016,-100.15009452238898,-100.17694142815961,
+            -100.19584022804769,-100.2084634157694,-100.21614073350062,-100.21993096779224,
+            -100.22067680989228,-100.21904797373668,-100.21557610916268,-100.21068354016363,
+            -100.20470679859817,-100.19791547124153,-100.19052686638418,-100.18271715014141,
+            -100.17462969288732,-100.16638133653011,-100.1580671821681,-100.14976434642777,
+            -100.14153500067151,-100.13342889489671,-100.12548549226511,-100.11773578884799,
+            -100.11020386380879,-100.10290818899888,-100.09586271926366;
+        curve.permanentDipole.resize(31);
+        curve.permanentDipole<<
+            -0.52914928990115895,-0.55071836729923984,-0.57330867418793141,-0.59673399028402085,
+            -0.62083088856392299,-0.64546435399251179,-0.67052491939113434,-0.69592511720345696,
+            -0.72159750163917069,-0.74749339196970244,-0.77358068407875868,-0.79983988086503621,
+            -0.82625889813671116,-0.85282813987371442,-0.87953724013762058,-0.90637400651944611,
+            -0.93332518934223963,-0.96037824162831875,-0.98752325562347343,-1.0147545280508123,
+            -1.0420714974564318,-1.0694790115362462,-1.0969870078446438,-1.1246097498948477,
+            -1.1523647761856595,-1.18027170904901,-1.2083510445821588,-1.23662301240879,
+            -1.2651065610573535,-1.2938184963120443,-1.3227727791259793;
+        PropertyDisplay d;
+        d.temperatureK=373.15;
+        const auto small=PresentProperties(saved,d);
+        if(!small.radialIR || !small.radialCutoffWarning || small.lines.size()!=3 ||
+            small.radialIR->nextJRatio<1. || small.report.find("Warning: population cutoff")==std::string::npos)
+            throw std::runtime_error("Truncated HF band passed the population check");
+        d.maxJ=13;
+        const auto wide=PresentProperties(saved,d);
+        if(!wide.radialIR || wide.radialIR->nextJRatio>1.e-5 || wide.lines.size()!=27 ||
+            wide.report.find("Warning: population cutoff")!=std::string::npos ||
+            std::abs(wide.lines[0].energyHartree*Spectral::wavenumberPerHartree-4008.46721294)>1.e-6 ||
+            std::abs(wide.lines[0].weight/7.18352030632411e-6-1.)>1.e-7 ||
+            std::abs(small.lines[0].weight/wide.lines[0].weight-3.69677449736)>1.e-7)
+            throw std::runtime_error("Saved HF radial J replot changed the reference band");
+        // Independent sine-DVR eigvalsh + least squares on the saved CCSD
+        // curve. The R(13) line requires the fit to include J=14.
+        d.radialModel=RadialModel::Compare;
+        const auto compared=PresentProperties(saved,d);
+        d.radialModel=RadialModel::Fitted;
+        const auto fitted=PresentProperties(saved,d);
+        if(wide.radialFit || !compared.radialFit || !fitted.radialFit ||
+            compared.lines.size()!=wide.lines.size() || fitted.lines.size()!=wide.lines.size() ||
+            compared.report.find("DVR line positions")==std::string::npos ||
+            fitted.report.find("Fitted line positions")==std::string::npos ||
+            fitted.report.find("Maximum line |fit - DVR|")==std::string::npos)
+            throw std::runtime_error("Missing radial fit data or comparison report");
+        const auto& fit=*compared.radialFit;
+        if(fit.maxJ!=14 || fit.levels.size()!=2 ||
+            std::abs(fit.levels[1].originCm-3969.52580217)>1.e-6 ||
+            std::abs(fit.levels[0].bCm-20.23855265)>1.e-7 ||
+            std::abs(fit.levels[1].bCm-19.47222149)>1.e-7 ||
+            std::abs(fit.levels[0].dCm-.00197361)>1.e-8 ||
+            std::abs(fit.levels[1].dCm-.00191584)>1.e-8)
+            throw std::runtime_error("HF effective spectroscopic constants differ from independent fit");
+        // Feed the same terms to the harmonic rotor to test the branch
+        // assignments independently of the radial line-position evaluator.
+        NormalModes fundamental;
+        fundamental.rotor=Rotor::Linear;
+        fundamental.modes=Eigen::VectorXd::Unit(6,0);
+        fundamental.frequenciesCm=Eigen::VectorXd::Constant(1,fit.levels[1].originCm);
+        fundamental.dipoleDerivatives=Eigen::Vector3d::UnitX();
+        fundamental.intensities=Eigen::VectorXd::Ones(1);
+        auto constants=[](const RadialFitLevel& v) {
+            return RotorState{Eigen::Vector3d(0.,v.bCm,v.bCm),v.dCm};
+        };
+        RotorModel model;
+        model.lower=constants(fit.levels[0]);
+        model.band.upper=constants(fit.levels[1]);
+        model.maxLowerJ=fit.maxJ-1;
+        const auto band=RotationalBands(fundamental,d.temperatureK,nullptr,1.,1.,IRIntensityUnit::Relative,model);
+        if(band.size()!=wide.lines.size()) throw std::runtime_error("Missing fitted HF branches");
+        double maximum=0.;
+        for(size_t i=0;i<wide.lines.size();++i) {
+            const auto& exact=wide.lines[i];
+            const auto& line=fitted.lines[i];
+            if(std::abs(band[i].wavenumberCm-line.energyHartree*Spectral::wavenumberPerHartree)>1.e-8 ||
+                exact.energyHartree!=compared.lines[i].energyHartree ||
+                exact.weight!=compared.lines[i].weight || exact.weight!=line.weight)
+                throw std::runtime_error("Fitting changed the DVR comparison or integrated weights");
+            maximum=(std::max)(maximum,std::abs(line.energyHartree-exact.energyHartree)*Spectral::wavenumberPerHartree);
+        }
+        std::cout<<"HF fit, maximum line discrepancy through lower J=13 "<<maximum<<" cm^-1\n";
+        if(std::abs(maximum-.08355926)>1.e-6)
+            throw std::runtime_error("HF fitted lines did not reproduce the reference residual");
+        // The fit range follows the requested cutoff, even for cold spectra.
+        d.temperatureK=0.;
+        d.maxJ=6;
+        const auto cold=PresentProperties(saved,d);
+        if(cold.lines.size()!=1 || cold.radialFit->maxJ!=7 ||
+            std::abs(cold.radialFit->levels[0].bCm-20.24080075)>1.e-7 ||
+            std::abs(cold.lines.front().energyHartree*Spectral::wavenumberPerHartree-
+                cold.radialFit->transitionCm(0,1,0,1))>1.e-8)
+            throw std::runtime_error("Replot failed to refit the requested range at zero temperature");
+        d.massesU=m;
+        d.massesU[0]*=2.;
+        const auto heavy=PresentProperties(saved,d);
+        if(!(heavy.radialFit->levels[0].bCm<.6*cold.radialFit->levels[0].bCm))
+            throw std::runtime_error("Radial fit reused stale isotope constants");
+        d.massesU.resize(0);
+        d.radialModel=RadialModel::DVR;
+        d.levels=3;
+        d.populatedLevels=2;
+        d.temperatureK=1800.;
+        d.maxJ=2;
+        d.evenSpinWeight=0.;
+        const auto hot=PresentProperties(saved,d);
+        if(hot.lines.size()!=6 || hot.report.find("1,1   2,0")==std::string::npos ||
+           hot.report.find("0,0   1,1")!=std::string::npos || job.levels!=2 || job.maxJ!=1)
+            throw std::runtime_error("Radial replot ignored hot levels, spin weights or modified the source");
+        d.levels=2;
+        bool rejected=false;
+        try { PresentProperties(saved,d); }
+        catch(const std::invalid_argument&) { rejected=true; }
+        if(!rejected) throw std::runtime_error("Accepted populated level count equal to the full count");
+        d={};
+        d.temperatureK=373.15;
+        if(PresentProperties(saved,d).report!=small.report)
+            throw std::runtime_error("Failed replot mutated the saved potential");
+    }
+
+    void waterIR(const Chemistry::Basis& basis) {
+        using namespace HartreeFock;
+        PropertyJob j;
+        j.task=PropertyTask::Infrared;
+        std::istringstream xyz("3\nH2O\nO 0 0 0\nH 1.4 1.1 0\nH -1.4 1.1 0\n");
+        j.surface.molecule=ReadXYZ(xyz,basis,GeometryUnit::Bohr);
+        j.derivatives.hessian=j.derivatives.dipoleJacobian=DerivativeMethod::Analytical;
+        const auto water=CalculateProperties(j);
+        const auto sticks=PresentProperties(water,{});
+        PropertyDisplay d;
+        d.resolveRotation=true;
+        d.evenSpinWeight=0.;
+        const auto odd=PresentProperties(water,d);
+        if(sticks.lines.size()!=3 || odd.lines.empty() ||
+            odd.report.find("C2 exchange about axis b")==std::string::npos ||
+            odd.report.find("   R   0,")!=std::string::npos ||
+            odd.report.find("   R   1,")==std::string::npos)
+            throw std::runtime_error("Water C2 exchange or odd-only lower state missing");
+        d.temperatureK=40.;
+        d.evenSpinWeight=1.;
+        d.oddSpinWeight=3.;
+        const auto warm=PresentProperties(water,d);
+        double sum=0., reference=0.;
+        for(const auto& line:warm.lines) sum+=line.weight;
+        for(const auto& line:sticks.lines) reference+=line.weight;
+        if(!(reference>0.) || !(std::abs(sum/reference-1.)<1.e-9))
+            throw std::runtime_error("Water spin weighting changed the integrated harmonic intensity");
+        d.rotor.maxLowerJ=4;
+        d.rotor.bands[0].upper.constantsCm=Eigen::Vector3d(27.,14.,9.);
+        d.rotor.bands[0].upper.distortionCm=.0004;
+        const auto effective=PresentProperties(water,d);
+        if(effective.report.find("Upper mode 1")==std::string::npos ||
+            effective.report.find("Maximum lower J 4")==std::string::npos ||
+            effective.report.find("   R   5,")!=std::string::npos ||
+            effective.report.find("C2 exchange about axis b")==std::string::npos ||
+            effective.lines.empty() || effective.lines.front().energyHartree==warm.lines.front().energyHartree)
+            throw std::runtime_error("Effective top parameters or J cutoff ignored on a saved water spectrum");
+        d.rotor={};
+        if(PresentProperties(water,d).report!=warm.report)
+            throw std::runtime_error("Resetting top parameters did not restore the rigid calculation");
+        d.massesU=IsotopeMasses(water.geometry);
+        d.massesU[1]=2.01410177812;
+        try { PresentProperties(water,d); }
+        catch(const std::invalid_argument&) { return; }
+        throw std::runtime_error("HDO accepted the H2O spin statistics");
     }
 
     void radialEmission(const Chemistry::Basis& basis) {
@@ -72,6 +310,73 @@ namespace {
             catch(const std::invalid_argument&) { continue; }
             throw std::runtime_error("Accepted zero upper levels on a replot");
         }
+    }
+
+    void waterAnharmonic(const Chemistry::Basis& basis) {
+        using namespace HartreeFock;
+        std::istringstream input("3\nH2O\nO 0 0 0\nH 1.4 1.1 0\nH -1.4 1.1 0\n");
+        PropertyJob j;
+        j.task=PropertyTask::AnharmonicIR;
+        j.surface.molecule=ReadXYZ(input,basis,GeometryUnit::Bohr);
+        j.derivatives.hessian=j.derivatives.dipoleJacobian=DerivativeMethod::Analytical;
+        auto raw=CalculateProperties(j);
+        if(!raw.forceField || raw.forceField->evaluations!=18 || !raw.optimization->converged)
+            throw std::runtime_error("Missing optimized water force field");
+        raw.job.surface.maxIterations=0; // Every subsequent spectrum must use the saved field.
+        PropertyDisplay d;
+        auto reject=[&] {
+            try { PresentProperties(raw,d); }
+            catch(const std::invalid_argument&) { return; }
+            catch(const std::length_error&) { return; }
+            throw std::runtime_error("Invalid anharmonic replot succeeded");
+        };
+        d.anharmonic.basisQuanta=16;
+        reject();
+        d.anharmonic.basisQuanta=4;
+        d.resolveRotation=true;
+        reject();
+        d.resolveRotation=false;
+        d.massesU=IsotopeMasses(raw.geometry);
+        d.massesU[1]*=2.;
+        reject();
+        d.massesU=IsotopeMasses(raw.geometry);
+        const auto cold=PresentProperties(raw,d);
+        if(!cold.anharmonic || cold.anharmonic->levels.size()!=35 || cold.lines.size()<6 ||
+           cold.plot.points.empty() || cold.report.find("Hot band")!=std::string::npos)
+            throw std::runtime_error("Missing cold water anharmonic spectrum");
+        for(const auto* label:{"Harmonic reference","Anharmonic IR","VPT2","Fundamental","Overtone",
+                               "Combination","Active-mode ZPE","Normal-coordinate derivatives","1,2,3,3"})
+            if(cold.report.find(label)==std::string::npos)
+                throw std::runtime_error(std::string("Anharmonic report missing ")+label);
+        const auto& levels=cold.anharmonic->levels;
+        const double bend=levels[1].energyCm-levels[0].energyCm;
+        const double harmonic=raw.forceField->frequenciesCm[0];
+        if(!(bend>.8*harmonic && bend<harmonic-1.))
+            throw std::runtime_error("Water bend should shift below the harmonic frequency");
+        d.absoluteIR=true;
+        const auto absolute=PresentProperties(raw,d);
+        if(absolute.ordinate!="IR intensity (km/mol)" || absolute.lines.size()!=cold.lines.size())
+            throw std::runtime_error("Anharmonic intensity unit label or line count");
+        for(size_t i=0;i<cold.lines.size();++i)
+            if(absolute.lines[i].energyHartree!=cold.lines[i].energyHartree ||
+               absolute.lines[i].weight!=cold.lines[i].weight*IRKmPerMolFactor)
+                throw std::runtime_error("Anharmonic integrated intensity conversion");
+        d.irNoiseFloor=1.;
+        if(!PresentProperties(raw,d).plot.points.empty())
+            throw std::runtime_error("Anharmonic noise floor in relative units");
+        d.irNoiseFloor=0.;
+        d.temperatureK=900.;
+        d.anharmonic.method=AnharmonicMethod::VCI;
+        d.anharmonic.maxQuanta=3;
+        d.anharmonic.populatedQuanta=2;
+        d.profile=Spectral::ElectronicSpectrum::LineShape::Gaussian;
+        const auto warm=PresentProperties(raw,d);
+        if(warm.report.find("VCI")==std::string::npos || warm.report.find("Hot band")==std::string::npos ||
+           warm.lines.size()<=cold.lines.size() || warm.plot.points.empty() ||
+           warm.anharmonic->levels[0].population>=1. || warm.anharmonic->levels[0].energyCm==levels[0].energyCm)
+            throw std::runtime_error("Thermal VCI replot of the saved anharmonic field");
+        std::cout<<"Water harmonic / VPT2 / VCI bend (cm^-1) "<<harmonic<<"  "<<bend<<"  "
+                 <<warm.anharmonic->levels[1].energyCm-warm.anharmonic->levels[0].energyCm<<'\n';
     }
 
     void waterBands(const Chemistry::Basis& basis) {
@@ -213,6 +518,38 @@ namespace {
         }
     }
 
+    void weakFirstOvertone(const Chemistry::Basis& basis) {
+        using namespace HartreeFock;
+        // A nearly symmetric oscillator with an odd dipole has a weak 0->2
+        // line and a bright 0->3 line. A one-level probe misses the latter.
+        PropertyResult saved;
+        auto& job=saved.job;
+        job.task=PropertyTask::RadialIR;
+        job.levels=2;
+        job.maxJ=0;
+        job.massesU=Eigen::Vector2d::Constant(2000./ElectronMassesPerU);
+        std::istringstream input("2\nModel\nH 0 0 0\nF 0 0 4\n");
+        job.surface.molecule=saved.geometry=ReadXYZ(input,basis,GeometryUnit::Bohr);
+        auto& c=saved.curve.emplace();
+        c.reducedMass=1000.;
+        c.radiiBohr=Eigen::VectorXd::LinSpaced(61,1.,7.);
+        const auto x=c.radiiBohr.array()-4.;
+        c.lowerHartree=.05*x.square();
+        c.permanentDipole=x+x.cube();
+        c.stateOverlap=Eigen::VectorXd::Ones(x.size());
+        const auto small=PresentProperties(saved,{});
+        PropertyDisplay d;
+        d.levels=4;
+        const auto larger=PresentProperties(saved,d);
+        const auto& check=*small.radialIR;
+        if(small.lines.size()!=1 || larger.lines.size()!=3 || !small.radialCutoffWarning ||
+           !check.secondLevelWeight || !check.levelCheckComplete ||
+           check.nextLevelWeight>=.001*check.includedWeight || *check.secondLevelWeight<=.01*check.includedWeight ||
+           std::abs(larger.lines[2].weight-*check.secondLevelWeight)>1.e-14 ||
+           small.report.find("Warning: next two final levels")==std::string::npos)
+            throw std::runtime_error("A weak first overtone hid a bright omitted radial band");
+    }
+
     void ionicReplot(const Chemistry::Basis& basis) {
         using namespace HartreeFock;
         PropertyJob job;
@@ -235,6 +572,9 @@ namespace {
         // distinguishes a mass swap from leaving the old origin in place.
         ion.curve->permanentDipole+=r/12.;
         const auto a=PresentProperties(ion,{});
+        if(a.report.find("electronic term unverified")==std::string::npos ||
+           a.report.find("Spin-free Sigma")==std::string::npos)
+            throw std::runtime_error("Missing open-shell radial model warning");
         PropertyDisplay swap;
         swap.massesU=Eigen::Vector2d(2.,1.);
         const auto b=PresentProperties(ion,swap);
@@ -250,6 +590,9 @@ void runPropertyTests(const std::filesystem::path& sto) {
     Chemistry::Basis basis;
     basis.Load(sto.string());
     darkBand(basis);
+    correlatedIR(basis);
+    radialIRReplot(basis);
+    waterIR(basis);
     PropertyJob job;
     auto& spec=job.surface;
     std::istringstream input("2\nLiH\nLi 0 0 0\nH 0 0 3\n");
@@ -290,6 +633,15 @@ void runPropertyTests(const std::filesystem::path& sto) {
     if(rotational.plot.points.size()<4 || rotational.report.find("   R   0,")==std::string::npos ||
         rotational.report.find("   P   1,")==std::string::npos)
         throw std::runtime_error("Missing rotational structure");
+    display.absoluteIR=true;
+    const auto absolute=PresentProperties(ir,display);
+    if(absolute.lines.size()!=rotational.lines.size() || absolute.ordinate!="IR intensity (km/mol)")
+        throw std::runtime_error("Missing rotational structure in km/mol.");
+    for(size_t i=0;i<absolute.lines.size();++i)
+        if(absolute.lines[i].energyHartree!=rotational.lines[i].energyHartree ||
+            std::abs(absolute.lines[i].weight-rotational.lines[i].weight*IRKmPerMolFactor)>1.e-10)
+            throw std::runtime_error("Rotational replot changed a frequency or mis-scaled a line.");
+    display.absoluteIR=false;
     display.stickThreshold=1.e10;
     const auto hidden=PresentProperties(ir,display);
     if(!hidden.plot.points.empty() || hidden.lines.size()!=rotational.lines.size())
@@ -329,9 +681,11 @@ void runPropertyTests(const std::filesystem::path& sto) {
     if(pt.report.find("SC-NEVPT2")==std::string::npos ||
         pt.report.find("uncorrected CI parent")==std::string::npos)
         throw std::runtime_error("Missing corrected CI energy or parent dipole labels");
+    weakFirstOvertone(basis);
     ionicReplot(basis);
     radialEmission(basis);
     isotopeRelaxation(basis);
+    waterAnharmonic(basis);
     waterBands(basis);
     std::atomic_bool cancel{true};
     try { CalculateProperties(job,&cancel); }

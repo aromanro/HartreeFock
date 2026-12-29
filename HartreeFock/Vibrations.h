@@ -2,9 +2,9 @@
 
 #include "HartreeFockEigenABI.h"
 #include "ElectronicSpectrum.h"
+#include "EnergySurface.h"
+#include <map>
 #include <optional>
-
-namespace Systems { class Molecule; }
 
 namespace HartreeFock {
     // One mass in unified atomic mass units per atom in molecule order.
@@ -12,11 +12,18 @@ namespace HartreeFock {
     Eigen::VectorXd IsotopeMasses(const Systems::Molecule& molecule);
 
     enum class Rotor { Atom, Linear, Spherical, Prolate, Oblate, Asymmetric };
+    enum class IRIntensityUnit { Relative, KmPerMol };
+
+    // d(mu)/dQ is in e/sqrt(m_e). The integrated harmonic intensity is
+    // pi N_A r_e / 3 times its squared norm in m/mol, with r_e the classical
+    // electron radius (CODATA 2022). Convert metres to kilometres once here.
+    inline constexpr double IRKmPerMolFactor =
+        3.14159265358979323846 * 6.02214076e23 * 2.8179403205e-15 / 3000.;
 
     struct NormalModes {
         Eigen::VectorXd massesU, frequenciesCm, intensities;
         // Columns are unit mass-weighted displacements L, M^(-1/2)L and d(mu)/dQ.
-        // Negative wavenumbers denote imaginary modes. Intensities are relative.
+        // Negative wavenumbers denote imaginary modes. Relative intensities are |d(mu)/dQ|^2.
         Eigen::MatrixXd modes, cartesianModes, dipoleDerivatives;
         int rigidRank = 0, imaginary = 0, marginal = 0;
         double zpeHartree = 0.; // sum over positive modes only
@@ -26,6 +33,11 @@ namespace HartreeFock {
         Eigen::Vector3d moments = Eigen::Vector3d::Zero(); // electron mass times bohr squared
         Eigen::Matrix3d axes = Eigen::Matrix3d::Identity(); // ascending moment
         Eigen::Vector3d rotationalCm = Eigen::Vector3d::Zero(); // zero on a missing axis
+        // Principal axis a,b,c (0,1,2) of a unique C2 exchange of two equivalent
+        // nuclei in an asymmetric top. -1 if unavailable or ambiguous.
+        int exchangeAxis = -1;
+        // Like intensities, empty when the dipole Jacobian was not supplied.
+        Eigen::VectorXd intensitiesKmPerMol;
     };
 
     // The Hessian and optional 3 x 3N dipole Jacobian must refer to the same
@@ -37,20 +49,54 @@ namespace HartreeFock {
     struct RotationalLine {
         int mode, lowerJ, upperJ, lowerSublevel, upperSublevel;
         double wavenumberCm, weight;
+        int exchangeParity = 0; // lower state +1 even/symmetric, -1 odd/antisymmetric, 0 unassigned
+        int upperParity = 0; // linear |l|=1 only, +1 e (P/R), -1 f (Q)
+        int lowerK = 0, upperK = 0; // signed axial projections for the Coriolis model
+    };
+
+    struct RotorState {
+        // Linear (0,B,B) or principal (A,B,C) in cm^-1. An absent lower
+        // value uses equilibrium constants. An absent upper uses the lower.
+        std::optional<Eigen::Vector3d> constantsCm;
+        double distortionCm = 0.; // isotropic quartic D, independent for each state
+    };
+    struct RotorBand {
+        RotorState upper;
+        double doublingCm = 0.; // linear perpendicular band, f - e = q J(J+1)
+        double zeta = 0.; // dimensionless axial Coriolis constant for symmetric tops
+    };
+    struct RotorModel {
+        RotorState lower;
+        RotorBand band; // default upper state
+        std::map<int,RotorBand> bands; // full overrides indexed by zero-based mode
+        std::optional<int> maxLowerJ; // absent selects a thermal cutoff
+        bool custom() const {
+            return lower.constantsCm || lower.distortionCm || band.upper.constantsCm ||
+                band.upper.distortionCm || band.doublingCm || band.zeta || maxLowerJ || !bands.empty();
+        }
+        bool usesCoriolis(std::size_t modeCount) const {
+            if (band.zeta && bands.size()<modeCount) return true;
+            for (const auto& entry:bands) if (entry.second.zeta) return true;
+            return false;
+        }
     };
 
     // The sublevel indices are energy ordered in each J block for tops.
     // A linear rotor has lower |l|=0 and upper |l|=0 or 1 as its indices.
-    // The two spin weights refer to even/odd J of a linear lower state.
+    // Relative nuclear spin weights for even/odd J of a linear lower state,
+    // or symmetric/antisymmetric rotational states under a supported C2 exchange.
+    // They exclude the magnetic degeneracy, which is already included here.
+    // The chosen unit applies to integrated line weights, including sublevels.
     std::vector<RotationalLine> RotationalBands(const NormalModes& modes, double temperatureK,
-        const std::atomic_bool* cancel = nullptr, double evenSpinWeight = 1., double oddSpinWeight = 1.);
+        const std::atomic_bool* cancel = nullptr, double evenSpinWeight = 1., double oddSpinWeight = 1.,
+        IRIntensityUnit unit = IRIntensityUnit::Relative, const RotorModel& model = {});
 
     // Negative temperature selects unresolved fundamentals. For resolved bands
-    // use Kelvin, equal upper/lower rotational constants and equal spin weights.
+    // use Kelvin and equal spin weights. The default rotor is rigid.
     std::vector<Spectral::WeightedLine> InfraredLines(const NormalModes& modes,
-        double temperatureK = -1., const std::atomic_bool* cancel = nullptr);
+        double temperatureK = -1., const std::atomic_bool* cancel = nullptr,
+        IRIntensityUnit unit = IRIntensityUnit::Relative, const RotorModel& model = {});
 
-    struct SurfaceSpec;
     struct DiatomicCurve {
         Eigen::VectorXd radiiBohr, lowerHartree, upperHartree, stateOverlap;
         double reducedMass = 0.; // electron masses
@@ -62,6 +108,7 @@ namespace HartreeFock {
         Eigen::MatrixXd transitionDipole;
         Eigen::VectorXi matchedRoots;
         Eigen::VectorXd lowerSpinSquared, upperSpinSquared;
+        FieldDiagnostics field;
     };
     DiatomicCurve ScanDiatomic(const SurfaceSpec&, const Eigen::VectorXd& radiiBohr,
         const std::atomic_bool* cancel = nullptr, const Eigen::VectorXd& massesU = {});
@@ -83,11 +130,35 @@ namespace HartreeFock {
         int lowerV, upperV, lowerJ, upperJ;
         double energyHartree, dipoleStrength, weight;
     };
+    // Low-J expansion G(v)-G(0) + B_v X - D_v X^2, X = J(J+1).
+    struct RadialFitLevel {
+        double originCm = 0., bCm = 0., dCm = 0., rmsCm = 0., maxErrorCm = 0.;
+        double termCm(int J) const;
+    };
+    struct RadialFit {
+        int maxJ = 0; // highest included shell, including upper states
+        std::vector<RadialFitLevel> levels;
+        double transitionCm(int lowerV, int upperV, int lowerJ, int upperJ) const;
+    };
+    RadialFit FitRadialConstants(const DiatomicCurve&, double reducedMass, int levels, int maxJ,
+        const std::atomic_bool* cancel = nullptr);
+    // Changes on extending a finite calculation, not bounds on the full tail.
+    // Ratios use the included partition sum. Weight includes both branches.
+    struct RadialDiagnostics {
+        double nextJRatio = 0., nextVRatio = 0.; // next two J shells, next lower v
+        double nextLevelWeight = 0., includedWeight = 0.; // first omitted final v, included lines
+        bool jCheckComplete = true, levelCheckComplete = true;
+        // The first omitted overtone can be dark. Check the following one
+        // too when the DVR resolves it on every contributing branch.
+        std::optional<double> secondLevelWeight;
+    };
     // Lower levels through maxLowerJ and populatedLevels-1 form the thermal
     // ensemble. Increase both until the spectrum converges. Includes overtones.
+    // An optional fit reuses the DVR solves from J=0 through maxLowerJ+1.
     std::vector<RadialTransition> RadialInfrared(const DiatomicCurve&, double reducedMass,
         int levels, int populatedLevels, int maxLowerJ, double temperatureK,
-        const std::atomic_bool* cancel = nullptr);
+        const std::atomic_bool* cancel = nullptr, double evenSpinWeight = 1.,
+        double oddSpinWeight = 1., RadialDiagnostics* diagnostics = nullptr, RadialFit* fit = nullptr);
     // For J=0 on both electronic surfaces, return radial band origins without
     // rotational resolution. A one-row moment is the Condon approximation.
     // Upper populations are supplied per level, defaulting to pure v'=0.

@@ -58,8 +58,14 @@
     <ClCompile Include="HFDerivativeTests.cpp" />
     <ClCompile Include="RelativityTests.cpp" />
     <ClCompile Include="VibrationTests.cpp" />
+    <ClCompile Include="RotorSpinTests.cpp" />
+    <ClCompile Include="RotorModelTests.cpp" />
+    <ClCompile Include="RadialFitTests.cpp" />
+    <ClCompile Include="AnharmonicTests.cpp" />
+    <ClCompile Include="AnharmonicFieldTests.cpp" />
     <ClCompile Include="EmissionTests.cpp" />
     <ClCompile Include="StructureTests.cpp" />
+    <ClCompile Include="MP2DipoleTests.cpp" />
     <ClCompile Include="PropertyJobTests.cpp" />
     <ClCompile Include="PhosphorescenceTests.cpp" />
     <ClCompile Include="NumericsBoundaryTests.cpp" />

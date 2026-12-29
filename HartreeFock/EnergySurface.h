@@ -14,6 +14,7 @@
 
 namespace HartreeFock {
     enum class GeometryUnit { Bohr, Angstrom };
+    enum class DipoleMethod { Default, FiniteField, RelaxedMP2 };
     Systems::Molecule ReadXYZ(std::istream& xyz, const Chemistry::Basis&, GeometryUnit,
         unsigned alphaElectrons = 0, unsigned betaElectrons = 0);
 
@@ -32,9 +33,17 @@ namespace HartreeFock {
         CIScanQuantity quantity = CIScanQuantity::GroundTotal; // only for CI
         bool scalarCorrection = false;
         bool allowReferenceDipole = false; // opt in to HF/parent dipoles on corrected surfaces
+        DipoleMethod dipoleMethod = DipoleMethod::Default; // explicit correlated model takes precedence
+        double fieldStep = .001; // atomic units, independent of the Cartesian step
     };
 
-    enum class DipoleSource { Unavailable, HF, CI, ReferenceHF, ParentCI };
+    enum class DipoleSource { Unavailable, HF, CI, ReferenceHF, ParentCI, FiniteField, RelaxedMP2 };
+    struct FieldDiagnostics {
+        std::size_t evaluations = 0; // additional field solves, separate from geometry evaluations
+        double maximumChange = 0.; // largest |mu(F/2) - mu(F)| component in au
+        double minimumOverlap = 1., maxResidual = 0.;
+        void include(const FieldDiagnostics&);
+    };
     struct SurfaceAnchor;
     struct SurfacePoint {
         Eigen::VectorXd coordinates;
@@ -50,11 +59,13 @@ namespace HartreeFock {
         DipoleSource dipoleSource = DipoleSource::Unavailable;
         // A trial never mutates its parent. Commit by retaining the returned point.
         std::shared_ptr<const SurfaceAnchor> anchor;
+        FieldDiagnostics field;
     };
 
     Eigen::VectorXd CoordinatesBohr(const Systems::Molecule&);
     Systems::Molecule MoleculeAt(const SurfaceSpec&, const Eigen::VectorXd& coordinates);
-    // Verify atom order, basis, spin populations and state against a retained solution.
+    // Verify atom order, basis, spin populations, state and dipole settings
+    // against a retained solution. Differentiate can refresh changed dipoles.
     Systems::Molecule MoleculeAt(const SurfaceSpec&, const SurfacePoint&);
     SurfacePoint EvaluateSurface(const SurfaceSpec&, const Eigen::VectorXd& coordinates,
         const SurfacePoint* anchor = nullptr, const std::atomic_bool* cancel = nullptr);
@@ -80,6 +91,11 @@ namespace HartreeFock {
         double maximum = 0., rms = 0.;
         Eigen::Index row = 0, column = 0;
     };
+    struct StepSensitivity {
+        // Absolute maximum and RMS of D(h/2) - D(h) in the derivative's
+        // native units, before Richardson extrapolation or symmetrization.
+        double maximum = 0., rms = 0.;
+    };
     struct DerivativeResult {
         SurfacePoint center;
         Eigen::VectorXd gradient;
@@ -89,6 +105,9 @@ namespace HartreeFock {
         double step = 0., hessianAsymmetry = 0., maxResidual = 0.;
         double minimumStateOverlap = 1.; // includes all accepted stencil points
         std::size_t evaluations = 0; // includes any center solve done by this call
+        // Present only for quantities evaluated numerically at both steps.
+        std::optional<StepSensitivity> gradientSensitivity, hessianSensitivity, dipoleSensitivity;
+        FieldDiagnostics field; // center and dipole stencil
     };
     DerivativeResult Differentiate(const SurfaceSpec&, const SurfacePoint& center,
         const DerivativeRequest&, const std::atomic_bool* cancel = nullptr);
