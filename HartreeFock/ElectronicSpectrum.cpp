@@ -172,28 +172,52 @@ namespace Spectral {
 		return absorptionPlot(SpectrumUnit::ElectronVolt, { 0., maxEV }, cancel).points;
 	}
 
+	static AbsorptionPlot sampleLinesImpl(std::vector<WeightedLine> lines, SpectrumUnit unit,
+		ElectronicSpectrum::LineShape lineShape, double fwhmHartree, SpectrumRange windowEV,
+		const std::atomic_bool* cancel, double groupingHartree, double visibility, bool fitDarkStates);
+
 	AbsorptionPlot ElectronicSpectrum::absorptionPlot(SpectrumUnit unit, SpectrumRange windowEV,
 		const std::atomic_bool* cancel) const
 	{
 		std::vector<WeightedLine> lines;
 		lines.reserve(transitions.size());
+		bool excluded = false;
 		for (const auto& t : transitions)
+		{
 			lines.push_back({ t.energy, getAbsorptionWeight(t) });
-		return SampleLines(std::move(lines), unit, lineShape, fwhmHartree, windowEV, cancel, 1.e-8, 1.e-12);
+			excluded = excluded || t.hasNegativeEOMStrength();
+		}
+		return sampleLinesImpl(std::move(lines), unit, lineShape, fwhmHartree, windowEV, cancel, 1.e-8, 1.e-12, excluded);
 	}
 
 	AbsorptionPlot SampleLines(std::vector<WeightedLine> lines, SpectrumUnit unit,
 		ElectronicSpectrum::LineShape lineShape, double fwhmHartree, SpectrumRange windowEV,
 		const std::atomic_bool* cancel, double groupingHartree, double visibility)
 	{
+		return sampleLinesImpl(std::move(lines), unit, lineShape, fwhmHartree, windowEV, cancel, groupingHartree, visibility, false);
+	}
+
+	static AbsorptionPlot sampleLinesImpl(std::vector<WeightedLine> lines, SpectrumUnit unit,
+		ElectronicSpectrum::LineShape lineShape, double fwhmHartree, SpectrumRange windowEV,
+		const std::atomic_bool* cancel, double groupingHartree, double visibility, bool fitDarkStates)
+	{
 		using LineShape = ElectronicSpectrum::LineShape;
 		if (cancel && *cancel) throw std::runtime_error("Spectrum sampling cancelled");
 		if (!(groupingHartree >= 0. && visibility >= 0.) ||
 			!std::isfinite(groupingHartree) || !std::isfinite(visibility))
 			throw std::invalid_argument("Invalid spectrum display thresholds");
+		SpectrumRange stateRange;
 		for (const auto& line : lines)
+		{
 			if (!std::isfinite(line.energyHartree * Hartree) || !std::isfinite(line.weight))
 				throw std::invalid_argument("Non-finite spectrum line");
+			if (fitDarkStates && line.energyHartree > 0.)
+			{
+				const double ev = line.energyHartree * Hartree;
+				if (!stateRange.lower || ev < stateRange.lower) stateRange.lower = ev;
+				stateRange.upper = (std::max)(stateRange.upper, ev);
+			}
+		}
 		// All observables here use positive photon energy. Without this
 		// filter a zero-gap line could contaminate only the broadened plot
 		// or absorb a nearby positive stick during degeneracy grouping.
@@ -246,6 +270,13 @@ namespace Spectral {
 		{
 			firstEV = firstBright;
 			lastEV = lastBright;
+		}
+		// Decide whether a warned spectrum has any visible sticks only
+		// after grouping. Even a very weak line still contributes to a profile.
+		else if (stateRange.upper && (sticks || !lastEV))
+		{
+			if (!maxEV) maxEV = 1.06 * (std::max)(minEV, stateRange.upper);
+			if (wavelength && !minEV) minEV = .94 * (std::min)(maxEV, stateRange.lower);
 		}
 		if (maxEV == 0.)
 		{

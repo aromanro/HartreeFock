@@ -388,8 +388,19 @@ BEGIN
     CTEXT           "to",IDC_STATIC,166,282,20,10
     EDITTEXT        IDC_EDIT2,188,279,62,14,ES_AUTOHSCROLL
     PUSHBUTTON      "&Replot last",IDC_SPECTRUM_REPLOT,7,309,63,16,WS_GROUP
+    PUSHBUTTON      "Warnings...",IDC_SPECTRUM_WARNINGS,76,309,61,16,NOT WS_VISIBLE
     DEFPUSHBUTTON   "C&alculate",IDOK,143,309,56,16
     PUSHBUTTON      "Cancel",IDCANCEL,205,309,56,16
+END
+
+IDD_EOM_WARNINGS DIALOGEX 0, 0, 342, 188
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Last spectrum - EOM warnings"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT           "The two transition moments give a negative oscillator strength for each state listed below. The spectrum retains the energies and omits these lines from the intensities.",IDC_STATIC,9,8,324,26
+    EDITTEXT        IDC_EOM_WARNING_DETAILS,9,37,324,122,ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL
+    DEFPUSHBUTTON   "Close",IDOK,277,164,56,16
 END
 
 IDD_CI_SETUP DIALOGEX 0, 0, 307, 365

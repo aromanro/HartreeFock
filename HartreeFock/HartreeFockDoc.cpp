@@ -72,19 +72,6 @@ END_MESSAGE_MAP()
 CHartreeFockDoc::CHartreeFockDoc()
 	: convergenceProblem(false), runningThreads(0), atomsEnergy(0)
 {
-	m_Chart.title = L"Molecule Energy";
-
-	if (theApp.options.displayBohrs)
-		m_Chart.XAxisLabel = L"Bond Length (Bohrs)";
-	else
-		m_Chart.XAxisLabel = L"Bond Length (Ångströms)";
-	
-	if (theApp.options.displayHartrees)
-		m_Chart.YAxisLabel = L"Energy (Hartree)";
-	else
-		m_Chart.YAxisLabel = L"Energy (eV)";
-
-	m_Chart.useSpline = false;
 }
 
 CHartreeFockDoc::~CHartreeFockDoc()
@@ -97,12 +84,21 @@ BOOL CHartreeFockDoc::OnNewDocument()
 	if (!CDocument::OnNewDocument())
 		return FALSE;
 
-	// SDI reuses the document, but results belong to a single document.
+	// SDI reuses the document. An old spectrum, its warnings and the
+	// chart must not be available for replot in the new document.
+	if (!threadsList.empty()) StopThreads(true);
+	spectrumRun.reset();
+	results.clear();
+	trackedResults.clear();
 	propertySession.reset();
 	mainPropertySession.reset();
 	previousChartTitle.Empty();
 	options = theApp.options;
 
+	m_Chart.clear();
+	m_Chart.title = L"Molecule Energy";
+	m_Chart.XAxisLabel = options.displayBohrs ? L"Bond Length (Bohrs)" : L"Bond Length (\u00c5ngstr\u00f6ms)";
+	m_Chart.YAxisLabel = options.displayHartrees ? L"Energy (Hartree)" : L"Energy (eV)";
 	SetChartBoundsAndTicks();
 
 	// Visual Studio starts in the project directory. Standalone launches can
@@ -402,13 +398,85 @@ namespace {
 			method == SpectrumMethod::EOMCCSD || method == SpectrumMethod::EOMCCSDTaStar;
 	}
 
+	CString EOMWarning(const SpectrumRun& run)
+	{
+		const Spectral::ElectronicTransition* first = nullptr;
+		size_t count = 0;
+		constexpr size_t maxListed = 4;
+		CString states;
+		for (const auto& line : run.spectrum.transitions)
+		{
+			if (!line.hasNegativeEOMStrength()) continue;
+			if (!first) first = &line;
+			if (++count <= maxListed)
+				states.AppendFormat(count == 1 ? L"%u" : L", %u", line.upperState);
+		}
+		CString warning;
+		if (count == 1)
+			warning.Format(L"Warning - omitted negative oscillator strength for state %u (%.8g eV)",
+				first->upperState, first->getEnergyEV());
+		else if (count > maxListed)
+			warning.Format(L"Warning - omitted %zu negative oscillator strengths (first at state %u)",
+				count, first->upperState);
+		else if (count)
+			warning.Format(L"Warning - omitted negative oscillator strengths for states %s", states.GetString());
+		return warning;
+	}
+
+	// A rejected or cancelled replot still displays the previous calculation.
+	CString SpectrumTitle(const wchar_t* status, const SpectrumRun& run)
+	{
+		CString title = status;
+		if (run.spectrum.cisAlgorithm != Spectral::CISAlgorithm::Automatic)
+		{
+			title += run.spectrum.cisAlgorithm == Spectral::CISAlgorithm::Davidson
+				? L"  |  Davidson-Liu solver" : L"  |  Dense solver";
+			if (run.method == SpectrumMethod::DeltaSCF || run.method == SpectrumMethod::NOCI)
+				title += L" for CIS targets";
+			if (run.method == SpectrumMethod::EOMCCSD || run.method == SpectrumMethod::EOMCCSDTaStar)
+				title += L" for CIS seeds";
+		}
+		const auto warning = EOMWarning(run);
+		if (!warning.IsEmpty()) title += L"  |  " + warning;
+		return title;
+	}
+
+	class EOMWarningsDialog final : public CDialog
+	{
+	public:
+		EOMWarningsDialog(const SpectrumRun& saved, CWnd* owner)
+			: CDialog(IDD_EOM_WARNINGS, owner), result(saved) {}
+
+	private:
+		const SpectrumRun& result;
+
+		BOOL OnInitDialog() override
+		{
+			const BOOL initialized = CDialog::OnInitDialog();
+			const bool star = result.method == SpectrumMethod::EOMCCSDTaStar;
+			CString details = star ? L"EOM-CCSD(T)(a)*" : L"EOM-CCSD";
+			details += result.spectrum.reference.type == Spectral::SpectrumReference::Type::UHF ?
+				L" (UHF)\r\n" : L" (RHF)\r\n";
+			for (const auto& line : result.spectrum.transitions)
+			{
+				if (!line.hasNegativeEOMStrength()) continue;
+				details.AppendFormat(L"\r\nState %u    %.8g eV    f = %.8g", line.upperState,
+					line.getEnergyEV(), line.getSignedOscillatorStrength());
+				if (star) details.AppendFormat(L"    (parent root %u)", line.eomParentRoot);
+			}
+			SendDlgItemMessage(IDC_EOM_WARNING_DETAILS, EM_SETLIMITTEXT, details.GetLength());
+			SetDlgItemText(IDC_EOM_WARNING_DETAILS, details);
+			return initialized;
+		}
+	};
+
 	class SpectrumDialog final : public CDialog
 	{
 	public:
 		SpectrumRun run;
 
-		explicit SpectrumDialog(const Options& o, bool canReplot = false)
-			: CDialog(IDD_SPECTRUM), allowReplot(canReplot),
+		SpectrumDialog(const Options& o, const SpectrumRun* saved)
+			: CDialog(IDD_SPECTRUM), previous(saved),
 			  unit(o.spectrumUnit), shape(o.spectrumLineShape), fwhmEV(o.spectrumFwhmEV),
 			  target(static_cast<int>(o.spectrumTarget)),
 			  method(static_cast<int>(o.spectrumMethod)), guidedSpin(o.spectrumGuidedSpin),
@@ -491,7 +559,8 @@ namespace {
 		}
 
 	private:
-		const bool allowReplot;
+		// The last result stays unchanged while this modal dialog is open.
+		const SpectrumRun* const previous;
 		bool replot = false;
 		bool rangeOnly = false;
 		int unit;
@@ -592,7 +661,7 @@ namespace {
 			GetDlgItem(IDC_DIFFUSE_H)->ShowWindow(evenTempered ? SW_HIDE : SW_SHOW);
 			GetDlgItem(IDC_DIFFUSE_H)->EnableWindow(!o.diffuseLayers && o.basis == BasisSets::diffuseHIndex && hydrogen);
 			GetDlgItem(IDC_SPECTRUM_FWHM)->EnableWindow(!IsDlgButtonChecked(IDC_SHAPE_STICK));
-			GetDlgItem(IDC_SPECTRUM_REPLOT)->EnableWindow(allowReplot);
+			GetDlgItem(IDC_SPECTRUM_REPLOT)->EnableWindow(previous != nullptr);
 
 			const auto ci = SelectedCI();
 			GetDlgItem(IDC_CI_SETUP)->ShowWindow(IsCISpectrum(ci) ? SW_SHOW : SW_HIDE);
@@ -709,6 +778,8 @@ namespace {
 					SendDlgItemMessage(id, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(track));
 			SendDlgItemMessage(IDC_NOCI_TRACK, CB_SETCURSEL, run.noci.tracking == HartreeFock::OccupationTracking::MOM);
 			SendDlgItemMessage(IDC_DELTA_TRACK, CB_SETCURSEL, run.delta.tracking == HartreeFock::OccupationTracking::MOM);
+			GetDlgItem(IDC_SPECTRUM_WARNINGS)->ShowWindow(
+				previous && !EOMWarning(*previous).IsEmpty() ? SW_SHOW : SW_HIDE);
 
 			UpdateFields();
 			return result;
@@ -769,7 +840,12 @@ namespace {
 					return TRUE;
 				}
 
-				if (id == IDC_SPECTRUM_REPLOT && allowReplot)
+				if (id == IDC_SPECTRUM_WARNINGS && previous)
+				{
+					EOMWarningsDialog(*previous, this).DoModal();
+					return TRUE;
+				}
+				if (id == IDC_SPECTRUM_REPLOT && previous)
 				{
 					replot = true;
 					if (UpdateData(TRUE)) EndDialog(IDC_SPECTRUM_REPLOT);
@@ -967,7 +1043,7 @@ void CHartreeFockDoc::OnSpectrum()
 {
 	if (!threadsList.empty()) return;
 
-	SpectrumDialog dlg(theApp.options, spectrumRun.has_value());
+	SpectrumDialog dlg(theApp.options, spectrumRun ? &*spectrumRun : nullptr);
 	const auto action = dlg.DoModal();
 	if (action != IDOK && action != IDC_SPECTRUM_REPLOT) return;
 
@@ -1035,7 +1111,8 @@ void CHartreeFockDoc::BeginCalculation(const SpectrumRun* request)
 	}
 	catch (const std::exception& e) {
 		StopThreads(true);
-		SetTitle(L"Failed");
+		if (spectrumRun && !mainPropertySession) SetTitle(SpectrumTitle(L"Replot failed", *spectrumRun));
+		else SetTitle(L"Failed");
 		AfxMessageBox(CString(e.what()), MB_ICONERROR);
 	}
 	catch (...) {
@@ -1213,7 +1290,7 @@ void CHartreeFockDoc::StopThreads(bool cancel)
 		SetTitle(L"Structure and spectroscopy  |  " + DisplayedChart().title);
 	}
 	else if (keepPlot) {
-		SetTitle(cancel ? L"Replot canceled" : L"Replot failed");
+		SetTitle(SpectrumTitle(cancel ? L"Replot canceled" : L"Replot failed", *spectrumRun));
 	}
 	else if (!failure.IsEmpty()) {
 		m_Chart.clear();
@@ -1228,18 +1305,8 @@ void CHartreeFockDoc::StopThreads(bool cancel)
 	else {
 		SetChartData();
 		mainPropertySession.reset();
-		// Report the solver actually used, including full-spectrum fallback and replot.
-		CString title = L"Finished";
-		if (spectrumRun && spectrumRun->spectrum.cisAlgorithm != Spectral::CISAlgorithm::Automatic)
-		{
-			title += spectrumRun->spectrum.cisAlgorithm == Spectral::CISAlgorithm::Davidson
-				? L"  |  Davidson-Liu solver" : L"  |  Dense solver";
-			if (spectrumRun->method == SpectrumMethod::DeltaSCF || spectrumRun->method == SpectrumMethod::NOCI)
-				title += L" for CIS targets";
-			if (spectrumRun->method == SpectrumMethod::EOMCCSD || spectrumRun->method == SpectrumMethod::EOMCCSDTaStar)
-				title += L" for CIS seeds";
-		}
-		SetTitle(title);
+		if (spectrumRun) SetTitle(SpectrumTitle(L"Finished", *spectrumRun));
+		else SetTitle(L"Finished");
 	}
 
 	if (view) view->Invalidate();
@@ -1521,6 +1588,9 @@ void CHartreeFockDoc::SetSpectrumChart()
 	}
 	else if (lines.empty()) m_Chart.title += run.limits.cutoffEV > 0. ? L" (none below cutoff)" : L" (no excitations)";
 	else if (peak == 0.) m_Chart.title += L" (no bright lines in range)";
+
+	const auto warning = EOMWarning(run);
+	if (!warning.IsEmpty()) m_Chart.title += L"\n" + warning;
 }
 
 void CHartreeFockDoc::SetChartData()

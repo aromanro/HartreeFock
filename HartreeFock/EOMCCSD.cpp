@@ -206,15 +206,15 @@ namespace HartreeFock {
             {
                 const Eigen::Vector3d a = toGround.transpose() * r;
                 const Eigen::Vector3d b = fromGround.transpose() * l;
-                if (!std::isfinite(w) || w <= 0. || !std::isfinite(w * a.dot(b)))
-                    throw std::runtime_error("Invalid EOM excitation energy or transition moment");
-                if (a.dot(b) < -1.e-9)
-                    throw std::runtime_error("Negative EOM dipole strength. Try fewer excited states.");
+                // A truncated EOM space can yield opposite-signed moments.
+                // Retain the state and the raw pair. Physical weights exclude
+                // negative products and the GUI reports significant ones.
                 Spectral::ElectronicTransition line;
                 line.energy = w;
                 line.transitionDipole = Vector3D<double>(a.x(), a.y(), a.z());
                 line.reverseTransitionDipole.emplace(b.x(), b.y(), b.z());
-                if (a.dot(b) < 0.) line.transitionDipole = Vector3D<double>(0.);
+                if (!std::isfinite(w) || w <= 0. || !std::isfinite(w * line.getSignedDipoleStrength()))
+                    throw std::runtime_error("Invalid EOM excitation energy or transition moment");
                 return line;
             }
         };
@@ -317,6 +317,7 @@ namespace HartreeFock {
             if (w <= 0.) throw std::runtime_error("Nonpositive EOM excitation. Check HF stability.");
             if (correction) w += correction->shift(w, l, r);
             result.transitions.push_back(dipoles.transition(w, l, r));
+            result.transitions.back().eomParentRoot = k + 1;
         }
         // The star shift can reorder roots. Preserve the chart's assumption
         // that adjacent transitions are ordered by the final photon energy.

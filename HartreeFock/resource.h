@@ -32,6 +32,7 @@
 #define IDS_DEBUG_TAB                   301
 #define IDS_FIND_TAB                    302
 #define IDS_EDIT_MENU                   306
+#define IDD_EOM_WARNINGS                319
 #define IDD_MOLECULEPROPERTYPAGE        310
 #define IDD_HARTREEFOCKPROPERTYPAGE     311
 #define IDD_COMPUTATIONPROPERTYPAGE     312
@@ -239,14 +240,16 @@
 #define IDC_PROP_RADIAL_SOLVER          1196
 #define IDC_SPECTRUM_SOLVER_HINT        1197
 #define IDC_PROP_SOLVER_PREVIEW         1198
+#define IDC_SPECTRUM_WARNINGS           1199
+#define IDC_EOM_WARNING_DETAILS         1200
 
 // Next default values for new objects
 // 
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        319
+#define _APS_NEXT_RESOURCE_VALUE        320
 #define _APS_NEXT_COMMAND_VALUE         32776
-#define _APS_NEXT_CONTROL_VALUE         1199
+#define _APS_NEXT_CONTROL_VALUE         1201
 #define _APS_NEXT_SYMED_VALUE           311
 #endif
 #endif

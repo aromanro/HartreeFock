@@ -1167,6 +1167,139 @@ END
 			throw std::runtime_error("Incorrect CH+ EOM-CCSD(T)(a)* roots");
 	}
 
+	void checkEOMWarningEdges()
+	{
+		using namespace Spectral;
+		auto makeLine = [](double energy, double product) {
+			ElectronicTransition t;
+			t.energy = energy;
+			t.transitionDipole = Vector3D<double>(1., 0., 0.);
+			t.reverseTransitionDipole.emplace(product, 0., 0.);
+			return t;
+		};
+		ElectronicSpectrum spectrum;
+		// Nonfinite products, including overflow of two finite moments, must
+		// still reach the sampler's error check instead of becoming dark states.
+		const double inf = std::numeric_limits<double>::infinity();
+		auto overflow = makeLine(1., -2.);
+		overflow.transitionDipole.X = (std::numeric_limits<double>::max)();
+		for (const auto& invalid : {makeLine(1., -inf), makeLine(1., inf),
+				makeLine(1., std::numeric_limits<double>::quiet_NaN()), overflow})
+		{
+			if (invalid.hasNegativeEOMStrength() || std::isfinite(invalid.getDipoleStrength()) ||
+				std::isfinite(invalid.getOscillatorStrength()))
+				throw std::runtime_error("Nonfinite EOM product was classified as a finite transition");
+			spectrum.transitions = { invalid };
+			try { spectrum.absorptionPlot(SpectrumUnit::ElectronVolt); }
+			catch (const std::invalid_argument&) { continue; }
+			throw std::runtime_error("Nonfinite EOM product reached the absorption plot");
+		}
+
+		// A nearly dark stick should not hide the excluded state from the
+		// automatic bounds. Two coincident weak sticks are visible together.
+		const auto negative = makeLine(3., -.001);
+		const auto weak = makeLine(1.5, 7.5e-13);
+		spectrum.transitions = { negative, weak };
+		const auto dark = spectrum.absorptionPlot(SpectrumUnit::ElectronVolt);
+		const auto fixed = spectrum.absorptionPlot(SpectrumUnit::ElectronVolt, {10., 20.});
+		if (!dark.points.empty() || !(dark.range.upper > negative.getEnergyEV()) ||
+			fixed.range.lower != 10. || fixed.range.upper != 20.)
+			throw std::runtime_error("An invisible EOM stick distorted automatic or explicit bounds");
+		spectrum.transitions.push_back(weak);
+		const auto grouped = spectrum.absorptionPlot(SpectrumUnit::ElectronVolt);
+		if (grouped.points.size() != 1 || !(grouped.range.upper < negative.getEnergyEV()) ||
+			std::abs(grouped.points.front().second - 1.5e-12) > 1.e-24)
+			throw std::runtime_error("EOM warning range ignored a visible grouped stick");
+		spectrum.transitions[0].energy = weak.energy;
+		if (spectrum.absorptionPlot(SpectrumUnit::ElectronVolt).points != grouped.points)
+			throw std::runtime_error("A negative EOM strength cancelled a degenerate bright line");
+	}
+
+	void checkEOMStrengths(HartreeFock::RestrictedHartreeFock& rhf, HartreeFock::UnrestrictedHartreeFock& uhf)
+	{
+		using HartreeFock::EOMCCSD;
+		using namespace Spectral;
+		checkEOMWarningEdges();
+		// Independent 441-determinant water calculation, projected onto the
+		// reference plus singles and doubles. UHF root 43 is singlet 19.
+		auto checkRoot = [](const ElectronicSpectrum& s, unsigned int root) {
+			const auto& line = s.transitions.at(root - 1);
+			if (!(line.upperState == root && line.eomParentRoot == root && line.hasNegativeEOMStrength() &&
+				line.reverseTransitionDipole && std::abs(line.energy - 1.223107436703) < 2.e-8 &&
+				std::abs(line.getSignedDipoleStrength() + .00046247287967) < 2.e-9 &&
+				std::abs(line.getSignedOscillatorStrength() + .00037710267893) < 2.e-9 &&
+				line.getDipoleStrength() == 0. && line.getOscillatorStrength() == 0. && line.getEinsteinA() == 0.))
+				throw std::runtime_error("Negative EOM strength lost its signed moments or produced physical intensity");
+		};
+		// A wide cutoff finishes with dense EOM after three iterative windows.
+		// Asking for 46 of 140 roots keeps the final solve iterative.
+		auto dense = EOMCCSD(uhf).spectrum({ 47, 1000. });
+		const auto iterative = EOMCCSD(uhf).spectrum({ 46 });
+		if (dense.transitions.size() != 47 || iterative.transitions.size() != 46 ||
+			dense.cisAlgorithm != CISAlgorithm::Dense)
+			throw std::runtime_error("Negative EOM strength changed the requested window or seed report");
+		checkRoot(dense, 43);
+		checkRoot(iterative, 43);
+		const auto singlets = EOMCCSD(rhf).spectrum();
+		checkRoot(singlets, 19);
+		std::vector<unsigned int> warned;
+		for (const auto& line : singlets.transitions)
+			if (line.hasNegativeEOMStrength()) warned.push_back(line.upperState);
+		if (warned != std::vector<unsigned int>{19, 38, 40})
+			throw std::runtime_error("Incorrect negative EOM strength warnings in full water spectrum");
+		const auto below = EOMCCSD(rhf).spectrum({ 0, 33.25 });
+		if (below.transitions.size() != 18 || std::any_of(below.transitions.begin(), below.transitions.end(),
+			[](const auto& line) { return line.hasNegativeEOMStrength(); }))
+			throw std::runtime_error("An excluded EOM root produced a warning below its energy cutoff");
+
+		// The star correction can reorder the states. A scan uses the parent
+		// index, while the signed oscillator strength uses the shifted energy.
+		const auto star = EOMCCSD(rhf).spectrum({ 20 }, true);
+		const auto& bright = star.transitions.at(18);
+		const auto& bad = star.transitions.at(19);
+		if (!(bright.upperState == 19 && bright.eomParentRoot == 20 && bright.getOscillatorStrength() > 0. &&
+			bad.upperState == 20 && bad.eomParentRoot == 19 && bad.hasNegativeEOMStrength() &&
+			bad.getOscillatorStrength() == 0. && std::abs(bad.getSignedOscillatorStrength() + .0004226446791) < 2.e-9 &&
+			std::abs(bad.energy - EOMCCSD(rhf).excitationEnergy(19, true)) < 2.e-8))
+			throw std::runtime_error("Incorrect parent root or shifted EOM-CCSD(T)(a)* strength");
+
+		// The next bright root must survive. Compare the plotted spectrum
+		// against removing just the affected line, including profile tails.
+		const auto& next = dense.transitions[43];
+		if (next.upperState != 44 || next.hasNegativeEOMStrength() ||
+			!(std::abs(next.getOscillatorStrength() - .000078340177) < 2.e-9))
+			throw std::runtime_error("Lost a valid EOM line after a negative strength");
+		auto reference = dense;
+		reference.transitions.erase(reference.transitions.begin() + 42);
+		using Shape = ElectronicSpectrum::LineShape;
+		for (auto shape : {Shape::Stick, Shape::Gaussian, Shape::Lorentzian}) {
+			dense.lineShape = reference.lineShape = shape;
+			dense.fwhmHartree = reference.fwhmHartree = .01;
+			const auto plot = dense.absorptionPlot(SpectrumUnit::ElectronVolt, {33., 34.});
+			if (plot.points.empty() || (shape == Shape::Stick && plot.points.size() != 1) ||
+				plot.points != reference.absorptionPlot(SpectrumUnit::ElectronVolt, {33., 34.}).points)
+				throw std::runtime_error("Negative EOM strength contaminated the absorption plot");
+		}
+		ElectronicSpectrum excluded;
+		excluded.transitions = { dense.transitions[42] };
+		excluded.populations.assign(44, 1.);
+		excluded.lineShape = Shape::Gaussian;
+		excluded.fwhmHartree = .01;
+		const auto& line = excluded.transitions.front();
+		const auto empty = excluded.absorptionPlot(SpectrumUnit::Nanometer);
+		if (!empty.points.empty() || !(empty.range.lower < line.getWavelengthNm() &&
+				empty.range.upper > line.getWavelengthNm()) || excluded.getAbsorptionDensity(line.energy) != 0. ||
+			excluded.getPhotonRateDensity(line.energy) != 0. || excluded.getEmittedPowerDensity(line.energy) != 0.)
+			throw std::runtime_error("Excluded EOM line affected an intensity or lost the automatic plot range");
+
+		auto tiny = dense.transitions[42];
+		tiny.transitionDipole = Vector3D<double>(1., 0., 0.);
+		tiny.reverseTransitionDipole.emplace(-1.e-9, 0., 0.);
+		if (tiny.hasNegativeEOMStrength() || tiny.getOscillatorStrength() != 0. ||
+			tiny.getSignedDipoleStrength() != -1.e-9)
+			throw std::runtime_error("Roundoff at the EOM dipole tolerance produced a warning or intensity");
+	}
+
 	void checkEOMWater(const Chemistry::Basis& basis)
 	{
 		using namespace HartreeFock;
@@ -1261,6 +1394,7 @@ END
 				throw std::runtime_error("Closed-shell EOM-CCSD(T)(a)* RHF/UHF limit");
 		}
 
+		checkEOMStrengths(rhf, uhf);
 		rhf.terminate = true;
 		try { solver.spectrum({ 1 }); }
 		catch (const std::runtime_error&) { return; }
