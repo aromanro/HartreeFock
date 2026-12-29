@@ -13,5 +13,6 @@ namespace HartreeFock::CI {
     // and takes 2*(G - G^T) on the nonredundant orbital pairs.
     std::size_t selectiveFockWorkspace(int orbitals, int active);
     Eigen::MatrixXd selectiveFock(const HartreeFockAlgorithm& hf, const Eigen::MatrixXd& C,
-        const ActiveSpace& space, const CIDensity& density, std::size_t workspaceBytes);
+        const ActiveSpace& space, const CIDensity& density, std::size_t workspaceBytes,
+        Eigen::VectorXd* fockDiagonal = nullptr);
 }

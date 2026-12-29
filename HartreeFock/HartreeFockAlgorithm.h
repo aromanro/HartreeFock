@@ -98,6 +98,9 @@ namespace HartreeFock {
 		virtual void Init(Systems::Molecule* molecule);
 
 		double Calculate();
+		// Check real, spin-conserving occupied-virtual rotations on molecular
+		// references. Tracked occupations keep their requested stationary state.
+		double CalculateStable();
 		// A cancelled calculation returns its last HF estimate, never a partial MP2 result.
 		double CalculateWithOptionalMp2(bool includeMp2);
 		
@@ -175,6 +178,9 @@ namespace HartreeFock {
 
 		static double DiffDensityMatrices(const Eigen::MatrixXd& oldP, const Eigen::MatrixXd& newP);
 		void NormalizeC(Eigen::MatrixXd& C, const std::vector<bool>& occupied);
+
+		double CalculateReference(bool checkStability);
+		bool RestartUnstableReference();
 
 		void FirstIterations(int& iter, double& curEnergy, double& prevEnergy);
 		void SelfConsistentIterations(int& iter, double& curEnergy, double& prevEnergy);

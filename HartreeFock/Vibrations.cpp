@@ -127,19 +127,28 @@ namespace HartreeFock {
         result.rigidRank = static_cast<int>(svd.rank());
         if (n > 1) {
             const double ratio = svd.singularValues()[5] / svd.singularValues()[0];
-            result.borderlineLinear = ratio >= 0.1 * linearityTolerance && ratio <= 10. * linearityTolerance;
+            result.borderlineLinear = ratio >= .5 * linearityTolerance && ratio <= 2. * linearityTolerance;
             auto& I = result.moments;
-            const double tol = 1.e-7 * I[2];
+            // Coordinates rounded to four decimal places can split equal
+            // moments by order 1e-4. Average the equivalent moments so the
+            // constants obey the same symmetry as the rotor assignment.
+            constexpr double topTolerance = 2.e-4;
             if (result.rigidRank == 5) {
                 result.rotor = Rotor::Linear;
                 I[0] = 0.;
                 I[1] = I[2] = .5 * (I[1] + I[2]);
             } else if (result.rigidRank != 6 || I[0] <= 0.) {
                 throw std::runtime_error("Inconsistent inertia and rigid mode rank.");
-            } else if (I[2] - I[0] < tol) result.rotor = Rotor::Spherical;
-            else if (I[2] - I[1] < tol) result.rotor = Rotor::Prolate;
-            else if (I[1] - I[0] < tol) result.rotor = Rotor::Oblate;
-            else {
+            } else if (I[2] - I[0] < topTolerance * I[2]) {
+                result.rotor = Rotor::Spherical;
+                I.setConstant(I.mean());
+            } else if (I[2] - I[1] < topTolerance * I[2]) {
+                result.rotor = Rotor::Prolate;
+                I[1] = I[2] = .5 * (I[1] + I[2]);
+            } else if (I[1] - I[0] < topTolerance * I[1]) {
+                result.rotor = Rotor::Oblate;
+                I[0] = I[1] = .5 * (I[0] + I[1]);
+            } else {
                 result.rotor = Rotor::Asymmetric;
                 result.exchangeAxis = pairExchangeAxis(molecule,positions,result);
             }
@@ -262,9 +271,13 @@ namespace HartreeFock {
                         offDiagonal[i] = .25*(abc[1]-abc[2]) * std::sqrt((jj-k*(k+1.))*(jj-(k+1.)*(k+2.)));
                 }
                 auto& eig = blocks[offset];
-                eig.computeFromTridiagonal(diagonal,offDiagonal);
+                // Eigen's tridiagonal entry point skips the normalization
+                // used by its dense solver. The rotor block is positive
+                // definite for J>0, so its largest entry is on the diagonal.
+                const double scale = J ? diagonal.maxCoeff() : 1.;
+                eig.computeFromTridiagonal(diagonal / scale,offDiagonal / scale);
                 if (eig.info() != Eigen::Success) throw std::runtime_error("Rotor diagonalization failed.");
-                for (int i = 0; i < n; ++i) order.emplace_back(eig.eigenvalues()[i],2*i+offset);
+                for (int i = 0; i < n; ++i) order.emplace_back(scale * eig.eigenvalues()[i],2*i+offset);
             }
             std::sort(order.begin(),order.end());
             const int size = 2*J+1;

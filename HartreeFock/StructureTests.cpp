@@ -2,6 +2,7 @@
 #include "Constants.h"
 #include "Relaxation.h"
 #include "RestrictedHartreeFock.h"
+#include "UnrestrictedHartreeFock.h"
 #include "SpinOrbitalCCSD.h"
 #include <Eigen/Geometry>
 #include <filesystem>
@@ -90,6 +91,89 @@ namespace {
         require(EvaluateSurface(s,x,&center).coordinates==x,"Failed displacement modified its anchor.");
     }
 
+    void checkMolecularReferences(const Chemistry::Basis& basis)
+    {
+        // Use the startup profile defaults, including zero extra steps.
+        // This start can converge on a higher RHF saddle.
+        auto s=geometry(basis,"2\nN2\nN 0 0 0\nN 0 0 2.5\n");
+        s.initialGuess=1.75;
+        s.mixing=.3;
+        for (const Vector3d& axis : {Vector3d{1,0,0},Vector3d{0,1,0},Vector3d{0,0,1},
+                                    Vector3d{1,1,0},Vector3d{1,1,1},Vector3d{1,2,3}}) {
+            const Vector3d end=2.5*axis.normalized();
+            s.molecule.atoms[1].SetPosition({end.x(),end.y(),end.z()});
+            const auto optimum=OptimizeGeometry(s);
+            const auto& x=optimum.point.coordinates;
+            require(optimum.converged && std::abs((x.tail<3>()-x.head<3>()).norm()-2.14266815)<2.e-5 &&
+                std::abs(optimum.point.totalHartree+107.50065426)<1.e-7,
+                "Rotating N2 selected an unstable molecular reference.");
+        }
+        auto oxygen=geometry(basis,"2\nO2\nO 0 0 0\nO 2.3 0 0\n");
+        oxygen.initialGuess=0.;
+        oxygen.mixing=.5;
+        for (bool orthogonal : {false,true}) {
+            oxygen.useOrthonormalBasis=orthogonal;
+            const auto p=EvaluateSurface(oxygen,CoordinatesBohr(oxygen.molecule));
+            require(std::abs(p.totalHartree+147.5515226852)<1.e-8,
+                "RHF oxygen saddle survived the stability check.");
+        }
+        // The symmetric UHF starting density is stationary at stretched
+        // H2. Opposite alpha and beta rotations must lower its energy.
+        auto stretched=geometry(basis,"2\nH2\nH 0 0 0\nH 0 0 4\n");
+        stretched.addAsymmetry=false;
+        const auto x=CoordinatesBohr(stretched.molecule);
+        const double rhf=EvaluateSurface(stretched,x).totalHartree;
+        stretched.restricted=false;
+        require(EvaluateSurface(stretched,x).totalHartree<rhf-.1,
+            "Stretched H2 retained the spin-symmetric saddle in UHF.");
+        // Interrupt the first physical step after breaking spin symmetry.
+        // A cancelled restart must report its latest estimate, without
+        // marking that unconverged estimate as a stable reference.
+        struct InterruptedUHF : UnrestrictedHartreeFock {
+            double Step(int iter) override
+            {
+                const double change=UnrestrictedHartreeFock::Step(iter);
+                if (!UseDIIS && (DensityMatrixPlus-DensityMatrixMinus).norm()>.01)
+                    terminate=true;
+                return change;
+            }
+        } interrupted;
+        interrupted.normalIterAfterDIIS=0;
+        interrupted.addAsymmetry=false;
+        interrupted.Init(&stretched.molecule);
+        const double estimate=interrupted.CalculateStable();
+        require(interrupted.terminate && !interrupted.converged && interrupted.UseDIIS &&
+            estimate==interrupted.GetTotalEnergy() && std::isfinite(estimate),
+            "Interrupted stability restart returned a stale energy or SCF status.");
+
+        auto invalid=stretched.molecule;
+        invalid.alphaElectrons=3;
+        UnrestrictedHartreeFock uhf;
+        reject([&]{uhf.Init(&invalid);});
+
+        auto lih=geometry(basis,"2\nLiH\nLi 0 0 0\nH 0 0 1.66\n");
+        lih.initialGuess=0.;
+        lih.mixing=.5;
+        lih.seedFromAnchor=true;
+        const auto fit=OptimizeGeometry(lih);
+        require(fit.converged && fit.history.back().maxGradient<1.e-5 &&
+            std::abs(fit.point.totalHartree+7.8633821289)<1.e-8, "Warm-start LiH line search failed.");
+
+        RestrictedHartreeFock hf;
+        hf.normalIterAfterDIIS=0;
+        hf.Init(&lih.molecule);
+        std::atomic_bool stop{true};
+        auto& table=hf.integralsRepository;
+        table.CalculateElectronElectronIntegrals(&stop);
+        bool rejected=false;
+        try { table.GetSpatialIntegrals(); }
+        catch (const std::logic_error&) { rejected=true; }
+        require(rejected,"Cancelled integral evaluation exposed a partial table.");
+        hf.Init(&lih.molecule);
+        hf.CalculateStable();
+        require(hf.converged,"Could not restart after cancelling the AO integral calculation.");
+    }
+
     void checkHydrogen(SurfaceSpec s)
     {
         const auto x=CoordinatesBohr(s.molecule);
@@ -106,7 +190,7 @@ namespace {
             !again.gradientSensitivity &&
             (again.gradient-anchored.gradient).norm()<1.e-9,
             "Re-evaluating the gradient lost the incoming state overlap.");
-        // Independent, normalized bonding orbital expression in phase_5_plan.md.
+        // Independent reference values from the normalized H2 bonding orbital.
         const double g[]={.02842840984,.02844764653,.02845245547};
         const double h[]={.48203660861,.48200546841,.48199768362};
         r.extrapolate=false;
@@ -523,6 +607,7 @@ void runStructureTests(const std::filesystem::path& sto)
     const auto lih=geometry(basis,"2\nLiH\nLi 0 0 0\nH 0 0 3\n");
     const auto water=geometry(basis,"3\nwater\nO .1 0 0\nH 1.4 1.1 .2\nH -1.6 1.0 0\n");
     inputChecks(basis,h2);
+    checkMolecularReferences(basis);
     checkHydrogen(h2);
     checkCartesian(lih);
     checkCartesian(water);

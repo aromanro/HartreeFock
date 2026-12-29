@@ -42,9 +42,11 @@ namespace HartreeFock {
 
     // The Hessian and optional 3 x 3N dipole Jacobian must refer to the same
     // fixed frame and geometry, in atomic units. Check stationarity separately.
+    // The rank tolerance compares the shortest and longest rotational norms.
+    // Values within a factor of two of this threshold flag uncertain linearity.
     NormalModes AnalyzeVibrations(const Systems::Molecule& molecule, const Eigen::MatrixXd& hessian,
         const Eigen::MatrixXd& dipoleJacobian = {}, const Eigen::VectorXd& massesU = {},
-        double linearityTolerance = 1.e-7, double marginalCm = 1.);
+        double linearityTolerance = 2.e-4, double marginalCm = 1.);
 
     struct RotationalLine {
         int mode, lowerJ, upperJ, lowerSublevel, upperSublevel;
@@ -86,7 +88,8 @@ namespace HartreeFock {
     // Relative nuclear spin weights for even/odd J of a linear lower state,
     // or symmetric/antisymmetric rotational states under a supported C2 exchange.
     // They exclude the magnetic degeneracy, which is already included here.
-    // The chosen unit applies to integrated line weights, including sublevels.
+    // Temperature sets the rotational populations only. Splitting redistributes
+    // the integrated harmonic intensity, with no vibrational population model.
     std::vector<RotationalLine> RotationalBands(const NormalModes& modes, double temperatureK,
         const std::atomic_bool* cancel = nullptr, double evenSpinWeight = 1., double oddSpinWeight = 1.,
         IRIntensityUnit unit = IRIntensityUnit::Relative, const RotorModel& model = {});
@@ -162,7 +165,8 @@ namespace HartreeFock {
         int products = 0, restarts = 0;
     };
     // Lower levels through maxLowerJ and populatedLevels-1 form the thermal
-    // ensemble. Increase both until the spectrum converges. Includes overtones.
+    // ensemble. Increase both until the spectrum converges. Includes overtones
+    // and the net absorption factor 1 - exp(-gap/kT) at finite temperature.
     // An optional fit reuses the DVR solves from J=0 through maxLowerJ+1.
     std::vector<RadialTransition> RadialInfrared(const DiatomicCurve&, double reducedMass,
         int levels, int populatedLevels, int maxLowerJ, double temperatureK,

@@ -198,7 +198,8 @@ inline void checkCASSCF(const Chemistry::Basis& basis)
 
     CASSCFOptions restart;
     restart.initialOrbitals = rotate(c0,5,0,.03);
-    restart.initialStep = .4; // make a rejected trial likely
+    restart.initialStep = .4;
+    restart.minimumOverlap = .999; // force rollback even with preconditioned steps
     const auto different = CalculateCASSCF(hf,req,restart);
     verify(different);
     check(different.rejectedSteps > 0, "Perturbed LiH did not exercise orbital rollback");

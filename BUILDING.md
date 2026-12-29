@@ -10,6 +10,13 @@ Combining older object files with the new layouts can crash the application.
 
 ## CMake and CTest
 
+All 16 CTest groups build from the sources in `HartreeFock/`. A clean checkout
+has everything needed for these tests. The optional benchmark sources, Python
+scripts and external comparison data under `tests/` and `spectrum_comparison/`
+are local files. CMake adds each benchmark target only when its source is
+present. Commands using those scripts assume a local copy. Visual Studio
+creates `tests/x64/` for the console executable during a native build.
+
 Run these commands from the repository root. The example uses CMake 4.2.3
 and Visual Studio 2026. Use `cmake --help` to see the available generators.
 The Eigen directory should contain `Eigen/Core`.
@@ -29,8 +36,12 @@ Other CMake projects can add the `HartreeFock` source subdirectory and link
 `HartreeFock::Numerics`. The sibling DMRG project uses this target. The
 standalone build has no dependency on the DMRG project.
 
-The full CTest run includes 16 groups. To rerun just the nine [Phase 5](phase_5_plan.md)
-groups or a single group, use the test label or an anchored name.
+The full CTest run includes 16 groups. The structure tests rotate N₂, check a
+spin instability in stretched H₂ and exercise a warm start for LiH. The CI
+tests include 6-31G water, dissociated N₂ and a C₂ bond scan. The response
+and spectrum tests include open-shell atoms and energy-only EOM cutoffs.
+Use the `phase5` label to rerun nine of the [structure, relativity and spectroscopy tests](#structure-relativity-and-spectroscopy-tests).
+Use an anchored name to run a single group.
 
 ```powershell
 ctest --test-dir build-cmake -C Release -L phase5 --output-on-failure --no-tests=error
@@ -81,19 +92,22 @@ the boundary regression. The other existing CTest groups use `--ci`, `--mrpt2`,
 For examples see [structure and derivatives](STRUCTURE.md), [relativistic
 corrections](RELATIVITY.md) and [vibrations and emission](VIBRATIONS.md).
 
-The optional [dense and Davidson–Liu benchmark](tests/dl_benchmark/README.md)
-compares elapsed time and peak process memory for matched roots. Build the
-`hartreefock_dl_benchmark` target explicitly to run it. The
-[larger electronic sweeps](tests/dl_benchmark/scale.md) use the opt-in
-`hartreefock_electronic_scale` and `hartreefock_eom_scale` targets to
-measure the crossovers used by Automatic.
-The [VCI and radial DVR calibration](tests/dl_benchmark/vibrational_scale.md)
-uses the original `hartreefock_dl_benchmark` target. Run
+### Optional local benchmarks
+
+If you maintain local sources in `tests/dl_benchmark/`, build
+`hartreefock_dl_benchmark` explicitly to compare elapsed time and peak
+memory for matched dense and Davidson–Liu roots. The larger sweeps use
+`hartreefock_electronic_scale` and `hartreefock_eom_scale` to measure
+the [electronic solver crossovers](HartreeFock/ElectronicSolverPolicy.h).
+The [VCI and radial DVR solver choices](HartreeFock/VibrationalSolverPolicy.h)
+use the original `hartreefock_dl_benchmark` target for calibration. Run
 `python -B tests/dl_benchmark/vibrational_scale.py --check --verify-solves`
 to check the stored choices against the compiled policy and compare the
 Automatic spectra with fresh dense results.
 
-### Exercise the Windows dialogs
+### Exercise the Windows dialogs with local scripts
+
+Run `python -B tests/scan_smoke.py` to check recovery from a failed scan point, neutral NO with automatic populations, cancellation during a large integral calculation and replotting a saved Structure result afterwards. As with the other Windows smoke tests, you may pass the application path as the first argument.
 
 Run `python -B tests/polarizability_smoke.py` to exercise **Computation > Dipole polarizability**. The test compares water tensors from direct TDHF, a full state sum and a saved absorption spectrum. It checks narrow plots, wavelength coordinates, CSV values and calculation details, saved geometry, EOM warnings, validation, cancellation, reopening, New and the even-tempered hydrogen static limit. Run it separately from the other GUI tests because they share an isolated test profile.
 
@@ -105,7 +119,7 @@ The hydrogen test sets `HARTREEFOCK_TEST_PROFILE` for its child process to keep 
 
 After building the native x64 Release solution, run `python tests/property_dialog_smoke.py` from the repository root in an interactive Windows session. The test launches a separate copy of the application in the GUI test profile with zero extra diffuse layers. It checks derivative sensitivity, radial scan recovery, spin weights, cutoff replots, main charts, export, cancellation and retention of results. It uses Python's standard library. Pass a different executable path as the first argument if needed. Run the property and hydrogen smoke tests sequentially because they share the test profile.
 
-The [Windows smoke test](tests/property_dialog_smoke.py) exercises the CIS surface and spin–orbit parent solvers, correlated dipole choices, field step, harmonic intensity units, rotor parameters and mode overrides, DVR fit comparison, **Show in main chart**, **Replot main spectrum**, and restoring the previous chart. It switches DVR solvers on saved radial IR and emission curves. It also checks recovery from an oversized anharmonic basis, VPT2 and VCI replots, partial VCI warnings, water hot bands, saved settings and changes that require a new force field. It uses Windows `PrintWindow` to render its own document view off screen and checks for the plotted series in bright, dark and restored views. No desktop screenshot is needed.
+The Windows smoke test exercises the CIS surface and spin–orbit parent solvers, correlated dipole choices, field step, harmonic intensity units, rotor parameters and mode overrides, DVR fit comparison, **Show in main chart**, **Replot main spectrum**, and restoring the previous chart. It switches DVR solvers on saved radial IR and emission curves. It also checks recovery from an oversized anharmonic basis, VPT2 and VCI replots, partial VCI warnings, water hot bands, saved settings and changes that require a new force field. It uses Windows `PrintWindow` to render its own document view off screen and checks for the plotted series in bright, dark and restored views. No desktop screenshot is needed.
 
 ### Regenerate the Phase 5 reference values
 
@@ -119,13 +133,13 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 python tests/derivative_reference.py
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 python tests/relativity_reference.py
 ```
 
-[The derivative script](tests/derivative_reference.py) uses the repository
+The derivative script uses the repository
 STO-3G coefficients, Cartesian functions and bohr. It prints HF energies,
 gradients and upper-triangular Hessians for H₂, water and its cation, then
 first-singlet CIS totals and gradients for LiH and water. Preserve the atom
 order in each fixture. The HF and CIS water geometries differ.
 
-[The relativity script](tests/relativity_reference.py) imports the same
+The relativity script imports the same
 helpers. It checks individual unit Coulomb centers on a model p and s basis,
 Na CAS(1,4) using a common UHF alpha orbital frame, and the two scalar terms
 for LiH. Compare the Na splitting with the same bare-charge model. This
@@ -137,7 +151,7 @@ The default CTest run includes `hartreefock_ci`. It checks FCI, CASCI, CASSCF,
 state averaging, overlap tracking and both integral transformation paths. The
 ordinary boundary suite checks the RHF and UHF scan and spectrum adapters.
 
-| Phase in the [CI plan](fci_cas_details.md#12-phased-implementation-plan) | Regression checks |
+| CI phase | Regression checks |
 |---|---|
 | CI-0 | Orbital maps, phase conventions, integral order, overflow and workspace rejection |
 | CI-1 | H₂ Slater–Condon matrix, every H₄ element against explicit ladder operators, four water roots |
@@ -186,7 +200,7 @@ the system, convergence, build and machine load.
 
 ### Regenerating the independent references
 
-Python is optional. [tests/ci_reference.py](tests/ci_reference.py) uses PySCF
+Python is optional. `tests/ci_reference.py` (local) uses PySCF
 and NumPy to print the small-system references, including oscillator strengths
 and occupations, and to check three sets of orbital derivatives by finite
 differences. It uses Cartesian functions, bohr and hartree. These commands were
@@ -242,9 +256,10 @@ calculation checks the parent eigenpair and returns all selected states
 together. The correction never replaces the parent objective or dipoles.
 
 - **SC-NEVPT2** sums the spin sectors of each spatial pattern before division.
-  The default source screening threshold is 10⁻¹⁴ hartree². Per-class results
-  follow A–H in the [theory guide](caspt2_nevpt2_details.md). The code handles
-  active sectors with zero electrons and requires at least one active orbital.
+  The default source screening threshold is 10⁻¹⁴ hartree². The solver assigns
+  each pattern to a class from A to H by its [hole and particle counts](HartreeFock/MRPT2Space.cpp).
+  Active sectors can have zero electrons. The active space must contain at
+  least one orbital.
 - **PC-NEVPT2 and CASPT2** discard raw columns with norm squared at or below
   `metricAbsolute`, then normalize and reduce each pattern by SVD. The squared
   singular-value cutoff is the larger of 10⁻¹² and 10⁻¹⁰ times the largest
@@ -282,10 +297,9 @@ orbital rotations, the LiH variance and determinant counts, open-shell Li,
 two spin projections of triplet H₄, separated fragments, frozen cores, rank loss,
 denominator sweeps, cancellation, memory rejection and both backend paths.
 The adapter tests cover settings, corrected line order, dark states, scans
-and state tracking. Regenerate independent numbers with the optional
-[PySCF script](tests/mrpt2_reference.py), [scan script](tests/mrpt2_scan_reference.py)
-and [OpenMolcas jobs](tests/openmolcas/README.md). Python and OpenMolcas
-are only needed to regenerate those targets.
+and state tracking. Local reference calculations use
+`tests/mrpt2_reference.py`, `tests/mrpt2_scan_reference.py` and the jobs in
+`tests/openmolcas/`. Only regeneration requires Python and OpenMolcas.
 
 The explicit reference uses full-basis CI links and transformed integrals.
 The streamed calculation generates signed substitutions by charged active
@@ -317,7 +331,7 @@ the cumulative working-set high-water mark including the parent and runtime.
 
 The streamed CASPT2 solve took 20 iterations with a residual of 1.55 × 10⁻¹⁰.
 The estimate precedes rank reduction and can exceed actual allocations.
-The [OpenMolcas comparison](tests/openmolcas/README.md) traces the fixed-orbital
+The OpenMolcas comparison traces the fixed-orbital
 CASPT2 differences for triplet H₄, H₆ and H₈ to an extra factor of √2 in the
 OpenMolcas 26.10 A–E coupling. Both C++ backends match the corrected build to
 all ten printed decimals. Use `--ae projected` to require the corrected result

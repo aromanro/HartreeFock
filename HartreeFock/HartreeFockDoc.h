@@ -35,6 +35,7 @@ private:
 	// Keep the full-size result available even when a different preview is saved.
 	std::shared_ptr<PropertySession> mainPropertySession;
 	CString previousChartTitle;
+	bool cancelRequested = false; // UI thread only
 
 // Attributes
 public:
@@ -83,6 +84,7 @@ protected:
 public:
 	afx_msg void OnComputationStart();
 	bool isFinished();
+	void PollCalculation();
 	
 	std::optional<SpectrumRun> spectrumRun;
 

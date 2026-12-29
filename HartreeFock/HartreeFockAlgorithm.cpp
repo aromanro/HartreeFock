@@ -9,6 +9,14 @@
 
 
 namespace HartreeFock {
+	namespace {
+		struct DisableDIIS {
+			bool& flag;
+			bool saved;
+			explicit DisableDIIS(bool& enabled) : flag(enabled), saved(enabled) { flag = false; }
+			~DisableDIIS() { flag = saved; }
+		};
+	}
 
 	HartreeFockAlgorithm::HartreeFockAlgorithm(int iterations)
 		: totalEnergy(std::numeric_limits<double>::infinity()), mp2Energy(0), nuclearRepulsionEnergy(0), nuclearElectricFieldEnergy(0), numberOfOrbitals(0),  maxIterations(iterations), inited(false), alpha(0.75), initGuess(0.75), terminate(false), converged(false),
@@ -95,7 +103,7 @@ namespace HartreeFock {
 		}
 
 		if (terminate) return;
-		integralsRepository.CalculateElectronElectronIntegrals();
+		integralsRepository.CalculateElectronElectronIntegrals(&terminate);
 		integralsRepository.ClearAllMaps();
 		if (terminate) return;
 		scfERI = scfBasis ? integralsRepository.TransformSpatialIntegrals(scfBasis->X)
@@ -201,6 +209,16 @@ namespace HartreeFock {
 
 	double HartreeFockAlgorithm::Calculate()
 	{
+		return CalculateReference(false);
+	}
+
+	double HartreeFockAlgorithm::CalculateStable()
+	{
+		return CalculateReference(true);
+	}
+
+	double HartreeFockAlgorithm::CalculateReference(bool checkStability)
+	{
 		converged = false;
 		mp2Energy = 0.;
 		double curEnergy = std::numeric_limits<double>::infinity();
@@ -209,16 +227,41 @@ namespace HartreeFock {
 		if (!inited || terminate) return curEnergy;
 
 		int iter = 0;
-		do
-		{
-			FirstIterations(iter, curEnergy, prevEnergy);
-			// Even a zero commutator can leave DIIS using an old Fock matrix.
-			// Only accept a solution after checking the physical Fock build.
-			if (!UseDIIS || iter >= maxDIISiterations || !converged || terminate) break;
-			SelfConsistentIterations(iter, curEnergy, prevEnergy);
-			prevEnergy = curEnergy;
-		} while (!converged && iter < maxIterations && !terminate);
+		auto solve = [&]() {
+			do {
+				FirstIterations(iter, curEnergy, prevEnergy);
+				// Even a zero commutator can leave DIIS using an old Fock matrix.
+				// Only accept a solution after checking the physical Fock build.
+				if (!UseDIIS || iter >= maxDIISiterations || !converged || terminate) break;
+				SelfConsistentIterations(iter, curEnergy, prevEnergy);
+				prevEnergy = curEnergy;
+			} while (!converged && iter < maxIterations && !terminate);
+		};
+		solve();
 
+		if (checkStability && !TracksOccupations() && integralsRepository.getMolecule()->atoms.size() > 1) {
+			for (int retry = 0; converged && !terminate; ++retry) {
+				converged = false;
+				if (!RestartUnstableReference()) {
+					converged = !terminate;
+					break;
+				}
+				if (terminate || retry >= 4 || iter >= maxIterations) break;
+				// Escape the saddle with physical steps before restarting
+				// extrapolation. Slow, nearly flat modes still benefit from DIIS.
+				const double saddle = curEnergy;
+				{
+					DisableDIIS plain(UseDIIS);
+					for (int i = 0; i < 180 && iter < maxIterations && !terminate; ++i) {
+						const double change = Step(iter++);
+						curEnergy = prevEnergy = GetTotalEnergy();
+						if (change < 1.e-5) break;
+					}
+				}
+				solve();
+				if (!(curEnergy < saddle)) converged = false;
+			}
+		}
 		if (terminate) converged = false;
 		return curEnergy;
 	}
@@ -259,12 +302,7 @@ namespace HartreeFock {
 
 	void HartreeFockAlgorithm::SelfConsistentIterations(int& iter, double& curEnergy, double& prevEnergy)
 	{
-		struct RestoreDIIS
-		{
-			bool& flag;
-			~RestoreDIIS() { flag = true; }
-		} restore{UseDIIS};
-		UseDIIS = false;
+		DisableDIIS plain(UseDIIS);
 		converged = false;
 
 		// Honour the requested extra steps. The final one is also the first

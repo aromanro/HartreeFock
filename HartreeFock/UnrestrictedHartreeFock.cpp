@@ -30,6 +30,12 @@ namespace HartreeFock {
 
 		trackerPlus = {};
 		trackerMinus = {};
+		inited = converged = false;
+		const auto n = molecule->CountNumberOfContractedGaussians();
+		const auto electrons = molecule->ElectronsNumber();
+		if (!electrons || electrons > 2 * n || molecule->alphaElectrons > n || molecule->betaElectrons > n)
+			throw std::invalid_argument("Invalid UHF electron count for the selected basis.");
+
 		HartreeFockAlgorithm::Init(molecule);
 		if (!inited) return;
 		diisPlus.Clear();
@@ -42,9 +48,8 @@ namespace HartreeFock {
 		occupiedPlus.resize(0);
 		occupiedMinus.resize(0);
 
-		const unsigned int electronsNumber = molecule->ElectronsNumber();
-		nrOccupiedLevelsMinus = static_cast<unsigned int>(floor(electronsNumber / 2.));
-		nrOccupiedLevelsPlus = electronsNumber - nrOccupiedLevelsMinus;
+		nrOccupiedLevelsMinus = electrons / 2;
+		nrOccupiedLevelsPlus = electrons - nrOccupiedLevelsMinus;
 
 		if (molecule->alphaElectrons > 0 || molecule->betaElectrons > 0)
 		{
@@ -52,23 +57,6 @@ namespace HartreeFock {
 			nrOccupiedLevelsMinus = molecule->betaElectrons;
 		}
 
-
-		// preventing setting too many electrons
-		if (nrOccupiedLevelsMinus + nrOccupiedLevelsPlus > static_cast<unsigned int>(2 * numberOfOrbitals))
-		{
-			nrOccupiedLevelsMinus = numberOfOrbitals;
-			nrOccupiedLevelsPlus = numberOfOrbitals;
-		}
-
-		if (nrOccupiedLevelsPlus > static_cast<unsigned int>(numberOfOrbitals))
-		{
-			const int dif = nrOccupiedLevelsPlus - numberOfOrbitals;
-			nrOccupiedLevelsPlus = numberOfOrbitals;
-			nrOccupiedLevelsMinus += dif;
-		}
-
-		if (nrOccupiedLevelsMinus > static_cast<unsigned int>(numberOfOrbitals))
-			nrOccupiedLevelsMinus = numberOfOrbitals;
 
 		occupiedPlus.resize(nrOccupiedLevelsPlus, true);
 		occupiedMinus.resize(nrOccupiedLevelsMinus, true);

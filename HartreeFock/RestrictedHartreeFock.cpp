@@ -25,6 +25,13 @@ namespace HartreeFock {
 		if (inited && converged && !tracker.active()) convergedDensity = OrthogonalizedDensity(DensityMatrix);
 		tracker = {};
 
+		inited = converged = false;
+		const auto electrons = molecule->ElectronsNumber();
+		if (electrons % 2 || molecule->alphaElectrons != molecule->betaElectrons)
+			throw std::invalid_argument("RHF requires equal alpha and beta electron counts. Use UHF for an open shell.");
+		if (!electrons || electrons / 2 > molecule->CountNumberOfContractedGaussians())
+			throw std::invalid_argument("Invalid RHF electron count for the selected basis.");
+
 		HartreeFockAlgorithm::Init(molecule);
 		if (!inited) return;
 		diis.Clear();
@@ -32,12 +39,7 @@ namespace HartreeFock {
 		DensityMatrix = Eigen::MatrixXd::Zero(h.rows(), h.cols());
 
 		occupied.resize(0); // just in case it was resized before
-		nrOccupiedLevels = molecule->ElectronsNumber() / 2;
-
-		// this should not happen for a well behaving molecule for the restricted method, but someone might try calculate the Hydrogen atom with it
-		// prevent a crash with this
-		if (!nrOccupiedLevels) nrOccupiedLevels = 1;
-		if (nrOccupiedLevels > static_cast<unsigned int>(numberOfOrbitals)) nrOccupiedLevels = numberOfOrbitals;
+		nrOccupiedLevels = electrons / 2;
 
 		occupied.resize(nrOccupiedLevels, true);
 
@@ -74,8 +76,9 @@ namespace HartreeFock {
 			
 			if (diis.AddValueAndError(FockMatrix, errorMatrix))
 			{
-				// use DIIS
-				lastErrorEst = diis.Estimate(FockMatrix, tracker.active());
+				// Density restarts can begin very close to a flat stationary
+				// point. Scale tiny DIIS residuals against the unit constraint.
+				lastErrorEst = diis.Estimate(FockMatrix, startFromDensity);
 				
 				UsedDIIS = true;
 			}

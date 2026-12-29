@@ -495,8 +495,7 @@ namespace HartreeFock {
 
         const auto& d = es.eigenvalues();
 
-        constexpr double energyTol = 1e-12; // Hartree
-        constexpr double positionTol = 1e-10; // bohr
+        constexpr double energyTol = TDHF::darkEnergyTolerance;
 
         if (d(0) < -energyTol)
             throw std::runtime_error("UTDHF reference has a negative A eigenvalue");
@@ -511,7 +510,8 @@ namespace HartreeFock {
 
         const auto Z = es.eigenvectors().leftCols(k);
 
-        if (!((A * Z).norm() <= energyTol && (B * Z).norm() <= energyTol && (ov.transpose() * Z).norm() <= positionTol))
+        if (!((A * Z).colwise().norm().maxCoeff() <= energyTol && (B * Z).norm() <= energyTol &&
+            (ov.transpose() * Z).norm() <= TDHF::darkPositionTolerance))
             throw std::runtime_error("UTDHF zero modes are coupled or dipole-active");
 
         const auto keep = d.size() - k;

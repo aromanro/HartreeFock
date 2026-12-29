@@ -813,10 +813,11 @@ namespace {
 					return false;
 			}
 			// A total cutoff and a per-mode cutoff have different meanings.
-			if (job.task == Task::Relaxation) return checked(IDC_PROP_MIX) == job.mixModes;
+			if (job.task == Task::Relaxation && checked(IDC_PROP_MIX) != job.mixModes) return false;
 			// The dipole model and field step belong to the expensive surface.
 			// Replot cannot apply either change to the saved derivatives or scan.
-			if (infraredTask(job.task) || (harmonicTask(job.task) && job.derivatives.dipoleJacobian != Derivative::None)) {
+			if (job.task == Task::Relaxation || infraredTask(job.task) ||
+				(harmonicTask(job.task) && job.derivatives.dipoleJacobian != Derivative::None)) {
 				if (method != s.method || checked(IDC_PROP_SCALAR) != s.scalarCorrection ||
 					restricted(s.molecule) != s.restricted) return false;
 				if (method && IsCI(*method)) {
@@ -1547,11 +1548,14 @@ namespace {
 			auto xyz = buffer.str();
 			if (xyz.compare(0, 3, "\xef\xbb\xbf") == 0) xyz.erase(0, 3);
 			SetDlgItemText(IDC_PROP_XYZ, multiline(xyz));
+			rotor = {};
+			forceField.modes.clear();
 			for (int id : { IDC_PROP_MASSES, IDC_PROP_ZEFF, IDC_PROP_SOURCE, IDC_PROP_POPULATIONS })
 				SetDlgItemText(id, L"");
 			SetDlgItemText(IDC_PROP_SPIN_WEIGHTS, L"1, 1");
 			SetDlgItemInt(IDC_PROP_SPIN_A, 0);
 			SetDlgItemInt(IDC_PROP_SPIN_B, 0);
+			enable();
 			SetDlgItemText(IDC_PROP_STATUS, L"Loaded XYZ. Check units, isotope masses and electron populations before calculating.");
 		}
 

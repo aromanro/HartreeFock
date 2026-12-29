@@ -95,7 +95,8 @@ namespace HartreeFock {
         double lowestHartree = 0., spinSquared = 0.;
         std::size_t workspaceEstimate = 0;
         // The parent energies, signed moments and original state indices
-        // survive sorting. Corrected lines still use the parent populations.
+        // survive sorting. If PT2 changes the lowest parent, the output
+        // spectrum exchanges its label and population with state zero.
         std::vector<CICorrection> corrections;
         std::vector<Spectral::ElectronicTransition> parentTransitions;
         std::size_t parentCount = 0;

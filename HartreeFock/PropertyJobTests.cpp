@@ -128,10 +128,15 @@ namespace {
             throw std::runtime_error("Truncated HF band passed the population check");
         d.maxJ=13;
         const auto wide=PresentProperties(saved,d);
+        // The saved R(0) weight is absorption alone. Include the stimulated
+        // emission at its reference line frequency for this temperature.
+        constexpr double r0Cm=4008.46721294;
+        const double r0Weight=7.18352030632411e-6*
+            (1.-std::exp(-r0Cm/(Spectral::wavenumberPerHartree*BoltzmannHartreePerK*d.temperatureK)));
         if(!wide.radialIR || wide.radialIR->nextJRatio>1.e-5 || wide.lines.size()!=27 ||
             wide.report.find("Warning: population cutoff")!=std::string::npos ||
-            std::abs(wide.lines[0].energyHartree*Spectral::wavenumberPerHartree-4008.46721294)>1.e-6 ||
-            std::abs(wide.lines[0].weight/7.18352030632411e-6-1.)>1.e-7 ||
+            std::abs(wide.lines[0].energyHartree*Spectral::wavenumberPerHartree-r0Cm)>1.e-6 ||
+            std::abs(wide.lines[0].weight/r0Weight-1.)>1.e-7 ||
             std::abs(small.lines[0].weight/wide.lines[0].weight-3.69677449736)>1.e-7)
             throw std::runtime_error("Saved HF radial J replot changed the reference band");
         // Independent sine-DVR eigvalsh + least squares on the saved CCSD

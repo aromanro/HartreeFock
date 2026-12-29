@@ -51,7 +51,7 @@ namespace {
         hf.initGuess=s.initialGuess;
         hf.enforceAtomicSymmetry=job.enforceAtomicSymmetry;
         hf.Init(&m);
-        const auto energy=hf.Calculate();
+        const auto energy=hf.CalculateStable();
         check(stop);
         if (hf.terminate || !hf.converged || !std::isfinite(energy))
             throw std::runtime_error("SOC reference failed to converge.");

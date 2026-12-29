@@ -11,6 +11,7 @@
 #include <Eigen/SparseCore>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 
@@ -96,6 +97,34 @@ namespace HartreeFock {
         using Eigen::VectorXd;
         using Eigen::MatrixXd;
         using EOM::Space;
+
+        // Rotating a partially occupied degenerate shell changes the UHF
+        // reference without exciting it. CCSD truncation can split these
+        // partners by a few microhartree in either direction. A small EOM
+        // energy alone is insufficient: require a singles-dominated vector
+        // in the dipole-inactive common nullspace of the UHF A and B blocks.
+        bool darkReferenceRotation(const Space& s, double w, const Eigen::Ref<const VectorXd>& right)
+        {
+            if (s.restricted || std::abs(w) > 1.e-5) return false;
+            const auto x = right.head(s.singles);
+            if (x.squaredNorm() < .9 * right.squaredNorm()) return false;
+            VectorXd a = s.gaps.head(s.singles).cwiseProduct(x);
+            VectorXd b = VectorXd::Zero(s.singles);
+            Eigen::Vector3d dipole = Eigen::Vector3d::Zero();
+            for (int p = 0; p < s.singles; ++p) {
+                s.check();
+                const auto& u = s.states[p];
+                for (int axis = 0; axis < 3; ++axis)
+                    dipole[axis] += s.dipole[axis](u.i, s.o + u.a) * x[p];
+                for (int q = 0; q < s.singles; ++q) {
+                    const auto& v = s.states[q];
+                    a[p] += s.g(s.o + u.a, v.i, u.i, s.o + v.a) * x[q];
+                    b[p] += s.g(s.o + u.a, s.o + v.a, u.i, v.i) * x[q];
+                }
+            }
+            // Allow the residual of the converged EOM eigenvector.
+            return a.norm() <= 1.e-8 && b.norm() <= 1.e-8 && dipole.norm() <= 1.e-8;
+        }
 
         // UHF uses the entire delta-Ms = 0 space. In RHF, form the singlet
         // basis from E_ai and E_ai E_bj, where E_ai sums over both spins.
@@ -275,30 +304,41 @@ namespace HartreeFock {
         // root. Never report a silently truncated spectrum at the memory cap.
         int count = limits.cutoffEV ? (std::min)(requested, 8) : requested;
         EOM::Eigenstates roots;
-        auto selection = limits;
+        int first = 0, end = 0;
         while (true) {
             if (count > 1024)
                 throw std::length_error("Too many EOM states. Specify a small excited-state count.");
             const auto seeds = sector.guesses(s, count, limits.cisAlgorithm, result.cisAlgorithm);
-            roots = EOM::diagonalize(right, left, sector.gaps, count, seeds);
             // Different starting blocks can round the same boundary root
             // to opposite sides of its inclusive cutoff, as in iterative CIS.
-            selection.cutoffEV = limits.cutoffEV;
+            double cutoff = limits.cutoffEV;
             if (limits.cutoffEV && !EOM::usesDenseSolver(dimension,count))
-                selection.cutoffEV += 1.e-12*(std::max)(1.,limits.cutoffEV);
-            if (count == requested || !selection.allows(count - 1, roots.energies[count - 1])) break;
-            count = (std::min)(requested, 2 * count);
+                cutoff += 1.e-12*(std::max)(1.,limits.cutoffEV);
+            // Conversion back to Hartree may round down an exact boundary
+            // line. Keep one extra ulp and make the inclusive decision in eV.
+            constexpr double unlimited = (std::numeric_limits<double>::infinity)();
+            roots = EOM::diagonalize(right, left, sector.gaps, count, seeds, false,
+                cutoff ? std::nextafter(cutoff / Hartree, unlimited) : unlimited);
+            end = int(roots.energies.size());
+            while (cutoff && end && roots.energies[end - 1] * Hartree > cutoff) --end;
+            first = 0;
+            while (first < end && darkReferenceRotation(s, roots.energies[first], roots.right.col(first)))
+                ++first;
+            if (first < end && roots.energies[first] <= 0.)
+                throw std::runtime_error("Nonpositive EOM excitation. Check HF stability.");
+            // Count positive parents for both scans and spectra. Excluded
+            // reference partners must not use up a requested excited state.
+            if (end < count || count == dimension || end - first >= requested) break;
+            count = (std::min)(first + (std::min)(requested, dimension - first), 2 * count);
         }
-        int selected = 0;
-        while (selected < count && selection.allows(selected, roots.energies[selected])) ++selected;
-        if (!selected) return result;
+        end = first + (std::min)(requested, end - first);
+        if (end == first || (lastEnergyOnly && end - first < requested)) return result;
 
         // A bond scan needs only the requested energy, even for a dark
         // state. Skip lambda, transition dipoles and all other star shifts.
         if (lastEnergyOnly) {
-            const int k = selected - 1;
+            const int k = end - 1;
             double w = roots.energies[k];
-            if (w <= 0.) throw std::runtime_error("Nonpositive EOM excitation. Check HF stability.");
             if (correction) w += correction->shift(w, sector.lift(roots.left.col(k)), sector.lift(roots.right.col(k)));
             if (!std::isfinite(w) || w <= 0.) throw std::runtime_error("Invalid corrected EOM excitation");
             result.transitions.emplace_back().energy = w;
@@ -309,15 +349,14 @@ namespace HartreeFock {
         // doubles vectors for both moments. No explicit triples dipole terms.
         const auto lambda = sector.lift(EOM::solveLinear(left, sector.gaps, -sector.project(eq.gradient())));
         const Moments dipoles(s, correction ? correction->corrected : cc.amplitudes(), lambda);
-        for (int k = 0; k < selected; ++k) {
+        for (int k = first; k < end; ++k) {
             s.check();
             const auto l = sector.lift(roots.left.col(k));
             const auto r = sector.lift(roots.right.col(k));
             double w = roots.energies[k];
-            if (w <= 0.) throw std::runtime_error("Nonpositive EOM excitation. Check HF stability.");
             if (correction) w += correction->shift(w, l, r);
             result.transitions.push_back(dipoles.transition(w, l, r));
-            result.transitions.back().eomParentRoot = k + 1;
+            result.transitions.back().eomParentRoot = k - first + 1;
         }
         // The star shift can reorder roots. Preserve the chart's assumption
         // that adjacent transitions are ordered by the final photon energy.

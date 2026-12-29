@@ -77,7 +77,8 @@ namespace HartreeFock::EOM {
 			return limit;
 		}
 
-		Ritz davidson(const Action& apply, const VectorXd& diagonal, Index k, const MatrixXd& guesses)
+		Ritz davidson(const Action& apply, const VectorXd& diagonal, Index k, const MatrixXd& guesses,
+			double maxEnergy)
 		{
 			const Index n = diagonal.size();
 			const Index limit = capacity(n, k);
@@ -151,7 +152,7 @@ namespace HartreeFock::EOM {
 							throw std::runtime_error("Inconsistent conjugate Davidson pair");
 						residual.col(j) += b * vectors.col(j + 1);
 						residual.col(j + 1) -= b * vectors.col(j);
-						complex |= std::abs(b) > 1.e-10;
+						complex |= values[j] <= maxEnergy && std::abs(b) > 1.e-10;
 					}
 					auto r = residual.middleCols(j, b == 0. ? 1 : 2);
 					if (r.norm() <= tolerance * vectors.middleCols(j, r.cols()).norm())
@@ -176,6 +177,9 @@ namespace HartreeFock::EOM {
 				if (done)
 				{
 					if (complex) throw std::runtime_error("Complex EOM root in the requested energy range");
+					while (count && values[count - 1] > maxEnergy) --count;
+					values.conservativeResize(count);
+					vectors.conservativeResize(n, count);
 					vectors.colwise().normalize();
 					return { std::move(values), std::move(vectors) };
 				}
@@ -207,7 +211,7 @@ namespace HartreeFock::EOM {
 			throw std::runtime_error("EOM Davidson roots failed to converge");
 		}
 
-		Ritz dense(const MatrixXd& matrix, Index k)
+		Ritz dense(const MatrixXd& matrix, Index k, double maxEnergy)
 		{
 			Eigen::EigenSolver<MatrixXd> solver(matrix);
 			if (solver.info() != Eigen::Success || !solver.eigenvalues().allFinite())
@@ -215,6 +219,7 @@ namespace HartreeFock::EOM {
 			const auto& lambda = solver.eigenvalues();
 			const auto order = orderOf(lambda.real());
 			while (k < matrix.rows() && std::abs(lambda[order[k]] - lambda[order[k - 1]]) < 1.e-10) ++k;
+			while (k && lambda[order[k - 1]].real() > maxEnergy) --k;
 			Ritz result{ VectorXd(k), MatrixXd(matrix.rows(), k) };
 			for (Index j = 0; j < k; ++j)
 			{
@@ -234,30 +239,37 @@ namespace HartreeFock::EOM {
 	}
 
 	Eigenstates diagonalize(const Action& right, const Action& transpose,
-		const VectorXd& diagonal, int roots, const MatrixXd& guesses, bool forceIterative)
+		const VectorXd& diagonal, int roots, const MatrixXd& guesses, bool forceIterative, double maxEnergy)
 	{
 		const Index n = diagonal.size();
-		if (!right || !transpose || !diagonal.allFinite() || roots < 0 ||
+		if (!right || !transpose || !diagonal.allFinite() || roots < 0 || std::isnan(maxEnergy) ||
 			(guesses.cols() && (guesses.rows() != n || !guesses.allFinite())))
 			throw std::invalid_argument("Invalid EOM eigensolver inputs");
 		if (!n) return {};
-		const Index k = roots == 0 || roots >= n ? n : roots;
+		Index k = roots == 0 || roots >= n ? n : roots;
 		if (k > denseLimit)
 			throw std::length_error("Too many EOM roots. Specify a smaller excited-state count.");
 
+		// Choose the prefix on the right, then pair exactly that many
+		// left roots even if rounding puts one across the boundary.
+		constexpr double unlimited = (std::numeric_limits<double>::infinity)();
 		Ritz r, l;
 		if (!forceIterative && usesDenseSolver(n, k))
 		{
 			MatrixXd matrix(n, n);
 			for (Index j = 0; j < n; ++j)
 				matrix.col(j) = product(right, VectorXd::Unit(n, j));
-			r = dense(matrix, k);
-			l = dense(matrix.transpose(), k);
+			r = dense(matrix, k, maxEnergy);
+			k = (std::min)(k, r.values.size());
+			if (!k) return {};
+			l = dense(matrix.transpose(), k, unlimited);
 		}
 		else
 		{
-			r = davidson(right, diagonal, k, guesses);
-			l = davidson(transpose, diagonal, k, r.vectors);
+			r = davidson(right, diagonal, k, guesses, maxEnergy);
+			k = (std::min)(k, r.values.size());
+			if (!k) return {};
+			l = davidson(transpose, diagonal, k, r.vectors, unlimited);
 		}
 
 		if ((r.values.head(k) - l.values.head(k)).cwiseAbs().maxCoeff() > 1.e-7)

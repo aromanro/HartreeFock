@@ -26,6 +26,21 @@ HartreeFock/x64/Debug/HartreeFock.vcxproj.FileListAbsolute.txt
 *.iobj
 *.ipdb
 
+# Local CMake and Visual Studio build products
+/build-cmake/
+/.vs/
+/obj/
+/lib/
+/HartreeFock/x64/
+
+# Local benchmarks, reference calculations and comparison data
+/tests/
+/spectrum_comparison/
+
+# Local review notes and reference guides
+/local_docs/
+/ROBUSTNESS.md
+
 # Basis data copied next to the Visual Studio executable
 /x64/*/*.nw
 /x64/*/sto?g.txt

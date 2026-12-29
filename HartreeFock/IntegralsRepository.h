@@ -8,6 +8,7 @@
 #include "GaussianMoment.h"
 #include "BoysFunctions.h"
 
+#include <atomic>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -131,7 +132,7 @@ namespace GaussianIntegrals {
 			boysFunctions.clear();
 		}
 
-		void CalculateElectronElectronIntegrals();
+		void CalculateElectronElectronIntegrals(const std::atomic_bool* cancel = nullptr);
 
 		// Fixed-geometry SCF states can share the completed packed AO table.
 		// Reset and recalculation detach this repository from the old table.
@@ -169,7 +170,7 @@ namespace GaussianIntegrals {
 		friend class MolecularOrbitalsIntegralsRepository;
 		const GaussianNuclear& getNuclearVertical(const Systems::Atom& atom, const Orbitals::GaussianOrbital& gaussian1, const Orbitals::GaussianOrbital& gaussian2);
 
-		inline void CalculateElectronElectronIntegrals23(int i, const Orbitals::ContractedGaussianOrbital& orb1);
+		inline bool CalculateElectronElectronIntegrals23(int i, const Orbitals::ContractedGaussianOrbital& orb1, const std::atomic_bool* cancel);
 		inline void CalculateElectronElectronIntegrals4(int i, int j, int k, long long int ij, const Orbitals::ContractedGaussianOrbital& orb1, const Orbitals::ContractedGaussianOrbital& orb2, const Orbitals::ContractedGaussianOrbital& orb3);
 
 		inline static long long int GetTwoIndex(long long int i, long long int j)

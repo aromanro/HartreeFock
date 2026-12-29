@@ -3,6 +3,7 @@
 #include "RestrictedHartreeFock.h"
 #include "UnrestrictedHartreeFock.h"
 #include "CISGeometry.h"
+#include <Eigen/Eigenvalues>
 #include <Eigen/LU>
 #include <algorithm>
 #include <array>
@@ -310,16 +311,51 @@ namespace {
         return A;
     }
 
-    M solveResponse(const M& A,const M& rhs,double& residual)
+    M solveResponse(const M& A,const M& rhs,double& residual,const Reference* structural=nullptr,
+                    bool dipole=false)
     {
         if(!rhs.allFinite()) throw std::runtime_error("Nonfinite CPHF right hand side");
         const int size=int(A.rows());
         M solution=M::Zero(size,rhs.cols());
         if(size) {
+            constexpr double threshold=1.e-11;
             Eigen::FullPivLU<M> solver(A);
-            if(!solver.isInvertible() || solver.rcond()<1.e-11)
-                throw std::runtime_error("Ill-conditioned HF response at this geometry");
-            solution=solver.solve(rhs);
+            if(solver.isInvertible() && solver.rcond()>=threshold)
+                solution=solver.solve(rhs);
+            else {
+                // In a degenerate open-shell state (e.g. OH) rotating the
+                // occupied pi component about the bond costs no energy.
+                // Use the minimum-norm structural response only if the
+                // undetermined rotations leave the requested dipole fixed.
+                // The unprojected residual below checks all nuclear sources.
+                if (!structural || structural->restricted ||
+                    structural->mol.alphaElectrons==structural->mol.betaElectrons)
+                    throw std::runtime_error("Ill-conditioned HF response at this geometry");
+                check(structural->hf);
+                Eigen::SelfAdjointEigenSolver<M> eig(A);
+                if (eig.info()!=Eigen::Success || !eig.eigenvalues().allFinite())
+                    throw std::runtime_error("HF response diagonalization failed");
+                const double cutoff=threshold*eig.eigenvalues().cwiseAbs().maxCoeff();
+                if (eig.eigenvalues().cwiseAbs().minCoeff()>cutoff)
+                    throw std::runtime_error("Ill-conditioned HF response at this geometry");
+                M components=eig.eigenvectors().transpose()*rhs;
+                for(int i=0;i<size;++i) {
+                    if(std::abs(eig.eigenvalues()[i])>cutoff) {
+                        components.row(i)/=eig.eigenvalues()[i];
+                        continue;
+                    }
+                    components.row(i).setZero();
+                    if (dipole) {
+                        const auto change=differentiateOrbitals(*structural,eig.eigenvectors().col(i),nullptr);
+                        const auto& moments=structural->hf.GetMomentMatrix();
+                        const M density=change.P[0]+change.P[1];
+                        for(const auto* axis:{&moments.matrix,&moments.matrixY,&moments.matrixZ})
+                            if (!(std::abs(dot(density,*axis))<1.e-8))
+                                throw std::runtime_error("Ambiguous dipole in a degenerate HF state");
+                    }
+                }
+                solution.noalias()=eig.eigenvectors()*components;
+            }
             residual=(A*solution-rhs).norm()/(1.+rhs.norm());
             if (!(residual<1.e-8))
                 throw std::runtime_error("CPHF residual too large");
@@ -346,7 +382,7 @@ namespace {
             e.out.gradient-=rhs.transpose()*z.col(0);
             return;
         }
-        const M solution=solveResponse(A,rhs,e.out.responseResidual);
+        const M solution=solveResponse(A,rhs,e.out.responseResidual,&r,e.out.dipoleJacobian.size()!=0);
         const auto& moments=r.hf.GetMomentMatrix();
         const M* axes[]={&moments.matrix,&moments.matrixY,&moments.matrixZ};
         for(int y=0;y<r.d;++y) {

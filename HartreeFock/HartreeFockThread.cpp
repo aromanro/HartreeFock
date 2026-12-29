@@ -218,15 +218,22 @@ void HartreeFockThread::ApproachStart(const BondLengthScan& scan)
 	for (position = scan.Distance(scan.FirstIndex()); !terminate && position < start - bigStep / 2.; position += bigStep)
 	{
 		SetBondLength(position);
-		algorithm->Init(&molecule);
-		algorithm->Calculate();
+		try {
+			algorithm->Init(&molecule);
+			if (!terminate) algorithm->CalculateStable();
+		}
+		catch (const std::runtime_error&) {
+			// A failed warm-up point has no result. Keep the last usable density.
+		}
 	}
 }
 
 double HartreeFockThread::CalculatePoint(HartreeFock::CISequence* sequence, HartreeFock::CISequencePoint* corrected)
 {
-	const double energy = algorithm->Calculate();
-	if (terminate || !opt.computePostHF) return energy;
+	const double energy = algorithm->CalculateStable();
+	if (terminate) return energy;
+	if (!algorithm->converged) throw std::runtime_error("SCF did not converge.");
+	if (!opt.computePostHF) return energy;
 	try {
 		if (opt.CIScan()) {
 			if (sequence)
@@ -262,12 +269,11 @@ void HartreeFockThread::Scan()
 	{
 		position = scan.Distance(i);
 		SetBondLength(position);
-		algorithm->Init(&molecule);
-		if (terminate) return;
-
 		double result = 0;
 		HartreeFock::CISequencePoint point{};
 		try {
+			algorithm->Init(&molecule);
+			if (terminate) return;
 			result = CalculatePoint(sequence ? &*sequence : nullptr, corrected ? &point : nullptr);
 			if (terminate) return;
 			if (!std::isfinite(result) || !std::isfinite(algorithm->HOMOEnergy))
@@ -281,7 +287,6 @@ void HartreeFockThread::Scan()
 			continue;
 		}
 
-		if (!algorithm->converged) converged = false;
 		results.emplace_back(position, result * Hartree, algorithm->HOMOEnergy * Hartree);
 		if (sequence) trackedResults.push_back(sequence->Points().back());
 		else if (corrected) trackedResults.push_back(point);
@@ -311,11 +316,10 @@ double HartreeFockThread::ComputeAtom(const Systems::AtomWithShells& atom)
 	molecule.alphaElectrons = alphaE;
 	molecule.betaElectrons = betaE;
 	molecule.Init();
-	algorithm->Init(&molecule);
-	if (terminate) return 0;
-
 	double result = 0;
 	try {
+		algorithm->Init(&molecule);
+		if (terminate) return 0;
 		result = CalculatePoint();
 	}
 	catch (const std::runtime_error&) {
@@ -385,7 +389,7 @@ HartreeFock::HartreeFockAlgorithm* HartreeFockThread::PrepareSpectrumReference(c
 	if (!SetAlgorithm(molecule.alphaElectrons == molecule.betaElectrons)) return nullptr;
 	algorithm->Init(&molecule);
 	if (terminate) return nullptr;
-	const double energy = algorithm->Calculate();
+	const double energy = algorithm->CalculateStable();
 	if (terminate) return nullptr;
 	if (!algorithm->converged || !std::isfinite(energy))
 		throw std::runtime_error("Spectrum requires a converged HF solution.");

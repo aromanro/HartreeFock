@@ -110,9 +110,9 @@ namespace HartreeFock {
                 const MatrixXd* axes[]={&m.matrix,&m.matrixY,&m.matrixZ};
                 for (int i=0;i<3;++i) r[i]=-c.transpose()*(*axes[i])*c;
             }
-            Spectral::ElectronicTransition line(const CIResult& sol,int i,int j,const MatrixXd& one) const {
+            Spectral::ElectronicTransition line(const VectorXd& energies,int i,int j,const MatrixXd& one) const {
                 Spectral::ElectronicTransition tr;
-                tr.energy=sol.totalHartree[j]-sol.totalHartree[i];
+                tr.energy=energies[j]-energies[i];
                 if (!(tr.energy>1.e-10)) throw std::invalid_argument("CI transition requires a positive gap");
                 tr.lowerState=i;
                 tr.upperState=j;
@@ -142,18 +142,28 @@ namespace HartreeFock {
                 throw std::invalid_argument("CI transition requires the original geometry");
         }
         const auto dm=ComputeCIDensity(sol,i,j,false,&hf.terminate);
-        return Dipoles(hf,sol).line(sol,i,j,dm.one);
+        return Dipoles(hf,sol).line(sol.totalHartree,i,j,dm.one);
+    }
+
+    std::vector<Spectral::ElectronicTransition> CI::transitions(const HartreeFockAlgorithm& hf,
+        const CIResult& sol,const VectorXd& energies,int lower)
+    {
+        if (lower<0 || lower>=energies.size() || energies.size()>sol.coefficients.cols())
+            throw std::invalid_argument("Invalid CI transition window");
+        std::vector<Spectral::ElectronicTransition> lines;
+        const Dipoles dipoles(hf,sol);
+        const Space space(sol.space,&hf.terminate);
+        const auto& x=sol.coefficients;
+        for (int j=0;j<energies.size();++j) {
+            if (energies[j]-energies[lower]<=1.e-10) continue;
+            const auto one=densities(space,x.col(lower),x.col(j),false).one;
+            lines.push_back(dipoles.line(energies,lower,j,one));
+        }
+        return lines;
     }
 
     void CI::properties(const HartreeFockAlgorithm& hf,CIResult& sol)
     {
-        const Dipoles dipoles(hf,sol);
-        const Space space(sol.space,&hf.terminate);
-        const auto& x=sol.coefficients;
-        for (int j=1;j<x.cols();++j) {
-            if (sol.totalHartree[j]-sol.totalHartree[0]<=1.e-10) continue;
-            const auto one=densities(space,x.col(0),x.col(j),false).one;
-            sol.spectrum.transitions.push_back(dipoles.line(sol,0,j,one));
-        }
+        sol.spectrum.transitions=transitions(hf,sol,sol.totalHartree,0);
     }
 }

@@ -121,6 +121,7 @@
     <ClCompile Include="GaussianOverlap.cpp" />
     <ClCompile Include="GaussianTwoElectrons.cpp" />
     <ClCompile Include="HartreeFockAlgorithm.cpp" />
+    <ClCompile Include="SCFStability.cpp" />
     <ClCompile Include="IntegralsRepository.cpp" />
     <ClCompile Include="MathUtils.cpp" />
     <ClCompile Include="Molecule.cpp" />

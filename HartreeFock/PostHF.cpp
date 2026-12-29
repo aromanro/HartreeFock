@@ -206,10 +206,8 @@ namespace HartreeFock {
                 if (!std::isfinite(states[j].totalHartree) ||
                     (j && states[j].parentColumn <= states[j-1].parentColumn))
                     throw std::invalid_argument("Invalid CAS corrections or parent order.");
-                if (states[j].totalHartree < states[0].totalHartree - 1.e-10)
-                    throw std::runtime_error("PT2 moved another root below the selected CAS parent. Review the active space.");
             }
-            std::stable_sort(order.begin()+1, order.end(), [&](auto i, auto j) {
+            std::stable_sort(order.begin(), order.end(), [&](auto i, auto j) {
                 return states[i].totalHartree < states[j].totalHartree;
             });
             return order;
@@ -236,7 +234,9 @@ namespace HartreeFock {
             const auto order = energyOrder(info.corrections);
             for (std::size_t i = 0; i < order.size(); ++i)
                 info.corrections[order[i]].correctedIndex = static_cast<int>(i);
-            info.lowestHartree = info.corrections[0].totalHartree;
+            const auto& lower = info.corrections[order.front()];
+            info.lowestHartree = lower.totalHartree;
+            info.spinSquared = result.spinSquared[lower.parentColumn];
             CI::check(&hf.terminate);
         }
 
@@ -248,14 +248,15 @@ namespace HartreeFock {
                 const bool ground = quantity == CIScanQuantity::GroundTotal;
                 const auto parent = ciStates(hf, method, ci, {ground ? 0 : root, 0.}, false, &info);
                 correct(hf, method, ci, parent, info);
-                const auto& lower = info.corrections.front();
-                for (auto j : energyOrder(info.corrections)) {
+                const auto order = energyOrder(info.corrections);
+                const auto& lower = info.corrections[order.front()];
+                for (auto j : order) {
                     const auto& upper = info.corrections[j];
                     const double gap = upper.totalHartree - lower.totalHartree;
                     if (!ground && (gap <= 1.e-10 || --root != 0)) continue;
                     if (point) {
-                        *point = {lower.parentHartree, upper.parentHartree, parent.spinSquared[0],
-                            parent.spinSquared[j], {}, upper.parentColumn, 1., 1., 1.,
+                        *point = {lower.parentHartree, upper.parentHartree, parent.spinSquared[lower.parentColumn],
+                            parent.spinSquared[upper.parentColumn], {}, upper.parentColumn, 1., 1., 1.,
                             parent.gradientNorm, parent.residualNorm.maxCoeff(), lower, upper, info.limitedWindow};
                     }
                     return quantity == CIScanQuantity::Gap ? gap : upper.totalHartree;
@@ -337,21 +338,33 @@ namespace HartreeFock {
     {
         limits.validate();
         const auto order = energyOrder(corrections);
+        const auto lower = order.front();
         auto spectrum = parent;
         spectrum.transitions.clear();
+        // State zero denotes the physical lower state for absorption and
+        // polarizability. Exchange its label with the new lower parent,
+        // carrying explicit populations along. The default populates zero.
+        if (lower && spectrum.populations.size()>1) {
+            if (spectrum.populations.size()<=lower) spectrum.populations.resize(lower+1);
+            std::swap(spectrum.populations[0],spectrum.populations[lower]);
+        }
         std::vector<const Spectral::ElectronicTransition*> lines(order.size());
-        for (const auto& line : parent.transitions)
-            if (!line.lowerState && line.upperState < lines.size()) lines[line.upperState] = &line;
+        for (const auto& line : parent.transitions) {
+            if (line.lowerState == lower && line.upperState < lines.size()) lines[line.upperState] = &line;
+            if (line.upperState == lower && line.lowerState < lines.size()) lines[line.lowerState] = &line;
+        }
         for (auto j : order) {
             if (corrections[j].parentColumn != static_cast<int>(j))
                 throw std::invalid_argument("Correct every candidate before sorting a CAS spectrum.");
-            const double gap = corrections[j].totalHartree - corrections[0].totalHartree;
+            const double gap = corrections[j].totalHartree - corrections[lower].totalHartree;
             if (gap <= 1.e-10) continue;
             if (!limits.allows(spectrum.transitions.size(), gap)) break;
             if (!lines[j]) throw std::runtime_error(
                 "Missing CAS transition dipole. Check for a degenerate lower state.");
             auto line = *lines[j];
-            line.energy = gap; // Electron populations and signed moments stay indexed by parent.
+            line.lowerState = 0;
+            line.upperState = static_cast<unsigned>(j ? j : lower);
+            line.energy = gap;
             spectrum.transitions.push_back(line);
         }
         return spectrum;
@@ -539,12 +552,25 @@ namespace HartreeFock {
             auto result = withReference(hf, [&](auto&) { return ciStates(hf, method, ci, limits, true, &info); });
             if (CorrectCAS(method, ci)) {
                 correct(hf, method, ci, result, info);
-                auto spectrum = CorrectedCASLines(result.spectrum, info.corrections, limits);
                 if (summary) {
                     for (const auto& line : result.spectrum.transitions)
                         if (line.upperState < info.parentCount) info.parentTransitions.push_back(line);
-                    *summary = std::move(info);
                 }
+                // A crossing changes the bra in every transition. A split
+                // degeneracy can also require a previously absent dipole.
+                // Use both original CI vectors and only the corrected gaps.
+                if (info.corrections.front().correctedIndex != 0 ||
+                    (info.parentCount>1 && result.totalHartree[1]-result.totalHartree[0]<=1.e-10)) {
+                    Eigen::VectorXd energies(info.parentCount);
+                    int lower=0;
+                    for (const auto& state : info.corrections) {
+                        energies[state.parentColumn]=state.totalHartree;
+                        if (!state.correctedIndex) lower=state.parentColumn;
+                    }
+                    result.spectrum.transitions=CI::transitions(hf,result,energies,lower);
+                }
+                auto spectrum = CorrectedCASLines(result.spectrum, info.corrections, limits);
+                if (summary) *summary = std::move(info);
                 return spectrum;
             }
             if (summary) *summary = std::move(info);

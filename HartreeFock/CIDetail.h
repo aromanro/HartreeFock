@@ -46,6 +46,8 @@ namespace HartreeFock::CI {
     CIDensity densities(const Space&, const Eigen::Ref<const VectorXd>& bra,
         const Eigen::Ref<const VectorXd>& ket, bool two);
     void properties(const HartreeFockAlgorithm&, CIResult&);
+    std::vector<Spectral::ElectronicTransition> transitions(const HartreeFockAlgorithm&,
+        const CIResult&, const VectorXd& energies, int lower);
     MatrixXd startingOrbitals(const HartreeFockAlgorithm&, const MatrixXd& supplied);
     std::size_t aoSignature(const HartreeFockAlgorithm&);
     CIIntegrals transform(const HartreeFockAlgorithm&, const MatrixXd& C,

@@ -457,6 +457,70 @@ namespace {
         check(diff.norm()<1.e-8,"Nonadditive H2 fragment limit");
     }
 
+    void splitValence(const std::filesystem::path& directory) {
+        Chemistry::Basis basis;
+        basis.Load((directory/"6-31g.1.nw").string());
+        UnrestrictedHartreeFock hf;
+        hf.alpha=.3;
+        hf.initGuess=1.75;
+        hf.normalIterAfterDIIS=0;
+        hf.addAsymmetry=false;
+        Systems::Molecule mol;
+        auto reference=[&](int a,int b,double r) {
+            mol.atoms={*basis.FindAtomByZ(a),*basis.FindAtomByZ(b)};
+            mol.atoms[0].SetPosition({});
+            mol.atoms[1].SetPosition({0.,0.,r});
+            mol.alphaElectrons=(a+b+1)/2;
+            mol.betaElectrons=(a+b)/2;
+            mol.Init();
+            hf.Init(&mol);
+            hf.Calculate();
+            check(hf.converged,"Open-shell 6-31G PT2 reference");
+        };
+        // The small discarded source is consistent with the squared metric
+        // threshold. Compare the energy with a tighter contraction.
+        reference(8,1,1.8);
+        CIRequest req;
+        req.space={{0,1},{2,3,4,5,6},{7,8,9,10},3,2};
+        req.twiceSpin=1;
+        req.stateCount=4;
+        const auto oh=CalculateCASCI(hf,req);
+        MRPT2Options opts;
+        opts.method=MRPT2Method::PartiallyContractedNEVPT2;
+        opts.parentColumns={3};
+        const auto pc=CalculateMRPT2(hf,oh,ParentMethod::CASCI,{},opts).front();
+        opts.metricAbsolute=opts.metricRelative=1.e-14;
+        const auto tight=CalculateMRPT2(hf,oh,ParentMethod::CASCI,{},opts).front();
+        check(pc.projectionError<1.e-5 && std::abs(pc.totalHartree-tight.totalHartree)<1.e-7,
+            "OH 6-31G PC-NEVPT2 contraction lost significant source");
+
+        // The second CAS doublet becomes the lowest corrected state. The
+        // 1 -> 5 transition must be built with a different lower CI vector.
+        reference(7,8,2.18);
+        CISettings ci;
+        ci.inactive={0,1,2,3,4,5};
+        ci.active={6,7,8};
+        ci.correction=MRPT2Method::StronglyContractedNEVPT2;
+        CISummary info;
+        constexpr auto method=PostHFMethod::CASCI;
+        const auto spectrum=PostHFSpectrum(hf,method,{2,0.},ci,&info);
+        const auto parent=CalculateCIParents(hf,method,ci,0);
+        const auto dipole=CITransition(hf,parent,1,5);
+        check(info.corrections.size()>=6 && info.corrections[1].correctedIndex==0 &&
+            info.lowestHartree==info.corrections[1].totalHartree &&
+            spectrum.transitions.size()==2 && spectrum.transitions[1].lowerState==0 &&
+            spectrum.transitions[1].upperState==5 &&
+            std::abs(spectrum.transitions[1].energy-(info.corrections[5].totalHartree-info.lowestHartree))<1.e-10 &&
+            std::abs(spectrum.transitions[1].getDipoleStrength()-dipole.getDipoleStrength())<1.e-9,
+            "Reordered NO 6-31G SC-NEVPT2 transition");
+        CISequencePoint point{};
+        const double gap=PostHFScanEnergy(hf,method,1,ci,CIScanQuantity::Gap,&point);
+        check(point.lowerPT.parentColumn==1 && point.upperPT.parentColumn==0 &&
+            std::abs(gap-spectrum.transitions[0].energy)<1.e-10,
+            "Reordered NO SC-NEVPT2 scan");
+        std::cout<<"OH PC-NEVPT2 metric and reordered NO SC-NEVPT2 in 6-31G passed\n";
+    }
+
     void metricTest() {
         MatrixXd D(2,2);
         D<<2.,.5,.5,1.;
@@ -504,6 +568,7 @@ void runMRPT2Tests(const std::filesystem::path& sto) {
     fragments(basis);
     TestMRPT2Solver();
     TestMRPT2Adapters(basis);
+    splitValence(sto.parent_path());
 }
 
 void benchmarkMRPT2(const std::filesystem::path& sto,bool streamed) {

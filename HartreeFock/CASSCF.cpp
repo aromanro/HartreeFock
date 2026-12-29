@@ -84,9 +84,10 @@ namespace HartreeFock {
         }
     }
 
-    OrbitalGradient CASSCFGradient(const CIResult& states, const MatrixXd& hMO,
+    static OrbitalGradient referenceGradient(const CIResult& states, const MatrixXd& hMO,
         const std::function<double(int,int,int,int)>& eri,
-        const std::vector<double>& weights, const std::atomic_bool* cancel)
+        const std::vector<double>& weights, const std::atomic_bool* cancel,
+        VectorXd* fockDiagonal, VectorXd* activeOccupations)
     {
         checkCancel(cancel);
         if (!eri || hMO.rows() == 0 || hMO.rows() != hMO.cols() || !hMO.allFinite() ||
@@ -101,6 +102,8 @@ namespace HartreeFock {
         if (!result.values.size()) return result;
 
         const auto density = ensembleDensity(states, w, cancel);
+        if (activeOccupations) *activeOccupations = density.one.diagonal();
+        if (fockDiagonal) fockDiagonal->resize(m);
         const auto& active = s.active;
         const int k = static_cast<int>(active.size());
         MatrixXd G = MatrixXd::Zero(m, m);
@@ -112,14 +115,16 @@ namespace HartreeFock {
                 for (int i : s.inactive) value += 2. * eri(t,p,i,i) - eri(t,i,i,p);
                 return value;
             };
-            for (int i : s.inactive) {
+            auto fock = [&](int i) {
                 double value = fc(i);
                 for (int u = 0; u < k; ++u)
                     for (int v = 0; v < k; ++v)
                         value += density.one(u,v) * (eri(t,i,active[u],active[v])
                             - .5 * eri(t,active[u],i,active[v]));
-                G(t,i) = 2. * value;
-            }
+                return value;
+            };
+            if (fockDiagonal) (*fockDiagonal)[t] = fock(t);
+            for (int i : s.inactive) G(t,i) = 2. * fock(i);
             for (int v = 0; v < k; ++v) {
                 checkCancel(cancel);
                 const double one = fc(active[v]);
@@ -133,6 +138,13 @@ namespace HartreeFock {
             }
         }
         return pack(std::move(result),G);
+    }
+
+    OrbitalGradient CASSCFGradient(const CIResult& states, const MatrixXd& hMO,
+        const std::function<double(int,int,int,int)>& eri,
+        const std::vector<double>& weights, const std::atomic_bool* cancel)
+    {
+        return referenceGradient(states,hMO,eri,weights,cancel,nullptr,nullptr);
     }
 
     namespace {
@@ -189,7 +201,8 @@ namespace HartreeFock {
 
         // L-BFGS only stores accepted displacement-gradient pairs, in the same
         // labelled moving MO frame. Do not canonicalize inside the search.
-        VectorXd direction(const VectorXd& gradient, const std::vector<Secant>& history)
+        VectorXd direction(const VectorXd& gradient, const VectorXd& inverse,
+            const std::vector<Secant>& history)
         {
             VectorXd d = gradient;
             std::vector<double> alpha(history.size());
@@ -198,9 +211,10 @@ namespace HartreeFock {
                 alpha[j] = h.rho * h.step.dot(d);
                 d -= alpha[j] * h.change;
             }
+            d.array() *= inverse.array();
             if (!history.empty()) {
                 const auto& h = history.back();
-                d *= 1. / (h.rho * h.change.squaredNorm());
+                d *= 1. / (h.rho * (inverse.array()*h.change.array().square()).sum());
             }
             for (size_t j = 0; j < history.size(); ++j) {
                 const auto& h = history[j];
@@ -230,8 +244,28 @@ namespace HartreeFock {
             return c * rotation;
         }
 
+        // Independent-particle curvature in each rotation plane. Rotations
+        // involving core orbitals can be orders of magnitude stiffer than
+        // rotations of a weakly occupied active orbital into a virtual one.
+        // Bound the inverse for nearly redundant or inverted orbital pairs.
+        VectorXd preconditioner(const ActiveSpace& s, const OrbitalGradient& g,
+            const VectorXd& eps, const VectorXd& activeOccupations)
+        {
+            VectorXd occ = VectorXd::Zero(eps.size());
+            for (int i : s.inactive) occ[i] = 2.;
+            for (Index i=0; i<activeOccupations.size(); ++i)
+                occ[s.active[i]] = activeOccupations[i];
+            VectorXd inverse(g.values.size());
+            for (Index i=0; i<inverse.size(); ++i) {
+                const auto [t,p] = g.planes[i];
+                inverse[i] = 1. / (std::max)(.01, 2.*std::abs((occ[p]-occ[t])*(eps[t]-eps[p])));
+            }
+            return inverse;
+        }
+
         OrbitalGradient derivative(const HartreeFockAlgorithm& hf, const CIResult& result,
-            const std::vector<double>& weights, const CIRequest& request, size_t& workspace)
+            const std::vector<double>& weights, const CIRequest& request, size_t& workspace,
+            VectorXd& inverse)
         {
             const auto& c = result.orbitalsAO;
             const int m = static_cast<int>(c.cols()), k = static_cast<int>(result.space.active.size());
@@ -244,13 +278,15 @@ namespace HartreeFock {
             const double rdm = sizeof(double)*(double(k)*k*k*k + double(k)*k);
             const double density = CI::densityWorkspace(result.space,true) + rdm;
             checkCancel(&hf.terminate);
+            VectorXd eps;
             if (request.selective) {
                 const auto transform = CI::selectiveFockWorkspace(m,k);
                 const double peak = base + (std::max)(density,double(transform)+rdm);
                 workspace = (std::max)(workspace,CI::checkedBytes(peak,budget));
                 const auto average = ensembleDensity(result,
                     normalizedWeights(weights,result.coefficients.cols()),&hf.terminate);
-                const auto G = CI::selectiveFock(hf,c,result.space,average,transform);
+                const auto G = CI::selectiveFock(hf,c,result.space,average,transform,&eps);
+                inverse = preconditioner(result.space,planes,eps,average.one.diagonal());
                 return pack(std::move(planes),G);
             }
             // Reference transform retains packed MO ERIs while building the RDM.
@@ -260,7 +296,10 @@ namespace HartreeFock {
             workspace = (std::max)(workspace,CI::checkedBytes(peak,budget));
             const auto eri = hf.integralsRepository.TransformSpatialIntegrals(c);
             const MatrixXd h = c.transpose()*hf.h*c;
-            return CASSCFGradient(result,h,eri,weights,&hf.terminate);
+            VectorXd occupations;
+            auto g = referenceGradient(result,h,eri,weights,&hf.terminate,&eps,&occupations);
+            inverse = preconditioner(result.space,g,eps,occupations);
+            return g;
         }
     }
 
@@ -302,7 +341,8 @@ namespace HartreeFock {
         };
 
         auto state = solve(options.initialOrbitals,inner);
-        auto g = derivative(hf,state,options.weights,request,workspace);
+        VectorXd inverse;
+        auto g = derivative(hf,state,options.weights,request,workspace,inverse);
         std::vector<Secant> history;
         std::vector<double> energies{state.objective};
         int rejected = 0;
@@ -337,7 +377,7 @@ namespace HartreeFock {
 
             bool accepted = false;
             for (;;) {
-                VectorXd step = direction(g.values,history);
+                VectorXd step = direction(g.values,inverse,history);
                 if (!step.allFinite() || step.dot(g.values) >= 0.) {
                     history.clear();
                     step = -g.values;
@@ -360,12 +400,22 @@ namespace HartreeFock {
                         ++rejected;
                         continue;
                     }
-                    if (trial.objective > state.objective + 1.e-4 * g.values.dot(step) ||
+                    // Summing a large inactive energy and diagonalizing the
+                    // CAS Hamiltonian limits the last resolvable decrease.
+                    const double roundoff = 32.*std::numeric_limits<double>::epsilon()*
+                        (std::max)(1.,std::abs(state.objective));
+                    const double delta = trial.objective-state.objective;
+                    if (delta > 1.e-4 * g.values.dot(step) + roundoff ||
                         !continuous(hf,state,trial,weights,options.minimumOverlap,budget,workspace)) {
                         ++rejected;
                         continue;
                     }
-                    auto next = derivative(hf,trial,options.weights,request,workspace);
+                    VectorXd nextInverse;
+                    auto next = derivative(hf,trial,options.weights,request,workspace,nextInverse);
+                    if (delta >= 0. && next.values.norm() >= norm) {
+                        ++rejected;
+                        continue;
+                    }
                     VectorXd y = next.values - g.values;
                     const double curvature = step.dot(y);
                     if (curvature > 1.e-10 * step.norm() * y.norm()) {
@@ -374,6 +424,7 @@ namespace HartreeFock {
                     } else history.clear();
                     state = std::move(trial);
                     g = std::move(next);
+                    inverse = std::move(nextInverse);
                     energies.push_back(state.objective);
                     accepted = true;
                     break;

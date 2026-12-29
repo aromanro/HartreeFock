@@ -79,10 +79,8 @@ namespace HartreeFock::CI {
                         for (int i = 0; i < m; ++i)
                             for (int j = 0; j <= i; ++j)
                                 input(i,j) = input(j,i) = ao(p,q,i,j);
-                        if (!s.inactive.empty()) {
-                            addPotential(fc, Dc, input, p, q);
-                            if (density) addPotential(fa, Da, input, p, q);
-                        }
+                        if (!s.inactive.empty()) addPotential(fc, Dc, input, p, q);
+                        if (density) addPotential(fa, Da, input, p, q);
                         work.noalias() = input * active;
                         block.noalias() = active.transpose() * work;
                         Index uv = 0;
@@ -166,10 +164,13 @@ namespace HartreeFock::CI {
     }
 
     MatrixXd selectiveFock(const HartreeFockAlgorithm& hf, const MatrixXd& C,
-        const ActiveSpace& space, const CIDensity& density, std::size_t workspaceBytes)
+        const ActiveSpace& space, const CIDensity& density, std::size_t workspaceBytes,
+        VectorXd* fockDiagonal)
     {
         const HalfTransform data(hf, C, space, &density, workspaceBytes);
         const Index k = data.active.cols();
+        if (fockDiagonal)
+            *fockDiagonal = (C.transpose() * (data.fc + data.fa) * C).diagonal();
         // Keep the first index in AOs until all G columns have been formed.
         MatrixXd G = MatrixXd::Zero(C.rows(), C.cols());
         for (int i : space.inactive)

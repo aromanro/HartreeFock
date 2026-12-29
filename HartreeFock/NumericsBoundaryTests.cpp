@@ -1429,6 +1429,40 @@ END
 			throw std::runtime_error("EOM cutoff must precede the final star shift");
 	}
 
+	void checkEOMOpenShell(const Chemistry::Basis& basis)
+	{
+		// In the unfiltered Jacobian, B and C have two reference partners
+		// split by a few microhartree. F and OH lie at numerical zero.
+		for (unsigned int z : {5u, 6u, 9u, 8u}) {
+			auto mol = neutralAtom(basis, z);
+			if (z == 8) {
+				mol.atoms.push_back(neutralAtom(basis, 1).atoms.front());
+				mol.atoms.back().SetPosition({0., 0., 1.83});
+				mol.alphaElectrons = 5;
+				mol.betaElectrons = 4;
+				mol.Init();
+			}
+			HartreeFock::UnrestrictedHartreeFock uhf;
+			uhf.normalIterAfterDIIS = 0;
+			uhf.Init(&mol);
+			uhf.Calculate();
+			HartreeFock::EOMCCSD solver(uhf);
+			const auto lines = solver.spectrum({2});
+			const double expected = z == 5 ? .113656007255 : z == 6 ? .109700740534 :
+				z == 9 ? .972934940678 : .224243623977;
+			if (lines.transitions.size() != 2 || lines.transitions[0].eomParentRoot != 1 ||
+				lines.transitions[1].eomParentRoot != 2 ||
+				!(std::abs(lines.transitions[0].energy - expected) < 1.e-8 &&
+					std::abs(solver.excitationEnergy(1) - expected) < 1.e-8))
+				throw std::runtime_error("EOM reference rotation counted as an excited state");
+			if (z == 9) {
+				try { solver.excitationEnergy(3); }
+				catch (const std::runtime_error&) { continue; }
+				throw std::runtime_error("EOM returned an unavailable fluorine root");
+			}
+		}
+	}
+
 	void checkEOMLithiumSearch(const std::filesystem::path& directory)
 	{
 		// 155-dimensional SD space, independent 324-determinant Newton reference.
@@ -1521,6 +1555,18 @@ END
 				continue;
 			}
 			throw std::runtime_error("EOM solver silently discarded an imaginary part");
+		}
+
+		// An expanded search can encounter a complex pair beyond the
+		// requested energy window, as for water/6-31G at 24 eV.
+		a(2, 2) = .5;
+		for (bool iterative : { false, true }) {
+			check(diagonalize(right, transpose, gaps, 3, {}, iterative, .75), VectorXd::Constant(1, .5));
+			if (diagonalize(right, transpose, gaps, 3, {}, iterative, .25).energies.size())
+				throw std::runtime_error("EOM ignored an empty cutoff window");
+			try { diagonalize(right, transpose, gaps, 3, {}, iterative, 1.1); }
+			catch (const std::runtime_error&) { continue; }
+			throw std::runtime_error("EOM accepted a complex pair below the cutoff");
 		}
 
 		// Truncate inside a triply degenerate block.
@@ -2146,6 +2192,16 @@ END
 		// The main chart groups each degenerate p triplet into one stick, in increasing
 		// wavelength order. These are the computed values from the benchmark, not observations.
 		const auto spectrum = HartreeFock::PostHFSpectrum(u, HartreeFock::PostHFMethod::CIS, {});
+		// B = 0, so UTDHF and UCIS agree even across this wide energy range.
+		// Degenerate p shells can have different dipole orientations.
+		const auto td = HartreeFock::PostHFSpectrum(u, HartreeFock::PostHFMethod::TDHF,
+			{12, 0., Spectral::CISAlgorithm::Davidson});
+		if (td.cisAlgorithm != Spectral::CISAlgorithm::Davidson || td.transitions.size() != 12 ||
+			spectrum.transitions.size() < 12)
+			throw std::runtime_error("Incorrect hydrogen UTDHF Davidson root count");
+		for (std::size_t k = 0; k < td.transitions.size(); ++k)
+			if (!(std::abs(td.transitions[k].energy - spectrum.transitions[k].energy) < 1.e-9))
+				throw std::runtime_error("Hydrogen UTDHF Davidson disagrees with UCIS");
 		constexpr auto nm = Spectral::SpectrumUnit::Nanometer;
 		const auto sticks = spectrum.absorptionPlot(nm, Spectral::SpectrumRange{ 93.5, 124. }.toEV(nm));
 		constexpr std::pair<double, double> expected[] = {
@@ -3185,6 +3241,7 @@ int main(int argc, char** argv)
 		checkOccupationTracking();
 		checkDeltaSCFRelaxation(basis);
 		checkEOMWater(basis);
+		checkEOMOpenShell(basis);
 		checkEOMLithiumSearch(sto.parent_path());
 		checkWaterCIS(basis);
 		checkClosedShellEquivalence(basis);

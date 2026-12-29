@@ -129,8 +129,8 @@ void CHartreeFockView::OnTimer(UINT_PTR nIDEvent)
 
 	CHartreeFockDoc* pDoc = GetDocument();
 
-	if (timer && nIDEvent == timer && pDoc->isFinished())
-		pDoc->StopThreads(); // Stops the timer and retrieves the results.
+	if (timer && nIDEvent == timer)
+		pDoc->PollCalculation();
 }
 
 void CHartreeFockView::OnDestroy()

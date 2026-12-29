@@ -259,13 +259,11 @@ inline void checkDeltaSCFIon(const HartreeFock::UnrestrictedHartreeFock& one, Sy
     checkGuidedIon(target, false);
 
     RestrictedHartreeFock wrongCount;
-    wrongCount.Init(&ion);
-    wrongCount.Calculate();
     bool rejected = false;
-    try { CalculateDeltaSCF(wrongCount); }
+    try { wrongCount.Init(&ion); }
     catch (const std::invalid_argument&) { rejected = true; }
-    if (!wrongCount.converged || !rejected)
-        throw std::runtime_error("Delta-SCF accepted a restricted pair for a one-electron molecule");
+    if (wrongCount.converged || !rejected)
+        throw std::runtime_error("RHF accepted a restricted pair for a one-electron molecule");
 
     for (const auto& invalid : { DeltaSCFOptions{0, 0, false}, DeltaSCFOptions{-1}, DeltaSCFOptions{1},
              DeltaSCFOptions{0, -1}, DeltaSCFOptions{0, 1}, DeltaSCFOptions{0, 0, true, OccupationTracking::IMOM, true} }) {

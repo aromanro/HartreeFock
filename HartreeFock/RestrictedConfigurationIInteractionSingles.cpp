@@ -389,6 +389,14 @@ namespace HartreeFock {
             throw std::runtime_error("TDHF A - B is unstable or nearly singular");
 
         const auto& U = esMinus.eigenvectors();
+        // For one-electron references B vanishes exactly. Squaring A
+        // loses accuracy at the low end of a wide spectrum, including
+        // inside the projected Davidson solve. Here X = U and Y = 0.
+        if (B.isZero(0.)) {
+            if (d.minCoeff() <= 1.e-6)
+                throw std::runtime_error("Check TDHF A + B stability or near-zero frequencies");
+            return {d, U, U};
+        }
         const Eigen::VectorXd rootD = d.cwiseSqrt();
         const Eigen::MatrixXd R = U * rootD.asDiagonal() * U.transpose();
 

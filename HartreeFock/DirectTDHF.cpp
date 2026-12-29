@@ -1,6 +1,7 @@
 #include "DirectTDHF.h"
 #include "RestrictedConfigurationIInteractionSingles.h"
 #include "UnrestrictedConfigurationInteractionSingles.h"
+#include "TDHFDavidson.h"
 
 #include <Eigen/Cholesky>
 #include <Eigen/Householder>
@@ -21,9 +22,9 @@ namespace Spectral {
 
         // Same lower bounds on A-B and on squared frequencies as in
         // solveSymmetricTDHF, tested without computing eigenvectors.
-        bool stable(Matrix matrix)
+        bool stable(Matrix matrix, double threshold = 1.e-12)
         {
-            matrix.diagonal().array() -= 1.e-12;
+            matrix.diagonal().array() -= threshold;
             return InPlaceLLT(matrix).info() == Eigen::Success;
         }
 
@@ -63,7 +64,8 @@ namespace Spectral {
             B = std::move(blocks.B);
             dipole = cis.getOccupiedVirtualPositionMatrix();
             // Only a near-null A needs the more expensive UHF projection.
-            if (A.rows() && !stable(A)) cis.removeDarkZeroModes(A, B, dipole);
+            if (A.rows() && !stable(A, HartreeFock::TDHF::darkEnergyTolerance))
+                cis.removeDarkZeroModes(A, B, dipole);
         }
         reduce(std::move(A), std::move(B), dipole, &hf.terminate);
     }

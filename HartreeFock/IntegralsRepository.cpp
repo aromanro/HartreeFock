@@ -502,7 +502,7 @@ namespace GaussianIntegrals {
 
 
 
-	inline void IntegralsRepository::CalculateElectronElectronIntegrals23(int i, const Orbitals::ContractedGaussianOrbital& orb1)
+	inline bool IntegralsRepository::CalculateElectronElectronIntegrals23(int i, const Orbitals::ContractedGaussianOrbital& orb1, const std::atomic_bool* cancel)
 	{
 		int j = 0;
 		for (const auto& atom2 : m_Molecule->atoms)
@@ -515,10 +515,14 @@ namespace GaussianIntegrals {
 					for (const auto& atom3 : m_Molecule->atoms)
 						for (const auto& shell3 : atom3.shells)
 							for (const auto& orb3 : shell3.basisFunctions)
+							{
+								if (cancel && *cancel) return false;
 								CalculateElectronElectronIntegrals4(i, j, k++, ij, orb1, orb2, orb3);
+							}
 
-					if (++j > i) return;
+					if (++j > i) return true;
 				}
+		return true;
 	}
 
 
@@ -572,8 +576,10 @@ namespace GaussianIntegrals {
 		electronElectronIntegrals = source.electronElectronIntegrals;
 	}
 
-	void IntegralsRepository::CalculateElectronElectronIntegrals()
+	void IntegralsRepository::CalculateElectronElectronIntegrals(const std::atomic_bool* cancel)
 	{
+		electronElectronIntegrals.reset();
+		if (cancel && *cancel) return;
 		electronElectronIntegrals = std::make_shared<std::valarray<double>>(packedIntegralCount(m_Molecule->CountNumberOfContractedGaussians()));
 
 		int i = 0;
@@ -581,7 +587,14 @@ namespace GaussianIntegrals {
 			for (const auto& shell1 : atom1.shells)
 			{
 				for (const auto& orb1 : shell1.basisFunctions)
-					CalculateElectronElectronIntegrals23(i++, orb1);
+					if (!CalculateElectronElectronIntegrals23(i++, orb1, cancel))
+					{
+						// A partial table must never be used or shared by another state.
+						electronElectronIntegrals.reset();
+						ClearElectronElectronIntermediaries();
+						boysFunctions.clear();
+						return;
+					}
 
 				// Reuse primitive intermediates across Cartesian components of
 				// this shell, then retire them before starting the next shell.

@@ -87,8 +87,98 @@ namespace {
         const auto co2 = AnalyzeVibrations(mol,H);
         require(co2.rotor == Rotor::Linear && co2.modes.cols() == 4 &&
             std::abs(co2.frequenciesCm[1] - co2.frequenciesCm[2]) < 1.e-9, "CO2 bending degeneracy");
-        mol.atoms[0].SetPosition({0., 4.e-7, 0.});
+        mol.atoms[0].SetPosition({0., 8.e-4, 0.});
         require(AnalyzeVibrations(mol,H).borderlineLinear, "Nearly linear molecule warning");
+
+        // A tilted HCN saved to four decimal places should keep both bends.
+        mol.atoms[1].Z = 1;
+        mol.atoms[2].Z = 7;
+        mol.atoms[0].SetPosition({0.,0.,0.});
+        const auto place=[&](bool rounded) {
+            const auto component=[&](double v) {
+                const double x=v/std::sqrt(62.);
+                return (rounded ? std::round(x*1.e4)/1.e4 : x)/Bohr;
+            };
+            for(int i=1;i<=2;++i) {
+                const double r=i==1 ? -1.063 : 1.156;
+                mol.atoms[i].SetPosition({component(2.*r),component(3.*r),component(7.*r)});
+            }
+        };
+        MatrixXd D=MatrixXd::Zero(3,9);
+        D.leftCols(3).setIdentity();
+        D.rightCols(3)=-Eigen::Matrix3d::Identity();
+        place(false);
+        const auto exact=AnalyzeVibrations(mol,H,D);
+        place(true);
+        const auto rounded=AnalyzeVibrations(mol,H,D);
+        require(rounded.rotor==Rotor::Linear && InfraredLines(rounded).size()==4 &&
+            std::abs(rounded.intensities.sum()/exact.intensities.sum()-1.)<1.e-5,
+            "Lost HCN bending intensity after rounding coordinates");
+        require(AlignVibrations(mol,rounded,mol,rounded).J.isIdentity(1.e-8),
+            "Rounded HCN modes rejected in their own frame");
+        require(AnalyzeVibrations(mol,H,D,{},1.e-7).rigidRank==6, "Explicit rank threshold ignored");
+    }
+
+    void roundedTops()
+    {
+        // BH3, NH3 and CH3F with the transverse coordinates rounded in angstroms.
+        for(unsigned z:{5u,7u,6u}) {
+            Systems::Molecule mol;
+            mol.atoms.emplace_back(z);
+            mol.atoms[0].SetPosition({0.,0.,z==5 ? 0. : .35/Bohr});
+            for(int i=0;i<3;++i) mol.atoms.emplace_back(1);
+            mol.atoms[1].SetPosition({1./Bohr,0.,0.});
+            mol.atoms[2].SetPosition({-.5/Bohr,.8660/Bohr,0.});
+            mol.atoms[3].SetPosition({-.5/Bohr,-.8660/Bohr,0.});
+            if (z==6) {
+                mol.atoms.emplace_back(9);
+                mol.atoms[4].SetPosition({0.,0.,1.74/Bohr});
+            }
+            const auto n=3*mol.atoms.size();
+            const auto h=MatrixXd::Identity(n,n);
+            const auto m=AnalyzeVibrations(mol,h,h.topRows(3));
+            const int a=z==6 ? 1 : 0;
+            require(m.rotor==(z==6 ? Rotor::Prolate : Rotor::Oblate) &&
+                m.rotationalCm[a]==m.rotationalCm[a+1],"Rounded symmetric top classification");
+            RotorModel model;
+            model.band.zeta=.1;
+            require(!RotationalBands(m,0.,nullptr,1.,1.,IRIntensityUnit::Relative,model).empty(),
+                "Rounded top cannot use axial model");
+            mol.atoms[1].SetPosition({1.01/Bohr,0.,0.});
+            require(AnalyzeVibrations(mol,h).rotor==Rotor::Asymmetric,"True top asymmetry erased");
+        }
+    }
+
+    void openShellIR(const Chemistry::Basis& basis)
+    {
+        // A real component of a degenerate pi orbital can rotate freely.
+        // Compare the full Cartesian derivatives, including off-axis probes.
+        SurfaceSpec s;
+        s.restricted=false;
+        auto& m=s.molecule;
+        m.atoms={*basis.FindAtomByZ(8),*basis.FindAtomByZ(1)};
+        m.atoms[1].SetPosition({0.,0.,1.83});
+        m.alphaElectrons=5;
+        m.betaElectrons=4;
+        m.Init();
+        DerivativeRequest r;
+        r.hessian=r.dipoleJacobian=DerivativeMethod::Compare;
+        r.extrapolate=true;
+        const auto d=Differentiate(s,CoordinatesBohr(m),r);
+        const auto modes=AnalyzeVibrations(m,d.hessian,d.dipoleJacobian);
+        require(d.minimumStateOverlap>.99 && d.hessianComparison->maximum<1.e-5 &&
+            d.dipoleComparison->maximum<1.e-5 && d.maxResidual<1.e-8 &&
+            std::abs(modes.intensitiesKmPerMol[0]-58.486)<.01,
+            "Open-shell OH response and numerical derivatives disagree");
+        // The library also accepts uninitialized neutral populations.
+        // MoleculeAt assigns the unpaired electron to the other spin.
+        m.alphaElectrons=m.betaElectrons=0;
+        r.hessian=r.dipoleJacobian=DerivativeMethod::Numerical;
+        const auto automatic=Differentiate(s,CoordinatesBohr(m),r);
+        require(automatic.minimumStateOverlap>.99 &&
+            (automatic.hessian-d.hessian).cwiseAbs().maxCoeff()<1.e-5 &&
+            (automatic.dipoleJacobian-d.dipoleJacobian).cwiseAbs().maxCoeff()<1.e-5,
+            "Automatic OH populations lost the occupied-space anchor");
     }
 
     void spectrumSampling()
@@ -280,6 +370,15 @@ namespace {
         sum = 0.;
         for (const auto& line : RotationalBands(top,80.)) sum += line.weight;
         require(std::abs(sum-14.) < 1.e-10, "K-mixed line strength sum");
+        // Nearly spherical and asymmetric rotors exercise high-J blocks
+        // whose unscaled tridiagonal iterations can stall in roundoff.
+        for (auto constants:{Eigen::Vector3d(5.24+2.e-15,5.24,5.24-2.e-15),Eigen::Vector3d(4.86,1.,.829)}) {
+            top.rotationalCm=constants;
+            top.frequenciesCm[0]=3000.;
+            sum=0.;
+            for (const auto& line:RotationalBands(top,100.)) sum+=line.weight;
+            require(std::abs(sum-14.)<1.e-9, "High-J top lost intensity");
+        }
         std::atomic_bool cancelled{true};
         mustReject([&] { InfraredLines(top,298.,&cancelled); }, "Rotor cancellation");
     }
@@ -555,10 +654,14 @@ namespace {
         const auto lowest = [&](int j) {
             return SolveRadial(c.radiiBohr,c.lowerHartree,mass,1,j).energiesHartree[0];
         };
-        const auto prob = [](const RadialTransition& t) { return t.weight/(2.*t.energyHartree*t.dipoleStrength); };
+        const auto prob = [](const RadialTransition& t,double temperature) {
+            const double net=temperature>0. ? -std::expm1(-t.energyHartree/(BoltzmannHartreePerK*temperature)) : 1.;
+            return t.weight/(2.*t.energyHartree*t.dipoleStrength*net);
+        };
         const double ratio = 9.*std::exp(-(lowest(1)-lowest(0))/(BoltzmannHartreePerK*2000.));
-        require(band[0].lowerJ==0 && band[1].lowerJ==1 && std::abs(prob(band[1])/prob(band[0])-ratio)<1.e-10,
-            "Radial spin and magnetic degeneracies");
+        require(band[0].lowerJ==0 && band[1].lowerJ==1 &&
+            std::abs(prob(band[1],2000.)/prob(band[0],2000.)-ratio)<1.e-10 &&
+            std::abs(prob(band[0],2000.)*(1.+ratio)-1.)<1.e-10, "Radial populations or stimulated emission");
         const auto scaled = RadialInfrared(c,mass,2,1,1,2000.,nullptr,1.e307,3.e307);
         for (size_t i=0; i<band.size(); ++i)
             require(std::abs(scaled.at(i).weight-band[i].weight)<1.e-14, "Radial spin-weight scale invariance");
@@ -572,7 +675,7 @@ namespace {
             require(odd.size()==2 && d.nextJRatio==0. && d.nextVRatio==0. &&
                 odd[0].upperJ==0 && odd[1].upperJ==2, "Cold odd-only radial branches");
             for (const auto& line : odd)
-                require(line.lowerJ==1 && std::abs(prob(line)-1.)<1.e-12, "Cold radial normalization");
+                require(line.lowerJ==1 && std::abs(prob(line,t)-1.)<1.e-12, "Cold radial normalization");
         }
         mustReject([&]{ RadialInfrared(c,mass,2,1,0,0.,nullptr,0.,1.); }, "No allowed lower J");
         mustReject([&]{ RadialInfrared(c,mass,2,1,1,0.,nullptr,0.,0.); }, "Zero radial spin weights");
@@ -755,6 +858,8 @@ void runVibrationTests(const std::filesystem::path& sto)
     require(std::abs(h2.frequenciesCm[0] - 5481.24) < .02 && h2.intensities[0] < 1.e-18 &&
         lih.intensities[0] > 1.e-8, "H2 curvature, dark H2 or bright LiH");
     modeCounts();
+    roundedTops();
+    openShellIR(basis);
     rotationalTests(lih);
     vibrationalSolverSelection();
     radialRecovery();

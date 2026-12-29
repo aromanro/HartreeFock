@@ -45,6 +45,7 @@ add_library(hartreefock_numerics STATIC
   GaussianOverlap.cpp
   GaussianTwoElectrons.cpp
   HartreeFockAlgorithm.cpp
+  SCFStability.cpp
   IntegralsRepository.cpp
   MathUtils.cpp
   Molecule.cpp
@@ -109,13 +110,18 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
 endif()
 
 if(BUILD_TESTING)
-  # Opt-in performance comparison. Each invocation measures one solver in
-  # a fresh process, separate from the correctness tests and their timings.
-  add_executable(hartreefock_dl_benchmark EXCLUDE_FROM_ALL ../tests/dl_benchmark/benchmark.cpp)
-  target_link_libraries(hartreefock_dl_benchmark PRIVATE HartreeFock::Numerics Psapi)
+  # Performance benchmarks are local extras. The regression suite below
+  # is self-contained and available in a clean checkout.
+  set(benchmark_dir "${CMAKE_CURRENT_SOURCE_DIR}/../tests/dl_benchmark")
+  if(EXISTS "${benchmark_dir}/benchmark.cpp")
+    add_executable(hartreefock_dl_benchmark EXCLUDE_FROM_ALL "${benchmark_dir}/benchmark.cpp")
+    target_link_libraries(hartreefock_dl_benchmark PRIVATE HartreeFock::Numerics Psapi)
+  endif()
   foreach(benchmark IN ITEMS electronic_scale eom_scale)
-    add_executable(hartreefock_${benchmark} EXCLUDE_FROM_ALL ../tests/dl_benchmark/${benchmark}.cpp)
-    target_link_libraries(hartreefock_${benchmark} PRIVATE HartreeFock::Numerics)
+    if(EXISTS "${benchmark_dir}/${benchmark}.cpp")
+      add_executable(hartreefock_${benchmark} EXCLUDE_FROM_ALL "${benchmark_dir}/${benchmark}.cpp")
+      target_link_libraries(hartreefock_${benchmark} PRIVATE HartreeFock::Numerics)
+    endif()
   endforeach()
   add_executable(hartreefock_boundary_tests
     NumericsBoundaryTests.cpp

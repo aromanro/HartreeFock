@@ -18,7 +18,7 @@ namespace HartreeFock {
         // Guard each weighted subspace by its smallest principal overlap.
         // Zero disables both overlap tracking and the two spare trial roots.
         double minimumOverlap = .5;
-        int maxIterations = 150;
+        int maxIterations = 1500;
         int maxBacktracks = 16;
     };
 

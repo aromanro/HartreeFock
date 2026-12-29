@@ -209,7 +209,14 @@ namespace {
         const auto response=direct.evaluate();
         std::cout << name << " static isotropic alpha " << response.isotropic().real()
                   << ", maximum scaled tensor difference " << error << std::endl;
-        if (!checkField) return;
+        if (!checkField) {
+            const auto one=HartreeFock::PostHFSpectrum(hf,HartreeFock::PostHFMethod::TDHF,
+                {1,0.,CISAlgorithm::Davidson});
+            require(one.transitions.size()==1 && one.transitions.front().upperState==3 &&
+                std::abs(one.transitions.front().energy-spectrum.transitions.front().energy)<1.e-9,
+                "Davidson and dense UTDHF disagree after two dark atomic modes");
+            return;
+        }
         auto moment=[&](int axis,double strength) {
             auto probe=molecule;
             probe.ElectricField={axis==0?strength:0.,axis==1?strength:0.,axis==2?strength:0.};
@@ -253,6 +260,20 @@ void runDipoleResponseTests(const std::filesystem::path& sto)
     boron.alphaElectrons=3;
     boron.betaElectrons=2;
     compare<HartreeFock::UnrestrictedHartreeFock>(boron,"Boron UHF (dark zero modes)",false);
+    // Both signs of the SCF splitting of the two dark p-shell rotations.
+    for (const char* file : {"6-31g.1.nw","6-311g.0.nw"}) {
+        Chemistry::Basis split;
+        split.Load((sto.parent_path()/file).string());
+        for (int z : {5,6}) {
+            const auto* atom=split.FindAtomByZ(z);
+            require(atom!=nullptr,"Missing split-valence B or C basis");
+            Systems::Molecule open;
+            open.atoms={*atom};
+            open.alphaElectrons=z-2;
+            open.betaElectrons=2;
+            compare<HartreeFock::UnrestrictedHartreeFock>(open,z==5?"Boron UHF":"Carbon UHF",false);
+        }
+    }
     // Test the wide energy range of the dedicated atomic hydrogen basis.
     // Forming a squared-frequency matrix loses the spherical symmetry here.
     Chemistry::Basis extended;

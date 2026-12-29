@@ -79,11 +79,11 @@ namespace HartreeFock::TDHF {
                 return VectorXd(y.col(0));
             };
             const int n = static_cast<int>(h.size);
-            constexpr double tol = 1.e-12;
+            constexpr double tol = darkEnergyTolerance;
             // A common nullspace of A and B is harmless only when it is
             // dipole-inactive. Match the dense test before deflating it.
             for (int k = (std::min)(2,n);;) {
-                const auto low = CI::davidson(apply, diag, k, 1.e-13, CIWorkspaceLimit({}));
+                const auto low = CI::davidson(apply, diag, k, tol * .01, CIWorkspaceLimit({}));
                 if (low.energies[0] < -tol)
                     throw std::runtime_error("UTDHF reference has a negative A eigenvalue");
                 const Index skipped = (low.energies.array() <= tol).count();
@@ -94,7 +94,8 @@ namespace HartreeFock::TDHF {
                 }
                 MatrixXd z = low.vectors.leftCols(skipped), az(n,skipped), bz(n,skipped);
                 products(h,z,az,bz);
-                if (!(az.norm() <= tol && bz.norm() <= tol && (ov.transpose()*z).norm() <= 1.e-10))
+                if (!(az.colwise().norm().maxCoeff() <= tol && bz.norm() <= tol &&
+                    (ov.transpose()*z).norm() <= darkPositionTolerance))
                     throw std::runtime_error("UTDHF zero modes are coupled or dipole-active");
                 return z;
             }

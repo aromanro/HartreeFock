@@ -175,7 +175,7 @@ namespace HartreeFock {
     }
 
     namespace {
-        // Resolve S^2 before selecting roots, rotating only degenerate eigenspaces.
+        // Resolve S^2 before selecting roots, rotating nearby eigenspaces.
         // A truncated boundary cluster is retried by the iterative caller.
         template<class Product>
         bool selectStates(const Space& space, const CIRequest& req, const VectorXd& energies,
@@ -185,11 +185,21 @@ namespace HartreeFock {
             std::vector<double> spins, totals, residuals;
             std::vector<int> ids;
             const Index wanted=req.stateCount?req.stateCount:space.dim;
+            const double spinTolerance=(std::max)(1.e-7,50.*req.residualTolerance);
             for (Index first=0;first<energies.size() && static_cast<Index>(roots.size())<wanted;) {
                 check(space.stop);
                 Index end=first+1;
-                const double cluster=(std::min)(1.e-9,req.residualTolerance*.5);
-                while (end<energies.size() && energies[end]-energies[first]<=cluster) ++end;
+                // Eigenvector errors scale as roundoff / energy separation.
+                // Even with a tiny H residual, different spins at stretched
+                // bonds can mix above the spin tolerance. Re-diagonalize H
+                // within each spin below and still check every H residual.
+                const double roundoff=64.*std::numeric_limits<double>::epsilon()*
+                    (std::max)(1.,std::abs(energies[first]));
+                const double cluster=(std::max)(roundoff/spinTolerance,
+                    (std::min)(1.e-9,req.residualTolerance*.5));
+                // A close singlet/triplet pair can straddle the edge of a
+                // window measured from the first root. Split only at a gap.
+                while (end<energies.size() && energies[end]-energies[end-1]<=cluster) ++end;
                 if (end==energies.size() && end<space.dim) return false;
                 MatrixXd u=vectors.middleCols(first,end-first);
                 MatrixXd su=spinAction(space,u);
@@ -230,7 +240,7 @@ namespace HartreeFock {
                     const auto x=u.col(j);
                     const double ss=x.dot(su.col(j));
                     const int t=static_cast<int>(std::round(std::sqrt(1.+4.*(std::max)(0.,ss))-1.));
-                    if ((su.col(j)-.25*t*(t+2.)*x).norm()>(std::max)(1.e-7,50.*req.residualTolerance)) {
+                    if ((su.col(j)-.25*t*(t+2.)*x).norm()>spinTolerance) {
                         if (energies.size()<space.dim) return false;
                         throw std::runtime_error("CI spin eigenstate unresolved");
                     }

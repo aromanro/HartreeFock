@@ -2,6 +2,7 @@
 
 #include "HartreeFockEigenABI.h"
 #include <functional>
+#include <limits>
 
 namespace HartreeFock::EOM {
 
@@ -19,9 +20,12 @@ namespace HartreeFock::EOM {
 
 	// Lowest algebraic roots. Zero requests the whole spectrum on small problems.
 	// diagonal is a preconditioner in the same packed, orthonormal coordinates.
+	// A search window may extend beyond maxEnergy (Hartree). Discard that
+	// tail only after convergence, before testing the requested roots for reality.
 	Eigenstates diagonalize(const Action& right, const Action& transpose,
 		const Eigen::VectorXd& diagonal, int roots,
-		const Eigen::MatrixXd& guesses = {}, bool forceIterative = false);
+		const Eigen::MatrixXd& guesses = {}, bool forceIterative = false,
+		double maxEnergy = (std::numeric_limits<double>::infinity)());
 
 	// Restarted, right-preconditioned GMRES, e.g. J^T lambda = -eta.
 	Eigen::VectorXd solveLinear(const Action& apply, const Eigen::VectorXd& diagonal,

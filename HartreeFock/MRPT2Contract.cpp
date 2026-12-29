@@ -124,7 +124,8 @@ namespace HartreeFock::PT {
         }
         // sigma^2 are the eigenvalues of the scaled overlap. Working with
         // B directly avoids losing precision in nearly dependent columns.
-        const Eigen::JacobiSVD<MatrixXd,Eigen::ComputeThinU> svd(B);
+        // Divide and conquer on large blocks, Jacobi on small ones.
+        const Eigen::BDCSVD<MatrixXd,Eigen::ComputeThinU> svd(B);
         if (svd.info()!=Eigen::Success) throw std::runtime_error("PT2 contraction SVD failed");
         const auto& sigma=svd.singularValues();
         cutoff=(std::max)(o.metricAbsolute,o.metricRelative*sigma[0]*sigma[0]);
@@ -168,8 +169,12 @@ namespace HartreeFock::PT {
         const double err=(source-block.U*block.b).squaredNorm();
         cls.discardedNormSquared+=err;
         out.projectionError=std::hypot(out.projectionError,std::sqrt(err));
-        if (out.projectionError>1.e-8*(std::max)(1.,std::sqrt(out.sourceNormSquared)))
-            throw std::runtime_error("PT2 metric cutoff lost source components. Tighten the thresholds.");
+        // The metric cuts squared singular values. Compare a norm with the
+        // corresponding amplitude, retaining a ceiling for overly loose
+        // cutoffs and a numerical floor when the requested cutoff is zero.
+        const double tolerance=std::clamp(std::sqrt(out.metricCutoff),1.e-8,1.e-5);
+        if (!(out.projectionError<=tolerance*(std::max)(1.,std::sqrt(out.sourceNormSquared))))
+            throw std::runtime_error("PT2 contraction discarded a significant part of the source.");
         if (rank) ++cls.retainedPatterns;
         block.first=Index(out.retainedRank);
         cls.retainedRank+=rank;

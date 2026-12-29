@@ -1,4 +1,5 @@
 #include "EnergySurface.h"
+#include "Constants.h"
 #include <Eigen/SVD>
 #include <algorithm>
 #include <cmath>
@@ -107,10 +108,11 @@ namespace HartreeFock {
                     const auto decreases=[&](double energy) {
                         const double change=energy-out.point.totalHartree;
                         if (change<=0. && change<=1.e-4*g.dot(actual)) return true;
-                        // When the predicted decrease rounds away, still require
-                        // a real trial with both small gradient and small move.
-                        const double noise=8.*std::numeric_limits<double>::epsilon()*
-                            (std::max)(1.,std::abs(out.point.totalHartree));
+                        // Two independently converged SCFs can differ by more
+                        // than arithmetic roundoff, especially with a warm start.
+                        // Never accept such a step outside the convergence region.
+                        const double noise=2.*(s.useDIIS ? energyConvergenceDIIS : energyConvergence)
+                            +8.*std::numeric_limits<double>::epsilon()*(std::max)(1.,std::abs(out.point.totalHartree));
                         return gmax<o.gradientTolerance && displacement<=o.stepTolerance &&
                             std::abs(change)<=(std::min)(o.energyTolerance,noise);
                     };
@@ -138,6 +140,12 @@ namespace HartreeFock {
                     }
                     auto tangent=internalProjector(x);
                     VectorXd nextG=tangent*next.gradient;
+                    if (next.center.totalHartree>=out.point.totalHartree &&
+                        !(nextG.cwiseAbs().maxCoeff()<o.gradientTolerance)) {
+                        failure="Trial gradient exceeds tolerance.";
+                        ++out.rejectedSteps;
+                        continue;
+                    }
                     const VectorXd step=tangent*actual, change=nextG-tangent*g;
                     const double curvature=step.dot(change);
                     // Project history into the new tangent space. Restore unit

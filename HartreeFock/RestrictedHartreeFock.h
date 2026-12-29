@@ -13,6 +13,7 @@ namespace HartreeFock {
 		public HartreeFockAlgorithm
 	{
 		friend class Test;
+		friend class HartreeFockAlgorithm;
 	public:
 		Eigen::MatrixXd DensityMatrix;
 

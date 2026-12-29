@@ -6,6 +6,7 @@
 #include "CIBenchmark.h"
 #include "CISelectiveTests.h"
 #include "PostHF.h"
+#include "Constants.h"
 #include "Basis.h"
 #include "RestrictedHartreeFock.h"
 #include "UnrestrictedHartreeFock.h"
@@ -17,6 +18,7 @@
 #include <cmath>
 #include <iostream>
 #include <iomanip>
+#include <limits>
 #include <stdexcept>
 
 namespace {
@@ -114,6 +116,79 @@ namespace {
     {
         return moleculeCI(basis,{{8,{0.,-.143225816552,0.}},
             {1,{1.638036840407,1.136548822547,0.}},{1,{-1.638036840407,1.136548822547,0.}}},5,5);
+    }
+
+    void checkSplitValenceCI(const std::filesystem::path& directory)
+    {
+        // Put a singlet and triplet on opposite sides of the first root's
+        // spin-resolution window. Their splitting is twice the exchange.
+        CIIntegrals model;
+        model.core=-100.;
+        model.h=MatrixXd::Zero(2,2);
+        model.h(1,1)=64.*std::numeric_limits<double>::epsilon()*100./1.e-7;
+        model.eri=MatrixXd::Zero(4,4);
+        model.eri.block<2,2>(1,1).setConstant(5.e-11);
+        CIRequest all;
+        all.space=CI::allActive(2,1,1);
+        all.stateCount=0;
+        const auto pair=SolveCI(model,all);
+        requireCI(pair.totalHartree.size()==4 && std::abs(pair.spinSquared[1]-2.)<1.e-8 &&
+            std::abs(pair.spinSquared[2])<1.e-8 &&
+            std::abs(pair.totalHartree[2]-pair.totalHartree[1]-1.e-10)<1.e-12,
+            "Spin resolution split an adjacent singlet/triplet pair");
+
+        Chemistry::Basis basis;
+        basis.Load((directory/"6-31g.1.nw").string());
+        RestrictedHartreeFock hf;
+        hf.alpha=.3;
+        hf.initGuess=1.75;
+        CIRequest req;
+        req.twiceSpin=0;
+        auto water=moleculeCI(basis,{{8,{}},{1,{0.,1.43,1.108}},{1,{0.,-1.43,1.108}}},5,5);
+        runHF(hf,water);
+        req.space={{0,1,2},{3,4,5,6},{7,8,9,10,11,12},2,2};
+        const auto optimized=CalculateCASSCF(hf,req);
+        requireCI(optimized.gradientNorm<1.e-6 &&
+            std::abs(optimized.objective+76.0370001445)<1.e-7,
+            "Water 6-31G CAS(4,4) orbital optimization");
+
+        // The large inactive energy hides small singlet-triplet splittings.
+        // Both eigenpair residuals and spin purity must survive dissociation.
+        req.space={{0,1,2,3,4,5},{6,7},{8,9,10,11,12,13,14,15,16,17},1,1};
+        req.stateCount=3;
+        for (double r : {9.,12.}) {
+            auto n2=moleculeCI(basis,{{7,{}},{7,{0.,0.,r}}},7,7);
+            runHF(hf,n2);
+            const auto ci=CalculateCASCI(hf,req);
+            const CI::Space space(req.space,nullptr);
+            requireCI(ci.totalHartree.size()==3 && ci.residualNorm.maxCoeff()<=req.residualTolerance &&
+                CI::spinAction(space,ci.coefficients).norm()<1.e-7 &&
+                std::is_sorted(ci.totalHartree.data(),ci.totalHartree.data()+3),
+                "Stretched N2 6-31G CASCI singlets");
+        }
+        // Carry the accepted density along the scan, including through the
+        // change of RHF solution on the way to the stretched C2 point.
+        auto carbon=moleculeCI(basis,{{6,{}},{6,{1.,0.,0.}}},6,6);
+        RestrictedHartreeFock scan;
+        scan.alpha=.3;
+        scan.initGuess=1.75;
+        scan.normalIterAfterDIIS=0;
+        scan.reuseDensity=true;
+        for (double r : {.7,.85,1.,1.1,1.2,1.3,1.4,1.5,1.6,1.7,1.85,2.,2.2,2.5}) {
+            carbon.atoms[0].SetPosition({-r/(2.*Bohr),0.,0.});
+            carbon.atoms[1].SetPosition({r/(2.*Bohr),0.,0.});
+            carbon.Init();
+            scan.Init(&carbon);
+            scan.CalculateStable();
+            requireCI(scan.converged,"C2 6-31G warm scan reference");
+        }
+        CISettings ci;
+        ci.twiceSpin=0;
+        ci.inactive={0,1,2,3};
+        ci.active={4,5,6,7};
+        const double total=PostHFScanEnergy(scan,PostHFMethod::CASCI,1,ci,CIScanQuantity::GroundTotal);
+        requireCI(std::abs(total+75.20291614945)<1.e-7,"Stretched C2 6-31G CASCI energy");
+        std::cout << "Water CASSCF and stretched N2 and C2 CASCI in 6-31G passed\n";
     }
 
     // Literal second quantization on all 256 Fock slots, without the production links.
@@ -440,6 +515,7 @@ void runCITests(const std::filesystem::path& sto, bool benchmark, bool fullDense
     std::cout << std::setprecision(13);
     checkCIInputs(basis);
     checkDenseCI(basis);
+    checkSplitValenceCI(sto.parent_path());
     checkCIProperties(basis,sto.parent_path());
     checkFixedCAS(basis);
     checkDirectCI(basis);

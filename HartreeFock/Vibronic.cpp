@@ -423,7 +423,8 @@ namespace HartreeFock {
                         if (e <= 0.) return;
                         const double mu = a.J < b.J ? moment(v,w) : moment(w,v);
                         const double strength = mu*mu * (j+1.) / (2.*a.J+1.);
-                        const double weight = 2.*e*strength*prob;
+                        const double net = kT > 0. ? -std::expm1(-e/kT) : 1.;
+                        const double weight = 2.*e*strength*prob*net;
                         if (w > levels) {
                             if (stats.secondLevelWeight) *stats.secondLevelWeight += weight;
                         } else if (w == levels) stats.nextLevelWeight += weight;
@@ -651,6 +652,15 @@ namespace HartreeFock {
                 radius2 += mass[i]*r.squaredNorm();
                 for (Eigen::Index k = 0; k < count; ++k)
                     rotations.col(k) += root*r.cross(m.modes.block<3,1>(3*i,k));
+            }
+            if (m.rigidRank==5 && m.rotor==Rotor::Linear) {
+                // AnalyzeVibrations projects just two rotations here. A
+                // rounded linear input can have a small third rotation that
+                // lies in the retained bending space by construction.
+                const Eigen::Vector3d axis=m.axes.col(0);
+                if (!axis.allFinite() || std::abs(axis.squaredNorm()-1.)>1.e-8)
+                    throw std::invalid_argument("Invalid linear rotor axis.");
+                rotations-=axis*(axis.transpose()*rotations).eval();
             }
             if (translations.cwiseAbs().maxCoeff() > 1.e-8*std::sqrt(mass.sum()) ||
                 rotations.cwiseAbs().maxCoeff() > 1.e-8*std::sqrt(radius2))

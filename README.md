@@ -34,6 +34,10 @@ With atomic symmetry active, CIS-guided ΔSCF resolves a bright, isotropic group
 
 Numerical library callers can set `useOrthonormalBasis` and `enforceAtomicSymmetry` before `Init`. Both default to false in the library. For ΔSCF set `normalIterAfterDIIS = 0` to match the application default. A target shares the reference's transformed integrals. Public orbitals, densities, overlap, core and integral repository remain in the original atomic orbital basis, including after `Step`. Supply occupied columns to `StartFromOccupied` in that same basis.
 
+For molecular scans and spectra, leaving both populations at zero selects the neutral electron count. An odd count selects UHF even when **Restricted** is checked. Explicit populations must fit in the chosen basis.
+
+Molecular calculations call `CalculateStable()`. Even with **Iterations after DIIS** set to zero, the solver checks the physical Fock build and screens for negative curvature in the occupied–virtual orbital rotations. If it finds a downhill direction, it restarts from rotated orbitals and requires a lower converged energy. The [stability check](HartreeFock/SCFStability.cpp) is local and stays within the selected RHF or UHF model. It cannot certify a global minimum. Library callers can use `Calculate()` for a stationary solution without this screen. Atoms and explicitly tracked occupations skip the screen.
+
 ### Post-Hartree-Fock bond scans
 
 In **Computation > Options > Post Hartree-Fock**, check **Compute post-Hartree-Fock energies**, select a method and click **OK**. Start a new bond scan. The method and root are saved independently of the absorption spectrum settings. Uncheck the box for a plain HF scan. Older profiles retain MP2 as the default method.
@@ -171,7 +175,7 @@ For CIS(D) and UCIS(D), both limits apply to the original CIS states **before** 
 
 The **Solver** menu applies to CIS / UCIS, their perturbative doubles corrections and TDHF / UTDHF. It also controls the CIS targets used to initialize guided ΔSCF and NOCI. The window title reports the solver used. **Replot last** keeps the previous calculation. Choose **Calculate** to use a different solver.
 
-* **Automatic** uses the [measured electronic solver crossovers](tests/dl_benchmark/scale.md). The spectrum dialog shows the dimension at which the initial search switches to Davidson–Liu. The preview updates when you change the reference, method or limits. For example, with 1,024 singlet CIS excitations, Automatic iterates for one root and diagonalizes densely for five. An energy cutoff starts with up to eight roots. The solver checks the choice again when the window grows or a guard root is needed. A search for more than one eighth of the space always uses Dense in Automatic mode.
+* **Automatic** uses the [measured electronic solver crossovers](HartreeFock/ElectronicSolverPolicy.h). The spectrum dialog shows the dimension at which the initial search switches to Davidson–Liu. The preview updates when you change the reference, method or limits. For example, with 1,024 singlet CIS excitations, Automatic iterates for one root and diagonalizes densely for five. An energy cutoff starts with up to eight roots. The solver checks the choice again when the window grows or a guard root is needed. A search for more than one eighth of the space always uses Dense in Automatic mode.
 * **Dense** builds the CIS or TDHF matrices and computes all eigenpairs before selecting transitions. A request for all states without a cutoff always uses this path.
 * **Davidson-Liu** computes the lowest roots iteratively. Set a state count or a cutoff. Each matrix-vector product uses the molecular integrals directly. The transformed integrals and any doubles intermediates still require memory. A wide energy window may require several solves.
 
@@ -193,7 +197,7 @@ Use **Replot last** to change the axis unit, range, line shape or width while re
 2. Click **Lyman preset**. This selects **CIS / UCIS**, clears both calculation limits to zero and sets **Sticks** over **93.5–124 nm** in vacuum wavelength.
 3. Click **Calculate**. The main chart shows five lines, from Lyman α at **121.502 nm** to Lyman ε at **93.723 nm**. The weaker lines are shorter because stick heights show calculated oscillator strengths.
 
-To inspect the four shorter-wavelength lines, change the range to **93.5–104 nm** and click **Replot last**. See the [comparison with observed wavelengths](spectrum_comparison/README.md#atomic-hydrogen) for all five positions and the SCF settings used in the benchmark.
+To inspect the four shorter-wavelength lines, change the range to **93.5–104 nm** and click **Replot last**. The `hartreefock_hydrogen_et` CTest group checks all five calculated positions.
 
 #### Vertical ΔSCF
 
@@ -272,7 +276,9 @@ Start with **EOM-CCSD**, **Max states = 5** and a small basis. For a quick open-
 * **EOM-CCSD** solves the ground-state CCSD equations, then the left and right excitation equations and the ground-state Lambda equations. Oscillator strengths use the product of the two transition moments. The restricted calculation selects singlets. The unrestricted calculation keeps the spin-conserving sector, which can include states with different total spin.
 * **EOM-CCSD(T)(a)*** adds the [Matthews–Stanton triples correction](https://doi.org/10.1063/1.4962910). Both limits select the relaxed parent roots before the final energy shift. The program sorts the shifted lines by photon energy. **SD dipoles** means the dipoles use the relaxed singles and doubles amplitudes and vectors. The final photon energy enters the oscillator strength. Explicit triples contributions to the transition moments are omitted. For fewer than three electrons or three virtual spin orbitals the two EOM methods coincide.
 
-The solver correlates all electrons. It uses dense diagonalization for small problems and a matrix-free non-Hermitian Davidson solver for selected roots in larger spaces. An energy cutoff alone can require successive searches. Requesting all states is practical only for small systems. The solver rejects requests exceeding 1,024 roots or its workspace limits. Reducing the state count helps the eigensolver. A ground-state workspace error requires a smaller basis. Complex roots, nonpositive excitation energies, nonfinite moments and near-singular triples denominators produce error messages.
+The solver correlates all electrons. It uses dense diagonalization for small problems and a matrix-free non-Hermitian Davidson solver for selected roots in larger spaces. An energy cutoff alone can require successive searches. Requesting all states is practical only for small systems. The solver rejects requests exceeding 1,024 roots or its workspace limits. Reducing the state count helps the eigensolver. A ground-state workspace error requires a smaller basis.
+
+An energy cutoff includes states on the boundary. Complex roots above the requested window do not invalidate lower lines. For UHF, a near-zero root counts as a rotation of the reference only when its vector is dominated by single excitations and the singles component has negligible dipole and negligible response in both TDHF blocks. These rotations do not consume the requested state count. Other nonpositive excitations, complex roots in the requested window, nonfinite moments and near-singular triples denominators still raise errors.
 
 **Negative oscillator strengths.** In either EOM method, truncating the excitation space can make the product of the two transition moments negative. The calculation keeps the state and its energy, but the line contributes zero absorption and emission. The chart and window title warn when the dipole product is below −10⁻⁹ atomic units. Negative products from −10⁻⁹ up to zero are treated as roundoff. Nonfinite results still fail validation.
 
@@ -280,7 +286,7 @@ Reopen **Computation > Absorption spectrum** and choose **Warnings** to see each
 
 For example, with restricted STO-3G water at 1.1 Å and 104°, state 19 has a negative strength near 33.28245 eV. The neighboring state 20 remains visible near 33.33501 eV. If the remaining sticks are all too weak to display after a negative strength is excluded, the automatic axes span the calculated states and the chart remains empty.
 
-For both EOM methods, **Seeds** selects how to compute the optional CIS starting vectors for the iterative search. Automatic uses Dense for restricted seeds. For unrestricted seeds it considers Davidson–Liu for up to five roots using the [seed benchmarks](tests/dl_benchmark/scale.md). The EOM solver itself still chooses its algorithm independently. The window title identifies the seed solver when those vectors are used. Dense EOM calculations skip the seed step. If the optional guess block exceeds the memory limit, the EOM search starts from its orbital-gap and random vectors.
+For both EOM methods, **Seeds** selects how to compute the optional CIS starting vectors for the iterative search. Automatic uses Dense for restricted seeds. For unrestricted seeds it considers Davidson–Liu for up to five roots using the [seed benchmarks](HartreeFock/ElectronicSolverPolicy.h). The EOM solver itself still chooses its algorithm independently. The window title identifies the seed solver when those vectors are used. Dense EOM calculations skip the seed step. If the optional guess block exceeds the memory limit, the EOM search starts from its orbital-gap and random vectors.
 
 For code using the numerical library, include `EOMCCSD.h` and keep the converged HF object alive for cancellation.
 
@@ -311,6 +317,8 @@ For **LiH in STO-3G** at 3 bohr (about 1.58753 Å), use two alpha and two beta e
 * **CI quantity** selects the lowest total, an excitation gap or an excited total. Root 1 is the first positive gap from the lowest state in the selected sector. By default each geometry uses energy order. For an excited total or gap, enable **Follow state by overlap** to start with that root and follow its character across geometries. The program skips ambiguous assignments. Try smaller steps if a point is lost. CI scans run sequentially. Binding energies require compatible neutral atomic references and are disabled for active spaces and excited quantities.
 * **CI workspace** is in MiB. Zero selects 2048 MiB on x64 or 384 MiB on Win32. The estimate covers numerical scratch space and excludes the parent HF calculation, caches and other application data. Use a small positive state limit for spectra. Asking for every state without an energy cutoff can require a dense matrix and all eigenvectors. Smaller active spaces reduce both determinant counts and the cost of orbital optimization.
 
+The [CASSCF optimizer](HartreeFock/CASSCF.cpp) uses preconditioned orbital steps and checks both the gradient and the energy change. Different starting orbitals can converge to different stationary points. For a corrected CAS spectrum, the lowest corrected state in the computed window sets the energy origin and supplies the parent for transition moments. If corrections change the ordering, a larger window can change the result. A calculation that corrects only one parent or explicitly follows a state retains that selection.
+
 For a converged reference `hf`, the numerical library exposes these operations in [CI.h](HartreeFock/CI.h) and [CASSCF.h](HartreeFock/CASSCF.h). C++ orbital and state indices start at zero. This example uses the LiH partition above.
 
 ```cpp
@@ -332,7 +340,7 @@ const auto density = ComputeCIDensity(sa, 0, 0, true);
 
 Use one [CISequence](HartreeFock/PostHF.h) per geometry grid for overlap tracking. Call `Calculate` on each converged reference in order. `Points()` retains both totals, the matched energy index, spin, signed dipole and convergence diagnostics for each accepted point. [CITracking.h](HartreeFock/CITracking.h) also exposes cross-geometry AO overlaps, orbital transport, state assignment and phase alignment. For a degenerate group use the subspace overlap to assess continuity.
 
-See the [theory and implementation guide](fci_cas_details.md) and [regression and benchmark commands](BUILDING.md#configuration-interaction-tests).
+See the [CI regression tests and benchmark commands](BUILDING.md#configuration-interaction-tests) and the [multireference perturbation theory examples](BUILDING.md#multireference-perturbation-theory).
 
 ### Bond length scans
 

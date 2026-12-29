@@ -294,7 +294,7 @@ namespace HartreeFock {
             SurfacePoint point;
             point.method=s.method;
             point.coordinates=x;
-            point.totalHartree=point.referenceHartree=hf.Calculate();
+            point.totalHartree=point.referenceHartree=hf.CalculateStable();
             check(cancel);
             if (hf.terminate || !hf.converged || !std::isfinite(point.totalHartree))
                 throw std::runtime_error("The SCF point did not converge.");
@@ -561,7 +561,15 @@ namespace HartreeFock {
             if (numerical(r.gradient)) values.gradient.resize(n);
             if (numerical(r.hessian) || semi) values.hessian.resize(n,n);
             if (numerical(r.dipoleJacobian)) values.dipole.resize(3,n);
-            auto energyOnly=s;
+            // Independent open-shell guesses can select orthogonal components
+            // of a degenerate state (e.g. OH). Start both sides from the same
+            // occupied space and still require the usual overlap check.
+            auto displaced=s;
+            // The input can leave both populations at zero. The center
+            // already contains the resolved occupied spaces in that case.
+            if (!s.restricted && center.anchor->alpha.cols()!=center.anchor->beta.cols())
+                displaced.seedFromAnchor=true;
+            auto energyOnly=displaced;
             energyOnly.dipoleMethod=DipoleMethod::Default;
             auto displacement=[&](Eigen::Index i, double di, HFDerivatives* g=nullptr,
                 Eigen::Index j=-1, double dj=0.) {
@@ -575,7 +583,7 @@ namespace HartreeFock {
                     };
                     if (unresolved(i,di) || (j>=0 && unresolved(j,dj)))
                         throw std::runtime_error("Unresolvable coordinate step.");
-                    auto p=evaluate(j<0 && values.dipole.size() ? s : energyOnly,trial,&center,cancel,{g});
+                    auto p=evaluate(j<0 && values.dipole.size() ? displaced : energyOnly,trial,&center,cancel,{g});
                     if (g && (g->gradient.size()!=n || !g->gradient.allFinite()))
                         throw std::runtime_error("Invalid displaced gradient.");
                     ++result.evaluations;

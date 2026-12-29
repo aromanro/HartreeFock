@@ -111,6 +111,7 @@ BOOL CHartreeFockDoc::OnNewDocument()
 	const DWORD length = GetModuleFileNameW(nullptr, module, _countof(module));
 	const auto appDir = length && length < _countof(module)
 		? std::filesystem::path(module).parent_path() : std::filesystem::path{};
+	CString unavailable;
 	for (size_t i = 0; i < bases.size(); ++i)
 	{
 		const auto file = BasisSets::catalog[i].file;
@@ -124,10 +125,11 @@ BOOL CHartreeFockDoc::OnNewDocument()
 		}
 		catch (const std::runtime_error& error)
 		{
-			AfxMessageBox(CString(file) + L"\n" + CString(error.what()), MB_ICONERROR);
-			return FALSE;
+			unavailable += CString(file) + L"\n" + CString(error.what()) + L"\n";
 		}
 	}
+	if (!unavailable.IsEmpty())
+		AfxMessageBox(L"Skipped invalid basis files.\n" + unavailable, MB_ICONWARNING);
 
 #ifdef _DEBUG
 	//	Tests tests;
@@ -577,7 +579,10 @@ namespace {
 		bool HasRestrictedParent(const Options& o)
 		{
 			if (!o.restricted || IsDlgButtonChecked(IDC_SPECTRUM_H_ET)) return false;
-			if (IsDlgButtonChecked(IDC_RADIO1)) return o.alphaElectrons == o.betaElectrons;
+			if (IsDlgButtonChecked(IDC_RADIO1)) {
+				const auto [na, nb] = o.MolecularPopulations();
+				return na == nb;
+			}
 
 			const CStringA atom(IsDlgButtonChecked(IDC_RADIO2) ? o.m_atom1 : o.m_atom2);
 			const auto z = Chemistry::ChemUtils::GetZForAtom(atom.GetString());
@@ -1107,7 +1112,12 @@ void CHartreeFockDoc::ShowPropertyChart(std::shared_ptr<PropertySession> result)
 void CHartreeFockDoc::OnComputationStart()
 {
 	if (!threadsList.empty()) {
-		StopThreads(!isFinished());
+		if (!isFinished() && !computationFailed && !cancelRequested) {
+			cancelRequested = true;
+			SetTitle(L"Canceling");
+			for (auto& worker : threadsList) worker->Terminate();
+		}
+		PollCalculation();
 		return;
 	}
 	BeginCalculation(nullptr);
@@ -1132,7 +1142,16 @@ void CHartreeFockDoc::BeginCalculation(const SpectrumRun* request)
 
 bool CHartreeFockDoc::isFinished()
 {
-	return runningThreads == 0 || computationFailed;
+	return runningThreads == 0;
+}
+
+void CHartreeFockDoc::PollCalculation()
+{
+	// Keep pumping window messages until every worker has left Calculate.
+	// A failing worker also needs to stop its peers before collecting results.
+	if (isFinished()) StopThreads(cancelRequested);
+	else if (computationFailed && !cancelRequested)
+		for (auto& worker : threadsList) worker->Terminate();
 }
 
 void CHartreeFockDoc::StartThreads(const SpectrumRun* request)
@@ -1192,10 +1211,12 @@ void CHartreeFockDoc::StartThreads(const SpectrumRun* request)
 	{
 		spectrumRun.reset();
 		options = request ? theApp.options.ForSpectrum(request->target) : theApp.options;
-		if (!request && options.CIScan())
+		// Choose the reference only after resolving neutral spin populations.
+		if (!request || request->target == SpectrumTarget::Molecule)
 			std::tie(options.alphaElectrons, options.betaElectrons) = options.MolecularPopulations();
 	}
 	SetTitle(L"Computing");
+	cancelRequested = false;
 	computationFailed = false;
 
 	if (request)
@@ -1292,6 +1313,7 @@ void CHartreeFockDoc::StopThreads(bool cancel)
 	}
 
 	threadsList.clear();
+	cancelRequested = false;
 	// A failed or cancelled background job must not detach a published
 	// spectrum. Only a new main-chart result takes its place.
 	if (mainPropertySession && (cancel || computationFailed || !failure.IsEmpty() ||

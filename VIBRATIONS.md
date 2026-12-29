@@ -1,0 +1,300 @@
+# Vibrations, rotation and vibronic emission
+
+The [numerical API](HartreeFock/Vibrations.h) accepts Cartesian derivatives or a sampled diatomic potential. Harmonic IR uses a **permanent** dipole derivative on one surface. Electronic emission uses a **transition** dipole and vibrational states on two surfaces. Both produce weighted lines that the [spectrum sampler](HartreeFock/ElectronicSpectrum.h) can plot.
+
+## Harmonic IR for LiH
+
+Link `HartreeFock::Numerics` and run from the repository root. See [Structural calculations](STRUCTURE.md) for geometry input, convergence and derivative comparisons.
+
+```cpp
+#include "EnergySurface.h"
+#include "Vibrations.h"
+#include <sstream>
+
+using namespace HartreeFock;
+
+SurfaceSpec lithiumHydride()
+{
+    Chemistry::Basis basis;
+    basis.Load("HartreeFock/sto3g.txt");
+    std::istringstream xyz("2\nLiH\nLi 0 0 0\nH 0 0 3\n");
+    SurfaceSpec s;
+    s.molecule = ReadXYZ(xyz, basis, GeometryUnit::Bohr);
+    return s;
+}
+
+void harmonicIR()
+{
+    const auto s = lithiumHydride();
+    const auto minimum = OptimizeGeometry(s);
+    if (!minimum.converged) throw std::runtime_error(minimum.diagnostic);
+    const auto geometry = MoleculeAt(s, minimum.point.coordinates);
+    DerivativeRequest request;
+    request.hessian = request.dipoleJacobian = DerivativeMethod::Analytical;
+    const auto d = Differentiate(s, minimum.point, request);
+    const auto m = AnalyzeVibrations(geometry, d.hessian, d.dipoleJacobian);
+    if (m.imaginary || m.marginal || m.borderlineLinear)
+        throw std::runtime_error("Inspect the stationary point and mode projection.");
+
+    const auto sticks = InfraredLines(m);
+    const auto bands = InfraredLines(m, 298.15);
+    const auto plot = Spectral::SampleLines(bands, Spectral::SpectrumUnit::InverseCentimeter,
+        Spectral::ElectronicSpectrum::LineShape::Gaussian, 2. / Spectral::wavenumberPerHartree);
+
+    auto masses = m.massesU;
+    masses[1] = 2.01410177812;
+    const auto liD = AnalyzeVibrations(geometry, d.hessian, d.dipoleJacobian, masses);
+}
+```
+
+Changing isotope masses reuses the geometry, Hessian and dipole Jacobian. `IsotopeMasses` selects the most abundant neutral isotope from H through La, with ⁹⁸Tc as a convention for technetium. Supply one positive value in u per atom to override the defaults. The internal conversion is 1822.88848628 electron masses per u. [NIST isotopic compositions](https://physics.nist.gov/cgi-bin/Compositions/stand_alone.pl?ascii=html&ele=&isotype=some), [CODATA constants](https://physics.nist.gov/cuu/Constants/Table/allascii.txt)
+
+The Hessian has shape `3N × 3N` in hartree/bohr². The optional Jacobian has shape `3 × 3N` in atomic units. Both use atom-major xyz order and the same fixed frame. Omitting the Jacobian leaves intensities unavailable. `AnalyzeVibrations` can also inspect a nonstationary point, so check the gradient before interpreting a spectrum.
+
+An open-shell UHF reference can have equivalent orbital orientations, as in OH. The analytical response chooses the minimum-norm solution when a zero mode is present and checks the full response equations. It rejects the dipole Jacobian if changing the free orientation changes the dipole. Numerical displacements start from the central occupied orbitals for unequal spin populations and retain the overlap check. For a symmetry-broken state, compare multiple orientations and displacement sizes before interpreting intensities.
+
+- `rigidRank` is 3 for one atom, 5 for a linear molecule and 6 for a nonlinear molecule. The SVD uses normalized translations and rotations scaled together by the square root of the largest moment of inertia. The relative rank threshold defaults to 2 × 10⁻⁴ to accommodate coordinates rounded to four decimal places. `borderlineLinear` flags a singular value within a factor of two of that threshold. For a very slight bend, use full-precision coordinates and check the sensitivity to `linearityTolerance`.
+- Symmetric and spherical tops use the mean of equivalent principal moments. The relative tolerance for their spread is 2 × 10⁻⁴. Supply measured rotational constants for a more precise line model.
+- `modes` contains the lifted mass-weighted eigenvectors as columns. `cartesianModes` includes the inverse square roots of the masses. `dipoleDerivatives` retains the three signed components per mode. `intensities` contains their squared norms in relative units. Compare the sum over a degenerate group because its eigenvectors can rotate.
+- `intensitiesKmPerMol` contains the integrated harmonic intensities in km/mol. The normal coordinates use electron masses, so multiply the relative weights by π Nₐ rₑ / 3000 with the [classical electron radius](https://physics.nist.gov/cuu/Constants/Table/allascii.txt) in metres. A derivative of 1 D/Å per √u gives about 42.2561 km/mol. Both intensity arrays are empty if the dipole Jacobian is absent.
+- Pass `IRIntensityUnit::KmPerMol` before the optional rotor model in `InfraredLines` or `RotationalBands`, or set `PropertyDisplay::absoluteIR` on replot. Rotational splitting distributes the integrated fundamental intensity over lines. Broadening converts line weights to density per unit of the plotted axis. The dark-band noise floor always uses the original relative weights.
+- For MP2, CCSD or CCSD(T), select a [permanent dipole model](STRUCTURE.md#correlated-permanent-dipoles) before calculating the Jacobian or radial curve. The parent HF approximation remains available.
+- `frequenciesCm` stores negative values for imaginary modes. Magnitudes up to 1 cm⁻¹ are marginal by default. `zpeHartree` sums half the positive frequencies in atomic units. An appreciable imaginary mode disqualifies a minimum. Recheck marginal modes with tighter convergence and smaller derivative steps.
+
+## Rotational structure
+
+`InfraredLines(m)` returns harmonic fundamentals. Supplying a temperature in kelvin requests rotational bands. This temperature sets only the rotational populations. The model distributes a fixed harmonic band intensity over rotational lines. Use the anharmonic or radial model below to include vibrational populations and stimulated emission. `RotationalBands(m, T)` also reports the mode, lower and upper J, sublevel indices, wavenumber and integrated weight for each transition. Indices start at zero. The default rigid model uses the same equilibrium inertia in both vibrational states. All models omit electronic spin splittings.
+
+For a linear rotor, `rotationalCm` stores (0, B, B). A parallel singlet Σ band has P and R branches. With lower J, the offsets in cm⁻¹ are −2BJ and +2B(J+1). The central gap is 4B. Perpendicular components use upper |ℓ| = 1 with term values B[J′(J′+1)−1] and permit a Q branch. A transition from J = 0 to J′ = 0 is excluded. Displacement symmetry suppresses spurious perpendicular lines from numerical dipole noise in a stretch. A diatomic has only the parallel stretch.
+
+For nonlinear rotors the calculation diagonalizes each J block in a symmetric-top basis and transforms the three body-axis transition moments between the lower and upper eigenbases. The principal axes are assumed to coincide. [Asymmetric-rotor line strengths](https://ora.ox.ac.uk/objects/uuid%3A81958380-6230-454d-bb44-bfb57d887749/files/mb794656ff389b6e3851ddf12dc10777b#page=68)
+
+Populations include 2J+1 once per lower sublevel. Supply **Spin weights (+, -)** in the dialog or set `evenSpinWeight` and `oddSpinWeight` on `PropertyDisplay`. The two values default to unity. They also follow the cancellation argument of `RotationalBands` and `RadialInfrared`. Supply statistical weights appropriate to the electronic and vibrational state. The code does not infer nuclear spins from isotope masses.
+
+- Linear rotors and diatomic DVR use even and odd lower J. For an odd-only species, include at least J = 1.
+- For an asymmetric top the program looks for a unique principal-axis half-turn that swaps exactly one pair of nuclei with equal Z and masses while leaving the others fixed. `NormalModes::exchangeAxis` is 0, 1 or 2 for a, b or c. The rotor Hamiltonian is solved separately in even and odd K about that axis. Use the symmetric weight first and the antisymmetric weight second. For H₂O in its symmetric electronic and vibrational ground state use `1, 3`. Replacing one H by D breaks this exchange. Use equal weights for HDO.
+- Other tops require equal weights. An exchange axis of −1 means no supported exchange was identified. `RotationalLine::exchangeParity` records +1, −1 or 0 for an unassigned lower state. No spin factor is applied again to the upper state.
+
+Either weight may be zero. At zero temperature only the lowest allowed sublevel contributes. The automatic thermal cutoff targets an omitted population below 10⁻¹⁰. An explicit maximum lower J normalizes populations within the selected range. Check convergence by increasing it. The limits are 100000 for linear molecules and 96 for tops. For open-shell systems check whether electronic orbital angular momentum or spin splittings are important before using the line assignments.
+
+### Effective rotor parameters
+
+Use **Resolve rotation → Rotor model** or pass a `RotorModel` as the last argument to `RotationalBands` or `InfraredLines`. In a property replot set `PropertyDisplay::rotor`. Parameters describe the spectrum for the selected isotope masses. Explicit values remain fixed on isotope changes. A blank lower constant uses the calculated equilibrium value. A blank upper constant uses the lower value. Blank D, q and ζ each mean zero.
+
+For example, these illustrative linear-rotor parameters predict a separation of 25.9988 cm⁻¹ between R(0) and P(1) of mode 1.
+
+```cpp
+RotorModel rotor;
+rotor.lower = {Eigen::Vector3d(0., 7., 7.), 0.0001};
+rotor.band.upper = {Eigen::Vector3d(0., 6.5, 6.5), 0.0004};
+rotor.bands[0].upper = {Eigen::Vector3d(0., 6., 6.), 0.0002};
+rotor.maxLowerJ = 3;
+auto lines = RotationalBands(m, 295., nullptr, 1., 1., IRIntensityUnit::Relative, rotor);
+```
+
+In the dialog, enter `7` and `6.5` for the two B values and supply the corresponding D values. Enter `1 | 6 | 0.0002 | 0 | 0` in the overrides box. Each row replaces the entire upper state of one mode. The fields are mode number (starting at 1), constants, D, q and ζ. The C++ map uses zero-based mode indices. Give both components of a degenerate bend the same parameters.
+
+- For linear bands set X = J(J+1) − ℓ². Each rotational term is BX − DX² in cm⁻¹. The lower state has ℓ = 0. For a perpendicular bend with |ℓ′| = 1, the signed convention is F(f) − F(e) = q J′(J′+1). The shift from the center is half that splitting, negative for e and positive for f. From the e lower state P and R reach e, Q reaches f. Each allowed branch appears once. [Linear bending-state term values](https://cuvillier.de/get/ebook/151/9783954040124.pdf#page=105)
+- For tops enter A ≥ B ≥ C > 0 in cm⁻¹. The isotropic quartic term is −D[J(J+1)]². The harmonic rotor checks for turnover through the highest contributing lower J and its R branch. At 0 K only the lowest allowed lower state is needed. A spin exclusion can also reduce the highest contributing J of a linear rotor. Restrict J if the low-order expansion ceases to be valid. K-dependent distortion and higher orders are omitted.
+- A nonzero dimensionless ζ selects first-order axial Coriolis coupling for prolate (B = C) or oblate (A = B) symmetric tops. For a perpendicular fundamental, ℓ′ = K′ − K = ±1 and the shift is −2 Bₐₓᵢₛ′ ζ K′ℓ′. The axial constant is A′ for a prolate top and C′ for an oblate top. Parallel components have ΔK = 0. The report gives signed K projections. The model omits off-diagonal coupling between bands. [Symmetric-top selection rules](https://www.nist.gov/publications/determination-c0-or-a0-d0k-h0k-and-some-dark-states-symmetric-top-molecules-infrared) [NH₃D⁺ effective Hamiltonian, Eq. 1](https://www.osti.gov/servlets/purl/1610628#page=4)
+
+## Polyatomic anharmonic IR
+
+In **Structure and spectroscopy**, choose **Optimize and compute anharmonic IR**, HF, STO-3G with no extra diffuse functions, analytical derivatives and bohr. Use neutral water with the default isotope masses.
+
+```text
+3
+Water
+O 0 0 0
+H 1.4 1.1 0
+H -1.4 1.1 0
+```
+
+1. Open **Anharmonic...** and leave **Active modes** blank to include all three modes. Start with a dimensionless step of 0.1 and the default VPT2 window of 100 cm⁻¹. Choose **OK**, set **T** to 0 K and choose **Calculate**.
+2. Compare the harmonic reference with the assigned lines and the level table. In this small basis the bend shifts from about 2170.05 to 2123.67 cm⁻¹. Check the quanta and component weights for a mixed level. Assignments use the largest component, so two lines can share a label.
+3. Switch **Model** to **VCI** and **Replot**. At the default basis cutoff of four quanta the bend is about 2120.44 cm⁻¹. Increase **Basis** to check convergence, especially for overtones. These numbers are regression checks for the stated model.
+4. Try 1500 K, **Final** 3 and **Populated** 2 to see hot bands. Increase the populated cutoff to assess the thermal tail. The reported omitted fraction covers only the states in the current basis.
+
+The [force field](HartreeFock/AnharmonicField.cpp) uses fixed equilibrium mass-weighted modes and dimensionless displacements qᵢ = √ωᵢ Qᵢ in atomic units. Every mode must be stable at the optimized minimum. The dialog takes one-based harmonic mode numbers, for example `1, 3`. The [C++ interface](HartreeFock/Anharmonic.h) takes zero-based indices. A subset freezes the other coordinates and drops all couplings to them. Keep coupled modes and degenerate partners together. The reported anharmonic zero-point energy refers to the active model.
+
+The field includes all cubic and quartic potential derivatives and all three Cartesian dipole components through third order. The report lists each symmetric tensor entry once, before the factorials of the Taylor expansion. By default RHF and UHF use central differences of projected analytical Hessians and dipole Jacobians at 2n² displaced geometries for n active modes. **Use energy and dipole differences** selects direct finite differences. This route runs automatically for correlated and scalar-corrected energies. It can require many more points, especially for finite-field dipoles. **Also use half step** in the force-field settings uses Richardson extrapolation and reports the largest changes. Check several steps for numerical noise and truncation error. This step is separate from the Cartesian step in bohr and the electric field step.
+
+The [two solvers](HartreeFock/Anharmonic.cpp) use the same local potential, dipole expansion and harmonic product states.
+
+- **VPT2** uses second-order vibrational perturbation theory. A contact transformation includes the cubic potential through second order and the quartic potential through first order. The same transformation acts on the dipole before squaring the transition moments. The solver retains near-degenerate couplings within the harmonic energy window in the matrix it diagonalizes. These include Fermi and Darling–Dennison resonances. Exact degeneracies remain protected at a zero window. Check large coupling-to-detuning ratios by varying the window and comparing with VCI. Increase the basis if a resonant partner falls outside it. See the [GVPT2 benchmark](https://www.frontiersin.org/journals/astronomy-and-space-sciences/articles/10.3389/fspas.2021.665232/full) and [resonance treatment](https://pubs.acs.org/doi/10.1021/acs.jpca.2c06460) for background.
+- **VCI** diagonalizes the quartic model directly in the truncated basis. It can describe stronger mixing, provided the expansion remains valid over the sampled amplitudes. Check the weight of the last shell and repeat at larger cutoffs. A local quartic expansion can become unphysical far from the minimum. Neither solver models large-amplitude internal rotation, dissociation or tunnelling between separate minima.
+
+Both use vibrational energies at J = 0 with the equilibrium rotational constants multiplying the squared vibrational angular momenta. Nonlinear molecules include the constant Watson shift −(A+B+C)/4. Linear molecules use the two finite perpendicular constants. This task gives band positions without resolved rotational or spin structure.
+
+The VPT2 basis warning follows chains of resonant partners from every requested state. For example, a fundamental can mix with a two-quantum state that also couples to a four-quantum state. Increasing **Final** changes the states to report. Increase **Basis** to include the missing partners. When supplying tensors directly to the C++ solver, fill all permutations of the derivative indices with matching values.
+
+All three cutoffs refer to total harmonic quanta. Use `0 ≤ Populated < Final ≤ Basis ≤ 16` and up to eight active modes. The default cutoffs are 1, 2 and 4 respectively. The solver applies the lower and upper cutoffs to the dominant components after mixing. For gap ΔE and transition dipole μ in atomic units, a line has relative weight 2 ΔE |μ|² pᵢ [1 − exp(−ΔE/kT)]. The probabilities pᵢ are normalized over retained lower states. At 0 K only the ground state contributes and the stimulated-emission factor is one. The harmonic km/mol conversion applies to these integrated weights as well.
+
+### Selecting VCI levels
+
+**Max levels** counts eigenstates in energy order, including the ground state. The default of 0 returns every level. VPT2 and all complete or dense VCI calculations support up to 600 product states. To try a larger basis, select VCI, choose **Automatic** or **Davidson-Liu** and enter 2 to 600 levels. For example, six modes and six basis quanta give 924 product states. Start with 20 levels and raise the limit to check convergence. The basis limit for a partial iterative calculation is 20,000 states, subject to available workspace.
+
+Automatic uses the [VCI benchmarks](HartreeFock/VibrationalSolverPolicy.h) to choose a solver from the product basis size and the level limit. For ten levels it switches to Davidson–Liu at 128 basis states. For twenty levels the switch is at 240 states. Above 600 states a partial spectrum requires Davidson–Liu. The dialog previews the switch and, when you specify the active modes, the initial solver.
+
+The [iterative VCI solver](HartreeFock/Anharmonic.cpp) stores sparse polynomial and angular momentum operators, applies the Hamiltonian to trial vectors and projects the dipole into the retained space. The report lists the actual solver and the number of returned levels. Degenerate levels at the cutoff are kept together. Automatic checks its choice again when a multiplet enlarges the search.
+
+**Partial VCI spectra can omit bands even at 0 K.** Check the first excluded energy against the desired upper levels. At finite temperature the report estimates an upper bound on the omitted population within the basis by assigning every unsolved state the energy of the first excluded level. Increase both **Max levels** and **Populated** when checking hot bands.
+
+`CalculateProperties` stores the field in `PropertyResult::forceField`. `PresentProperties` and **Replot** reuse it for different methods of solving the vibrational problem, cutoffs, temperatures and plot settings. A failed first spectrum leaves the field available for another attempt. Use **Calculate** after changing the electronic model, isotope masses, active modes or displacement settings.
+
+## Anharmonic diatomic IR
+
+This example uses the same `lithiumHydride()` helper. Its small J range illustrates the API. Increase the vibrational and rotational limits for a converged population distribution.
+
+```cpp
+void radialIR()
+{
+    const auto r = Eigen::VectorXd::LinSpaced(101, 1.5, 6.);
+    const auto curve = ScanDiatomic(lithiumHydride(), r);
+    const auto levels = SolveRadial(r, curve.lowerHartree, curve.reducedMass, 2);
+    const double fundamentalCm = (levels.energiesHartree[1] - levels.energiesHartree[0])
+        * Spectral::wavenumberPerHartree;
+    const auto band = RadialInfrared(curve, curve.reducedMass, 2, 1, 1, 100.);
+    std::vector<Spectral::WeightedLine> lines;
+    for (const auto& t : band) lines.push_back({t.energyHartree, t.weight});
+    const auto plot = Spectral::SampleLines(lines, Spectral::SpectrumUnit::InverseCentimeter);
+}
+```
+
+The bundled RHF/STO-3G LiH calculation gives a J = 0 spacing of about **1840.32 cm⁻¹** on both 51 and 101 points over this interval. This is a finite-basis regression value. The rotationally resolved lines are shifted from that origin.
+
+`ScanDiatomic` follows a continuous sequence of converged points in bohr and hartree. It holds the center of mass and axis fixed. A ground scan saves the signed permanent dipole about the center of mass along atom 0 → atom 1. For an ion, changing isotope masses also changes the dipole origin. Pass the new masses to the scan or use the isotope replot in the property workflow, which corrects the saved dipole for the origin shift. An excited scan saves both potentials and the phase-aligned three-component electronic transition moment. Review `stateOverlap` and `approximateDipole` when comparing methods. A failed state match stops the scan.
+
+`SolveRadial` uses a sine discrete variable representation (DVR) with zero wavefunctions at the endpoints. Pass 5 to 16,386 equally spaced positive radii, including the two endpoints. The reduced mass is in electron masses. The centrifugal term is J(J+1)/(2μR²). Each column of `wavefunctions` has unit squared norm under the grid quadrature. `RadialOverlaps` requires normalized states and the same mass and grid on both surfaces. The solver rejects energies above either end of the effective potential and edge probabilities above 10⁻⁶ by default. If a state has more than 10⁻⁵ probability in the highest tenth of the sine basis, the grid is too coarse. Check convergence twice by refining the spacing and extending the interval independently.
+
+The **DVR** menu controls the nuclear solver independently of the electronic method. **Replot** reuses the saved curves for a different solver, isotope, level count or line model. In C++ set `PropertyDisplay::radialAlgorithm` or pass the final solver argument to `SolveRadial`, `RadialInfrared` or `FitRadialConstants`. Request at most 2,048 levels per surface and J, subject to workspace and the two resolution checks.
+
+- **Dense** supports up to 2,048 interior points. A complete eigensystem always uses this path.
+- **Automatic** uses the [radial DVR benchmarks](HartreeFock/VibrationalSolverPolicy.h) to choose a solver from the interior grid size and the level count. For five levels, the switch to Davidson–Liu is at 208 interior points for a single surface and 224 for radial IR with cutoff probes. The preview shows the corresponding grid counts of 210 and 226 including both endpoints. Emission can use different solvers on the lower and upper surfaces. Above 2,048 interior points a partial calculation requires Davidson–Liu.
+- **Davidson-Liu** applies the [sine kinetic energy](HartreeFock/RadialDVR.cpp) by fast sine transforms. A tridiagonal finite-difference approximation preconditions the search. The final energies and residuals use the full sine DVR. Adjacent rotational calculations reuse the previous wavefunctions as starting guesses.
+
+For a reflection-symmetric effective potential, both solvers inspect one extra level when available. They resolve nearly degenerate tunnelling pairs into even and odd wavefunctions so that requesting only the ground state gives the same Franck–Condon overlap as requesting the pair. A tilt or centrifugal term that breaks reflection symmetry disables this step.
+
+For VCI and radial DVR, Automatic can retry densely after iterative stagnation or an iteration limit when the basis fits the dense solver. A radial IR band restarts with a single solver for all rotational shells, including when a cutoff probe stalls. Cancellation, invalid inputs and physical checks still apply.
+
+The preview describes the initial choice. Replot uses the saved force field or radial grid, so its preview can differ from Calculate after an edit. The saved result and report show the actual solvers, including separate lower and upper choices when radial emission uses both methods.
+
+`RadialInfrared` takes the level count, number of populated lower vibrational levels, maximum lower J and temperature. It computes ΔJ = ±1 lines with increasing v, including hot bands and overtones. Weights include lower populations, angular factors and twice the transition energy times the squared radial dipole integral. At positive temperature they also include the stimulated-emission factor 1 − exp(−ΔE/kT) for each line. Intensities are relative. Pure rotational lines are outside this model.
+
+### Fitting the DVR levels
+
+Choose **Fit + compare** for exact DVR positions with a comparison table, or **Fitted positions** to plot the fitted centers. Both retain the DVR populations, transition moments and integrated weights. Replotting recomputes nuclear motion on the saved electronic curve. The fit includes every J from 0 to the maximum **lower** J plus one for the final R line, independent of temperature and spin exclusions. It includes all requested vibrational levels. The table gives RMS and maximum errors per level and signed line errors in cm⁻¹. A maximum lower J of 1 provides just enough information to determine B and D.
+
+For a standalone fit, call `FitRadialConstants(curve, curve.reducedMass, levels, maxJ)` with the highest **included** J, at least 2. Alternatively pass a `RadialFit*` as the last argument to `RadialInfrared` to reuse its eigenvalues. In the property API, `RadialModel::Compare` and `RadialModel::Fitted` populate `PropertyOutput::radialFit`. For each v, the origin is the exact J = 0 spacing from v = 0. A scaled least-squares fit to the remaining term differences determines Bᵥ and Dᵥ. Use `fit.transitionCm(v, w, J, Jprime)` for allowed P/R lines within range.
+
+On the [HF test curve](HartreeFock/PropertyJobTests.cpp), a fit through J = 14 gives B₀ ≈ 20.23855, B₁ ≈ 19.47222, D₀ ≈ 0.001974 and D₁ ≈ 0.001916 cm⁻¹. The largest error over the 27 fundamental lines through lower J = 13 is about 0.08356 cm⁻¹. These are effective constants for that numerical potential and fit interval. Wider intervals can increase residuals. Use **Exact DVR** when the fit error matters.
+
+### Radial cutoff checks
+
+The population denominator includes only the selected lower states. The report compares three extensions of the current band before plot filters. The property API returns the same data in `PropertyOutput::radialIR`. Direct callers can pass a `RadialDiagnostics*` after the two spin weights.
+
+| Field | Increment being tested |
+|---|---|
+| `nextJRatio` | Population of the next two J shells at the current lower v limit, divided by the included partition sum. Two shells cover both parities. |
+| `nextVRatio` | Population of the first omitted lower v at the current J limit, divided by the same partition sum. |
+| `nextLevelWeight` | Added intensity from the next higher final v for the same lower population. Compare with `includedWeight`. |
+| `secondLevelWeight` | Intensity from the following final v, when resolved on every contributing branch. An almost dark overtone can precede a bright one. |
+
+The dialog warns if the two population increments together or the combined additional final intensity exceed 0.1% of the respective included totals. Incomplete J checks or an unresolved first omitted level (`jCheckComplete` or `levelCheckComplete` false) also trigger a warning. The second extra level is optional. A failed extra level check leaves the requested band available. The increments are local tests and can miss weight farther out. Increase the limits again and compare integrated weights and individual lines.
+
+At very low positive temperatures the radial solver stops the population sum once an upper bound on all remaining populations rounds to zero. A requested fit still evaluates every J through the specified range.
+
+Edit **Levels, populated, max J** and choose **Replot**. In the API, override `PropertyDisplay::levels`, `populatedLevels` and `maxJ` on a saved result. A new **Calculate** is needed only for changes to the electronic calculation or scan grid. If the first spectrum fails after a successful scan, the dialog keeps the curve so that lower cutoffs can be tried immediately.
+
+## Emission
+
+For a singlet CIS surface the **CIS solver** menu selects Automatic, Dense or Davidson-Liu. The calculation includes a neighboring root to check for degeneracy and expands the search when the overlap with the previous state could be larger outside the computed set. A genuinely ambiguous or degenerate assignment still stops a single-state derivative. The property report identifies the solver used at the reference geometry, emitting minimum or radial scan points.
+
+For a tracked excited diatomic surface, sample both potentials on a grid that covers the tails of both sets of states. The function below uses the v′ = 0 population and preserves the variation of the transition dipole along the bond.
+
+```cpp
+std::vector<RadialTransition> emission(const SurfaceSpec& excited,
+                                       const Eigen::VectorXd& radiiBohr)
+{
+    const auto curve = ScanDiatomic(excited, radiiBohr);
+    const auto lower = SolveRadial(radiiBohr, curve.lowerHartree, curve.reducedMass, 4);
+    const auto upper = SolveRadial(radiiBohr, curve.upperHartree, curve.reducedMass, 1);
+    return VibronicEmission(lower, upper, curve.transitionDipole);
+}
+```
+
+These are radial band origins without rotational resolution. A one-row dipole selects the constant-moment approximation. The squared elements of `RadialOverlaps(lower, upper)` are the corresponding Franck–Condon factors. Supply a vector of nonnegative upper populations to include other emitting levels. The routine normalizes it to unit sum.
+
+For polyatomic emission use [CalculateRelaxation](HartreeFock/Relaxation.h). Its default independent-mode model uses the gradient of the excited total at the ground minimum and the ground normal modes. `DisplacedOscillators` returns the signed shifts, Huang–Rhys factors, Poisson probabilities and probability retained at the specified per-mode cutoff. `HarmonicEmission` combines the modes and prunes products at or below 10⁻¹² by default. It stops above one million retained combinations.
+
+For a small system set the final `mixModes` argument of `CalculateRelaxation` to true. To vary the quantum limits after a calculation, use the retained aligned transform.
+
+```cpp
+#include "Relaxation.h"
+
+std::vector<Spectral::WeightedLine> hotBands(const RelaxationResult& result)
+{
+    const auto fc = FranckCondonFactors(result.transform.value(), 6, 1);
+    Eigen::VectorXd upper = Eigen::VectorXd::Zero(fc.excitedEnergies.size());
+    upper[0] = .9;
+    upper[1] = .1;
+    return DuschinskyEmission(fc, result.gaps.zeroZero.value(),
+        result.excited.point.transitionDipole.squaredNorm(), false, upper);
+}
+```
+
+Keep atom identities, ordering and isotope masses identical between minima. `AlignVibrations` checks that the modes are orthogonal to rigid motion in their own Cartesian frames, removes translations and fits a proper mass-weighted rotation of the excited structure. It applies the same rotation to the excited modes and forms Q₁ = J Q₀ + K. The overlap recurrence includes the coordinate Jacobian and unequal frequencies. A singular mode overlap is rejected. Each row of `groundQuanta` or `excitedQuanta` specifies the occupation numbers for one state. Cutoffs here apply to the **total** quanta in a state. Check convergence by increasing them and inspecting column sums of `factors`. The table is limited to 100000 states per surface and one million pairs. [Generating functions for molecular Franck–Condon factors](https://pmc.ncbi.nlm.nih.gov/articles/PMC6728456/)
+
+`EmissionGaps` separates absorption and emission at the two fixed geometries from the adiabatic difference between minima. It reports the 0–0 energy only when both zero-point energies are supplied. The vertical gap difference estimates relaxation. A measured peak-to-peak shift also depends on the band envelopes.
+
+Emission weights default to photons per second per excited molecule. Set `radiantPower` to true for hartree per second. The two observables scale as the third and fourth powers of the positive photon energy, respectively.
+
+## Paired bands and convergence
+
+**Structure and spectroscopy** computes both directions for excited-state relaxation and diatomic radial emission. Choose **Absorption** for oscillator strengths, **Photon rate** for photons/s or **Radiated power** for hartree/s. Both bands start in the vibrational ground state of their respective initial surface. The upper population is one in v′ = 0 for emission. In the harmonic models each direction uses the electronic transition moment at its own initial minimum and the same zero-point-corrected origin.
+
+| Model | Cutoff or level counts | Overlap probability before energy filtering |
+| --- | --- | --- |
+| Independent displaced oscillators (IMDHO) | Maximum quanta per mode. For m modes and cutoff q there are up to (q + 1)ᵐ combinations. | Product of the truncated Poisson sums. The two directions share this probability. |
+| Duschinsky | Maximum total quanta. Each direction has C(m + q, q) states. | Sum the v = 0 row for absorption and the v′ = 0 column for emission. The code evaluates them separately. |
+| Diatomic DVR | Separate lower and upper level counts, including the ground level on each surface. J = 0. | Sums of squared radial overlaps. Line strengths also include the signed transition moment integrated over the grid. |
+
+The dialog starts at six quanta. It estimates the number of states before optimization and checks the actual mode count once available. Mixed-mode calculations support at most 256 modes, 512 total quanta, 100,000 states per surface and two million occupation numbers per surface. An 18-mode calculation at six total quanta would require 134,596 states. Reduce the cutoff or choose the independent model if appropriate. After changing the mode model, choose **Calculate** or restore the original model to enable **Replot**. Changing cutoffs, masses or the plotted observable only requires **Replot**.
+
+The report warns below 99% retained probability. The missing tail stays missing. Integrated strengths and rates include only positive photon energies, before applying the plot window, grouping and stick floor. Check both the probabilities and the totals while increasing the cutoff. For the [STO-3G water regression](HartreeFock/PropertyJobTests.cpp), singlet CIS root 5 gives a vertical relaxation estimate of 0.28992935 hartree and a 0–0 energy of 0.60429450 hartree. Six total quanta retain just 6.61% of the emission probability. At 36 and 48 quanta both photon rates are about 3.959 × 10⁹ s⁻¹. This high root is an algorithm check.
+
+**Peak-to-peak Stokes shift.** Choose Gaussian or Lorentzian broadening. Both bands use the selected FWHM on a common wavenumber grid. The comparison subtracts the emission maximum from the absorption maximum. It uses photon rates unless power is selected. Wavelength plots can have different maxima because the density changes under the axis conversion.
+
+The grid spacing is at most FWHM/16 near the lines. The comparison checks the peaks again at twice the spacing and with one fewer quantum or one fewer level on each surface. A dark band, a peak outside the window, competing maxima within 0.1% in height or a grid change above 0.5% of the FWHM prevents a shift assignment. A cutoff change above 5% of the FWHM triggers a warning. A stable adjacent cutoff is a local check. Repeat at higher cutoffs and verify the radial domain and spacing independently.
+
+The [property API](HartreeFock/PropertyJob.h) keeps the expensive data in `PropertyResult`. For a completed relaxation job with mode mixing, the following function checks a larger cutoff without another electronic calculation.
+
+```cpp
+#include "PropertyJob.h"
+
+HartreeFock::PropertyOutput compare(const HartreeFock::PropertyResult& saved)
+{
+    HartreeFock::PropertyDisplay display;
+    display.maxQuanta = 12;
+    display.profile = Spectral::ElectronicSpectrum::LineShape::Gaussian;
+    display.widthCm = 100.;
+    display.observable = HartreeFock::Observation::Photons;
+    return HartreeFock::PresentProperties(saved, display);
+}
+```
+
+Inspect `output.bands` for both probabilities, integrated totals, optional maxima and `cutoffChangeCm`. Check `maxima->shiftCm` before using a shift and read `maxima->diagnostic` if unavailable. For radial emission set `display.levels` and `display.upperLevels` instead. A job with `upperLevels = 0` uses the lower level count for both surfaces by default.
+
+For emission between different spin sectors, see [relaxed phosphorescence](RELATIVITY.md#relaxed-phosphorescence).
+
+## Plotting and checks
+
+Use [Show in main chart](README.md#display-and-replot-a-spectrum-in-the-main-chart) to display the current spectrum at full size. **Computation > Replot main spectrum** restores its saved settings. The main chart follows successful replots, including isotope, level count, quantum cutoff and observable changes.
+
+`Spectral::SampleLines` takes photon energies and FWHM in hartree. Its optional window uses eV, following the electronic spectrum API. Use `SpectrumRange::toEV` to convert a window from the chosen display unit. The returned abscissae increase, including in vacuum wavelength. Sticks retain integrated weights. Gaussian and Lorentzian profiles are densities per displayed axis unit, with the appropriate Jacobian and no renormalization on clipping.
+
+The sampler sorts a copy. Optional grouping in hartree and a visibility threshold control stick display. Keep the original line list for diagnostics. Large profiles use interval moments, with direct summation for nearby and unresolved contributions. The [vibration tests](HartreeFock/VibrationTests.cpp) compare sampled values with direct sums, check the H₂ and LiH dipole selection rules, exercise linear and nonlinear rotors and verify DVR and harmonic overlap limits.
+
+```powershell
+ctest --test-dir obj/build-ci -C Release -R "hartreefock_(vibrations|emission|response)" --output-on-failure
+```
