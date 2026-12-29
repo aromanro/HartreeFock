@@ -3,6 +3,8 @@
 // CODATA 2022, https://physics.nist.gov/cuu/Constants/Table/allascii.txt
 constexpr double Hartree = 27.211386245981; // eV per hartree
 constexpr double Bohr = 0.529177210544;     // angstroms per bohr
+constexpr double ElectronMassesPerU = 1822.88848628;
+constexpr double BoltzmannHartreePerK = 8.617333262145e-5 / Hartree;
 
 // One atomic unit of dipole is e * a0. One debye is 1e-21 / c in C m
 // with c in m/s (https://cccbdb.nist.gov/dipunitsx.asp).

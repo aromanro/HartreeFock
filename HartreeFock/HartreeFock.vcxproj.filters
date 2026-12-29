@@ -165,6 +165,12 @@
     <ClInclude Include="CISettings.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="PropertyDialog.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <None Include="PropertyDialog.rc2">
+      <Filter>Resource Files</Filter>
+    </None>
     <ClInclude Include="CISettingsDialog.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -267,6 +273,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="HartreeFockThread.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="PropertyDialog.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="CISettingsDialog.cpp">

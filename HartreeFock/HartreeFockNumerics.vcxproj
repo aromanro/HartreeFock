@@ -55,6 +55,17 @@
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="GaussianDerivatives.cpp" />
+    <ClCompile Include="HFDerivatives.cpp" />
+    <ClCompile Include="CISGeometry.cpp" />
+    <ClCompile Include="Relativity.cpp" />
+    <ClCompile Include="SpinInteraction.cpp" />
+    <ClCompile Include="EnergySurface.cpp" />
+    <ClCompile Include="GeometryOptimizer.cpp" />
+    <ClCompile Include="Vibrations.cpp" />
+    <ClCompile Include="Vibronic.cpp" />
+    <ClCompile Include="Relaxation.cpp" />
+    <ClCompile Include="PropertyJob.cpp" />
     <ClCompile Include="Atom.cpp" />
     <ClCompile Include="Basis.cpp" />
     <ClCompile Include="BoysFunction.cpp" />
@@ -116,6 +127,16 @@
     <ClCompile Include="UnrestrictedHartreeFock.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="GaussianDerivatives.h" />
+    <ClInclude Include="HFDerivatives.h" />
+    <ClInclude Include="CISGeometry.h" />
+    <ClInclude Include="Relativity.h" />
+    <ClInclude Include="RelativityDetail.h" />
+    <ClInclude Include="EnergySurface.h" />
+    <ClInclude Include="Vibrations.h" />
+    <ClInclude Include="Relaxation.h" />
+    <ClInclude Include="PropertyJob.h" />
+    <ClInclude Include="SCFCancellation.h" />
     <ClInclude Include="HartreeFockEigenABI.h" />
     <ClInclude Include="CI.h" />
     <ClInclude Include="CIDetail.h" />

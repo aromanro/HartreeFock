@@ -50,6 +50,42 @@ For example, try H₂ with STO-3G and a scan from 0.6 to 0.8 Å. Compare the RHF
 
 Library clients can call `HartreeFock::PostHFScanEnergy(hf, method, root)` from `PostHF.h` after HF convergence. It returns a total energy or an excitation gap in Hartree as described above. For ground-state CCSD(T), `SpinOrbitalCCSD::solve()` returns the CCSD correlation energy and `triplesCorrection()` returns the additional (T) contribution.
 
+### Molecular structure, IR and relativistic corrections
+
+Open **Computation > Structure and spectroscopy**. This dialog starts from the molecule options, using the specified spectrum bond length or 1 Å when that length is automatic. You can choose a local basis, load one XYZ file or paste coordinates. Choose the units explicitly. Set both electron counts to zero for a neutral molecule with the default spin populations. For ions or other spin states enter both counts. **Auto** uses RHF for equal counts and UHF otherwise. The dialog inherits the SCF and extra diffuse layer settings.
+
+To check the derivatives, select **STO-3G**, **Bohr**, **RHF**, **HF** and **Derivatives at input geometry**. Use this H₂ input with one electron of each spin.
+
+```text
+2
+H2 at 1.4 bohr
+H 0 0 0
+H 0 0 1.4
+```
+
+Select **Compare both** for the gradient, Hessian and dipole response. Leave **Also use half step** checked at 0.005 bohr. **Calculate** compares the analytical results with 145 energy evaluations, including the center. The second H has a z gradient near +0.02845406 hartree/bohr and a zz curvature near 0.48199509 hartree/bohr². The report includes both step sizes, signed differences, maximum and RMS errors and the four HF gradient contributions. **Optimize geometry** should give a separation near 1.34591936 bohr for this basis.
+
+For a polar molecule, change the two atom rows to `Li 0 0 0` and `H 0 0 3`, reset the spin counts to 0 and 0, and choose one of the following tasks.
+
+| Task | Example |
+|---|---|
+| Optimize and compute harmonic IR | Use HF and analytical derivatives. Check the minimum and normal modes. Set **T** to 295 K, enable **Resolve rotation** and **Replot** to see P and R lines. Try isotope masses `7.016, 2.014` in u. |
+| Diatomic radial IR | Try the grid `1.5, 6, 101` in bohr and limits `2, 1, 1` for two vibrational levels, one populated level and maximum lower J of 1. Increase the domain, resolution and population limits to check convergence. |
+| Relaxation and vibronic emission | Choose CIS root 1. Inspect both optimized geometries, vertical gaps, the adiabatic gap and the zero-point corrected 0–0 energy. **Duschinsky mixing** accounts for changes in normal modes between the minima. |
+| Diatomic radial emission | Use CIS root 1, the grid `1.5, 6, 81` and limits `2, 1, 1`. The two wells give a LiH 0–0 origin near 0.165164 hartree. This model uses signed transition dipoles and J = 0 band origins. |
+| Spin-orbit interaction | Choose CIS for closed-shell LiH. **States** counts roots per spin for CIS or parents including the ground state for CI. Zero selects all. Blank effective charges use the unscreened one-electron model. For effective charges provide one per atom and name the source. |
+| Single-point energy | Select HF and **Scalar MV + Darwin** to report separate first-order mass–velocity and Darwin terms. Scalar-corrected structures require numerical derivatives. |
+
+For a sodium fine-structure example, enter one Na at the origin, UHF with 6 alpha and 5 beta electrons, STO-3G and **Spin-orbit interaction > CASCI**. In **CI setup** choose inactive orbitals `1,2,3,4,5` and active orbitals `6,7,8,9`. Use four parents. The bare-charge value is a model check. Two-electron screening is absent and can strongly affect the splitting.
+
+**Replot** reuses the last successful calculation. The optional range accepts lower and upper limits in cm⁻¹ separated by a comma. The merge tolerance and stick floor affect only displayed sticks. Leave SOC populations empty for ground-state or thermal populations, or supply comma-separated weights in mixed-state order. Photon rates and radiated power need population in the emitting levels. **Use final XYZ** copies the final geometry into the dialog. **Export** saves a full report, the geometry in the selected units or CSV plot samples. A cancelled or failed calculation retains the previous result. Dense stick charts show the strongest line per display bin and long text previews are shortened. The report retains individual lines.
+
+Reopening the dialog in the same document restores the original XYZ, basis selection, method, derivative choices and CI settings from the last successful calculation. Clearing **Masses** and choosing **Replot** restores the default isotope masses, even if the original calculation used custom values.
+
+An IR plot stays blank when every fundamental or every radial line has relative intensity at or below 10⁻¹⁸. This keeps roundoff in a forbidden band from filling the chart. The report retains the calculated intensities. Library callers can set `PropertyDisplay::irNoiseFloor` to zero to plot all positive intensities.
+
+The [surface guide](STRUCTURE.md) lists supported derivative routes. See [vibrations and emission](VIBRATIONS.md), [relativity](RELATIVITY.md) and [build and test instructions](BUILDING.md) for model limits, reference results and examples. Library clients can also use [PropertyJob.h](HartreeFock/PropertyJob.h) to separate calculation from display.
+
 ### Absorption spectra
 
 Open **Computation > Absorption spectrum** for the chosen molecule or either atom. The HF settings and electron counts select a restricted or unrestricted reference for all seven methods. CIS(D) and UCIS(D) use the corrected energies with the corresponding CIS or UCIS transition dipoles.

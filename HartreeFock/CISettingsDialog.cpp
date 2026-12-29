@@ -24,6 +24,11 @@ BOOL CISettingsDialog::OnInitDialog()
 	GetDlgItem(IDC_CI_FOLLOW)->ShowWindow(allowTracking ? SW_SHOW : SW_HIDE);
 	CheckDlgButton(IDC_CI_FOLLOW, settings.followState ? BST_CHECKED : BST_UNCHECKED);
 	using namespace HartreeFock;
+	if (spinOrbit) {
+		settings.twiceSpin = CISettings::allSpins;
+		settings.correction = MRPT2Method::None;
+		GetDlgItem(IDC_CI_SPIN)->EnableWindow(FALSE);
+	}
 	for (const auto correction : { MRPT2Method::None, MRPT2Method::StronglyContractedNEVPT2,
 		MRPT2Method::SingleStateCASPT2, MRPT2Method::PartiallyContractedNEVPT2 })
 		SendDlgItemMessage(IDC_CI_PT_METHOD, CB_ADDSTRING, 0,
@@ -31,7 +36,7 @@ BOOL CISettingsDialog::OnInitDialog()
 	for (const auto label : { L"None", L"Real", L"Spectral imaginary" })
 		SendDlgItemMessage(IDC_CI_PT_SHIFT, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
 	const bool cas = method != PostHFMethod::FCI;
-	GetDlgItem(IDC_CI_PT_METHOD)->EnableWindow(cas);
+	GetDlgItem(IDC_CI_PT_METHOD)->EnableWindow(cas && !spinOrbit);
 	SendDlgItemMessage(IDC_CI_PT_METHOD, CB_SETCURSEL, cas ? static_cast<int>(settings.correction) : 0);
 	SendDlgItemMessage(IDC_CI_PT_SHIFT, CB_SETCURSEL, cas ? static_cast<int>(settings.shift) : 0);
 	if (cas)
@@ -124,7 +129,9 @@ void CISettingsDialog::UpdatePreview()
 	CString preview;
 	try {
 		const auto ci = ReadSettings();
-		const auto info = Preview(method, ci, target, diffuseH);
+		const auto info = previewOrbitals ?
+			PreviewCI(method, ci, previewOrbitals, previewAlpha, previewBeta) :
+			Preview(method, ci, target, diffuseH);
 		const double d = static_cast<double>(info.determinants);
 		preview.Format(L"Applied system has %d electrons in %d orbitals, %zu determinants.\r\n"
 			L"%zu states. One dense matrix %.3g MiB. CI limit %zu MiB.",
@@ -138,7 +145,7 @@ void CISettingsDialog::UpdatePreview()
 				info.ptWorkspace / 1048576., info.ptPatterns, roots,
 				!tracked && roots < info.spinStates && excitations > 0 ? L"+" : L"");
 		}
-		if (info.excludesClosedShell && theApp.options.restricted)
+		if (info.excludesClosedShell && (previewOrbitals ? previewRestricted : theApp.options.restricted))
 			preview += L"\r\nThe RHF determinant is outside the chosen active space.";
 	}
 	catch (const std::exception& e) {

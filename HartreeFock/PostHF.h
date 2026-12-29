@@ -12,6 +12,7 @@ namespace Spectral {
 
 namespace HartreeFock {
     class HartreeFockAlgorithm;
+    struct CIResult;
 
     // Stored in the options profile. Keep the legacy MP2 value at zero.
     enum class PostHFMethod { MP2 = 0, CCSD, CCSD_T, CIS, CISD, TDHF, EOMCCSD, EOMCCSDTaStar, FCI, CASCI, CASSCF };
@@ -34,6 +35,10 @@ namespace HartreeFock {
         return (method == PostHFMethod::CASCI || method == PostHFMethod::CASSCF) &&
             ci.correction != MRPT2Method::None;
     }
+
+    // Compare the physical parent and correction. Workspace limits and inactive
+    // CAS controls on an FCI calculation do not identify a different state.
+    bool SameCISurface(PostHFMethod, const CISettings&, const CISettings&);
 
     constexpr bool IsExcitation(PostHFMethod method)
     {
@@ -112,6 +117,23 @@ namespace HartreeFock {
         bool limitedWindow = false;
     };
 
+    // Raw spin-free roots in energy order, before line selection or PT2.
+    // count includes the lowest state. Zero requests the entire spin sector.
+    CIResult CalculateCIParents(HartreeFockAlgorithm&, PostHFMethod, const CISettings&, int count);
+
+    // A snapshot stores only the lowest state and (when requested) the matched
+    // excited state. Displacements from one snapshot are independent.
+    struct CIFrame;
+    struct CITrial {
+        std::shared_ptr<const CIFrame> anchor;
+        CISequencePoint point{};
+        double totalHartree = 0., gapHartree = 0.;
+        const CIResult& states() const;
+    };
+    // Use root zero to follow the lowest state alone.
+    CITrial EvaluateCITrial(HartreeFockAlgorithm&, PostHFMethod, int root, const CISettings&,
+        const std::shared_ptr<const CIFrame>& accepted = {}, bool requireIsolated = true);
+
     class CISequence {
     public:
         CISequence();
@@ -120,8 +142,7 @@ namespace HartreeFock {
             const CISettings&, CIScanQuantity);
         const std::vector<CISequencePoint>& Points() const { return points; }
     private:
-        struct Frame;
-        std::unique_ptr<Frame> previous;
+        std::shared_ptr<const CIFrame> previous;
         std::vector<CISequencePoint> points;
     };
 

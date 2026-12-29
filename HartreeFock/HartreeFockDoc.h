@@ -20,6 +20,7 @@
 #include "HartreeFockThread.h"
 
 class CHartreeFockView;
+struct PropertySession;
 
 class CHartreeFockDoc : public CDocument
 {
@@ -82,6 +83,8 @@ public:
 	std::optional<SpectrumRun> spectrumRun;
 
 	afx_msg void OnSpectrum();
+	afx_msg void OnProperties();
+	std::shared_ptr<PropertySession> propertySession;
 	afx_msg void OnUpdateSpectrum(CCmdUI* ui);
 	void BeginCalculation(const SpectrumRun* request);
 	void StartThreads(const SpectrumRun* request);

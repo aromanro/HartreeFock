@@ -54,6 +54,13 @@
     <Link><SubSystem>Console</SubSystem></Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="GaussianDerivativeTests.cpp" />
+    <ClCompile Include="HFDerivativeTests.cpp" />
+    <ClCompile Include="RelativityTests.cpp" />
+    <ClCompile Include="VibrationTests.cpp" />
+    <ClCompile Include="EmissionTests.cpp" />
+    <ClCompile Include="StructureTests.cpp" />
+    <ClCompile Include="PropertyJobTests.cpp" />
     <ClCompile Include="NumericsBoundaryTests.cpp" />
     <ClCompile Include="CITests.cpp" />
     <ClCompile Include="MRPT2Tests.cpp" />

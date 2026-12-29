@@ -13,6 +13,17 @@ endif()
 
 set(CMAKE_MFC_FLAG 2)
 add_library(hartreefock_numerics STATIC
+  GaussianDerivatives.cpp
+  HFDerivatives.cpp
+  CISGeometry.cpp
+  Relativity.cpp
+  SpinInteraction.cpp
+  EnergySurface.cpp
+  GeometryOptimizer.cpp
+  Vibrations.cpp
+  Vibronic.cpp
+  Relaxation.cpp
+  PropertyJob.cpp
   Atom.cpp
   Basis.cpp
   BoysFunction.cpp
@@ -89,8 +100,25 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
 endif()
 
 if(BUILD_TESTING)
-  add_executable(hartreefock_boundary_tests NumericsBoundaryTests.cpp CITests.cpp CIBenchmark.cpp MRPT2Tests.cpp)
+  add_executable(hartreefock_boundary_tests
+    NumericsBoundaryTests.cpp
+    CITests.cpp
+    CIBenchmark.cpp
+    MRPT2Tests.cpp
+    GaussianDerivativeTests.cpp
+    HFDerivativeTests.cpp
+    StructureTests.cpp
+    RelativityTests.cpp
+    VibrationTests.cpp
+    EmissionTests.cpp
+    PropertyJobTests.cpp
+  )
   target_link_libraries(hartreefock_boundary_tests PRIVATE HartreeFock::Numerics)
+  foreach(group IN ITEMS gaussian response structure soc vibrations emission properties)
+    add_test(NAME hartreefock_${group}
+      COMMAND hartreefock_boundary_tests "${CMAKE_CURRENT_SOURCE_DIR}/sto3g.txt" --${group})
+    set_tests_properties(hartreefock_${group} PROPERTIES LABELS phase5)
+  endforeach()
   add_test(NAME hartreefock_boundary COMMAND hartreefock_boundary_tests "${CMAKE_CURRENT_SOURCE_DIR}/sto3g.txt")
   add_test(NAME hartreefock_ci COMMAND hartreefock_boundary_tests "${CMAKE_CURRENT_SOURCE_DIR}/sto3g.txt" --ci)
   add_test(NAME hartreefock_mrpt2 COMMAND hartreefock_boundary_tests "${CMAKE_CURRENT_SOURCE_DIR}/sto3g.txt" --mrpt2)

@@ -16,6 +16,16 @@
 #include <type_traits>
 
 namespace HartreeFock {
+    bool SameCISurface(PostHFMethod method, const CISettings& a, const CISettings& b)
+    {
+        if (!IsCI(method) || a.twiceSpin!=b.twiceSpin) return false;
+        if (method==PostHFMethod::FCI) return true;
+        if (a.inactive!=b.inactive || a.active!=b.active || a.correction!=b.correction) return false;
+        if (method==PostHFMethod::CASSCF && (a.weights!=b.weights || a.frozen!=b.frozen)) return false;
+        return !CorrectCAS(method,a) || (a.frozenInactive==b.frozenInactive && a.shift==b.shift &&
+            a.shiftHartree==b.shiftHartree);
+    }
+
     std::size_t CASParentCount(PostHFMethod method, const CISettings& ci,
         std::size_t spinStates, int excitations)
     {
@@ -126,7 +136,9 @@ namespace HartreeFock {
             if (!mol) throw std::invalid_argument("Missing CI reference molecule.");
             CISize size;
             auto request = ciRequest(method, ci, hf.numberOfOrbitals, mol->alphaElectrons, mol->betaElectrons, size);
-            request.wantTransitionMoments = moments;
+            // Tracking uses coefficients for assignment, then contracts just the
+            // selected pair after phase alignment. No window-wide spectrum needed.
+            request.wantTransitionMoments = moments && !tracking;
             const bool unlimited = moments && !limits.maxStates;
             if (!moments && static_cast<std::size_t>(limits.maxStates) >= size.spinStates)
                 throw std::invalid_argument("The requested excited root is outside this CI spin sector.");
@@ -345,13 +357,40 @@ namespace HartreeFock {
         return spectrum;
     }
 
-    struct CISequence::Frame {
+    CIResult CalculateCIParents(HartreeFockAlgorithm& hf, PostHFMethod method,
+        const CISettings& settings, int count)
+    {
+        if (count < 0) throw std::invalid_argument("Invalid number of CI parent states.");
+        return withReference(hf, [&](auto&) {
+            const auto* mol = hf.integralsRepository.getMolecule();
+            if (!mol) throw std::invalid_argument("Missing CI reference molecule.");
+            CISize size;
+            auto ci = settings;
+            ci.correction = MRPT2Method::None;
+            auto request = ciRequest(method, ci, hf.numberOfOrbitals, mol->alphaElectrons,
+                mol->betaElectrons, size);
+            request.stateCount = count;
+            if (method == PostHFMethod::FCI) return CalculateFCI(hf, request);
+            if (method == PostHFMethod::CASCI) return CalculateCASCI(hf, request);
+            CASSCFOptions options;
+            options.weights = ci.weights;
+            return CalculateCASSCF(hf, request, options);
+        });
+    }
+
+    struct CIFrame {
         Systems::Molecule geometry;
         CIResult pair;
         PostHFMethod method;
         CISettings settings;
-        int root;
+        int root, upperIndex;
     };
+
+    const CIResult& CITrial::states() const
+    {
+        if (!anchor) throw std::logic_error("Missing CI trial state.");
+        return anchor->pair;
+    }
 
     CISequence::CISequence() = default;
     CISequence::~CISequence() = default;
@@ -362,16 +401,23 @@ namespace HartreeFock {
         if (!IsCI(method) || root<1 || root>maxPostHFRoot ||
             (quantity!=CIScanQuantity::Gap && quantity!=CIScanQuantity::ExcitedTotal))
             throw std::invalid_argument("Overlap tracking requires a CI excited total or gap.");
+        auto trial = EvaluateCITrial(hf, method, root, ci, previous, false);
+        points.push_back(trial.point);
+        previous = std::move(trial.anchor);
+        return quantity == CIScanQuantity::Gap ? trial.gapHartree : trial.totalHartree;
+    }
+
+    CITrial EvaluateCITrial(HartreeFockAlgorithm& hf, PostHFMethod method,
+        int root, const CISettings& ci, const std::shared_ptr<const CIFrame>& previous, bool requireIsolated)
+    {
+        if (!IsCI(method) || root<0 || root>maxPostHFRoot)
+            throw std::invalid_argument("Invalid tracked CI method or root.");
         CI::check(&hf.terminate);
         const int requested = root;
-        if (previous && (CorrectCAS(method, ci) || CorrectCAS(previous->method, previous->settings))) {
-            const auto& last = previous->settings;
-            if (previous->method != method || previous->root != root || last.twiceSpin != ci.twiceSpin ||
-                last.correction != ci.correction || last.frozenInactive != ci.frozenInactive ||
-                last.shift != ci.shift || last.shiftHartree != ci.shiftHartree ||
-                last.inactive != ci.inactive || last.active != ci.active ||
-                (method == PostHFMethod::CASSCF && (last.weights != ci.weights || last.frozen != ci.frozen)))
-                throw std::invalid_argument("Start a new PT2 scan after changing the parent or correction settings.");
+        if (previous) {
+            if (previous->method != method || previous->root != root ||
+                !SameCISurface(method,previous->settings,ci))
+                throw std::invalid_argument("Start a new CI sequence after changing the parent or correction settings.");
         }
         const auto* mol=hf.integralsRepository.getMolecule();
         if (!mol || !hf.converged) throw std::runtime_error("CI tracking requires converged HF.");
@@ -384,60 +430,96 @@ namespace HartreeFock {
                 initial=TransportCIOrbitals(previous->pair.orbitalsAO,CI::startingOrbitals(hf,{}),cross);
         }
         CISummary summary;
-        const int window=previous ? (std::max)(root,points.back().upperIndex) : root;
-        auto current=ciStates(hf,method,ci,{window+2,0.},true,&summary,initial.size()?&initial:nullptr,true);
+        const int window=previous ? (std::max)(root,previous->upperIndex) : root;
+        auto candidates=[&](int limit) {
+            return ciStates(hf,method,ci,{limit,0.},true,&summary,initial.size()?&initial:nullptr,true);
+        };
+        auto current=candidates(window+2);
         const auto& energies=current.totalHartree;
         int upper=0;
         double overlap=1., active=1., inactive=1.;
         if (previous) {
-            if (energies.size()<2) throw std::runtime_error("CI scan lost the excited state.");
-            const auto match=MatchCIStates(previous->pair,current,cross,&hf.terminate,summary.size.workspaceLimit);
-            upper=match.current[1];
+            if (requested && energies.size()<2) throw std::runtime_error("CI scan lost the excited state.");
+            auto match=MatchCIStates(previous->pair,current,cross,&hf.terminate,summary.size.workspaceLimit);
+            // A re-ordered root can land on the last computed eigenvalue.
+            // Include its next neighbour before deciding it is isolated.
+            while (requireIsolated && requested && match.current[1]==energies.size()-1 &&
+                static_cast<std::size_t>(energies.size())<summary.size.spinStates) {
+                const auto before=energies.size();
+                if (before>=(std::numeric_limits<int>::max)()-1)
+                    throw std::runtime_error("CI tracking window is too large.");
+                current=candidates(static_cast<int>(before)+1);
+                if (energies.size()<=before)
+                    throw std::runtime_error("Could not verify isolation at the edge of the CI tracking window.");
+                match=MatchCIStates(previous->pair,current,cross,&hf.terminate,summary.size.workspaceLimit);
+            }
+            if (requested) upper=match.current[1];
             active=match.activeOverlap;
             inactive=match.inactiveOverlap;
-            if (match.current[0]!=0 || match.ambiguous[0] || match.ambiguous[1] ||
+            if (match.current[0]!=0 || match.ambiguous[0] || (requested && match.ambiguous[1]) ||
                 active<.5 || inactive<.5)
                 throw std::runtime_error("Ambiguous CI scan assignment. Reduce the bond step or review the active orbitals.");
-            overlap=(std::min)(std::abs(match.overlaps(0,0)),std::abs(match.overlaps(1,upper)));
+            overlap=std::abs(match.overlaps(0,0));
+            if (requested) overlap=(std::min)(overlap,std::abs(match.overlaps(1,upper)));
             AlignCIPhases(current,match);
-        } else {
+        } else if (requested) {
             for (int j=1;j<energies.size();++j)
                 if (energies[j]-energies[0]>1.e-10 && --root==0) { upper=j; break; }
         }
-        if (!upper || energies[upper]-energies[0]<=1.e-10)
+        if (requested && (!upper || energies[upper]-energies[0]<=1.e-10))
             throw std::runtime_error("The tracked positive CI excitation is unavailable.");
-        const auto line=CITransition(hf,current,0,upper);
-        const auto& mu=line.transitionDipole;
+        if (requireIsolated) {
+            for (Eigen::Index j=0; j<energies.size(); ++j) {
+                const auto degenerate=[&](int i) {
+                    return j!=i && std::abs(energies[j]-energies[i])<1.e-8 &&
+                        std::abs(current.spinSquared[j]-current.spinSquared[i])<1.e-5;
+                };
+                if (degenerate(0) || degenerate(upper))
+                    throw std::runtime_error("The tracked CI root is not isolated.");
+            }
+        }
+        Vector3D<double> mu{};
+        if (upper) mu=CITransition(hf,current,0,upper).transitionDipole;
         CISequencePoint point{energies[0],energies[upper],current.spinSquared[0],current.spinSquared[upper],
             {mu.X,mu.Y,mu.Z},upper,overlap,active,inactive,current.gradientNorm,current.residualNorm.maxCoeff()};
-        double gap=line.energy, total=energies[upper];
+        double gap=energies[upper]-energies[0], total=energies[upper];
         if (CorrectCAS(method, ci)) {
             // Correct the matched pair, never the numerical indices from
             // the previous frame. Do not advance it on a failed solve.
+            if (!upper) summary.parentCount=1;
             correct(hf, method, ci, current, summary, upper);
             point.lowerPT = summary.corrections[0];
-            point.upperPT = summary.corrections[1];
-            point.limitedWindow = summary.size.spinStates > 2;
+            point.upperPT = summary.corrections[upper ? 1 : 0];
+            point.limitedWindow = summary.size.spinStates > summary.corrections.size();
             total = point.upperPT.totalHartree;
             gap = total - point.lowerPT.totalHartree;
-            if (gap <= 1.e-10) throw std::runtime_error("The tracked PT2 gap became nonpositive.");
+            if (upper && gap <= 1.e-10) throw std::runtime_error("The tracked PT2 gap became nonpositive.");
         }
-        auto next=std::make_unique<Frame>();
+        auto next=std::make_shared<CIFrame>();
+        next->upperIndex=upper;
         next->method=method;
         next->settings=ci;
         next->root=requested;
         next->geometry=*mol;
         next->pair.space=std::move(current.space);
         next->pair.orbitalsAO=std::move(current.orbitalsAO);
-        next->pair.coefficients.resize(current.coefficients.rows(),2);
-        next->pair.coefficients.col(0)=current.coefficients.col(0);
-        next->pair.coefficients.col(1)=current.coefficients.col(upper);
-        const auto& ss=current.spinSquared;
-        next->pair.spinSquared=Eigen::Vector2d(ss[0],ss[upper]);
+        const int keep=upper ? 2 : 1;
+        next->pair.coefficients.resize(current.coefficients.rows(),keep);
+        next->pair.spinSquared.resize(keep);
+        next->pair.totalHartree.resize(keep);
+        next->pair.residualNorm.resize(keep);
+        for (int j=0; j<keep; ++j) {
+            const int index=j ? upper : 0;
+            next->pair.coefficients.col(j)=current.coefficients.col(index);
+            next->pair.spinSquared[j]=current.spinSquared[index];
+            next->pair.totalHartree[j]=energies[index];
+            next->pair.residualNorm[j]=current.residualNorm[index];
+        }
+        next->pair.spectrum.reference=std::move(current.spectrum.reference);
+        next->pair.aoIntegrals=current.aoIntegrals;
+        next->pair.aoSignature=current.aoSignature;
         CI::check(&hf.terminate);
-        points.push_back(point);
-        previous=std::move(next);
-        return quantity==CIScanQuantity::Gap ? gap : total;
+        return {std::move(next),point,total,gap};
     }
 
     CISize PreviewCI(PostHFMethod method, const CISettings& settings, int orbitals, int nAlpha, int nBeta)

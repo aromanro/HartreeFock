@@ -1,0 +1,390 @@
+#include "Vibrations.h"
+#include "EnergySurface.h"
+#include "RestrictedHartreeFock.h"
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+    using namespace HartreeFock;
+    using Eigen::MatrixXd;
+    using Eigen::VectorXd;
+
+    void require(bool test, const char* message)
+    {
+        if (!test) throw std::runtime_error(message);
+    }
+
+    template<class F> void mustReject(F f, const char* message)
+    {
+        try { f(); }
+        catch (const std::exception&) { return; }
+        throw std::runtime_error(message);
+    }
+
+    // Independent radial finite differences give the complete internal
+    // Hessian of a diatomic after translations and rotations are removed.
+    NormalModes radialFixture(const Chemistry::Basis& basis, unsigned z, double r)
+    {
+        Systems::Molecule mol;
+        mol.atoms = { *basis.FindAtomByZ(z), *basis.FindAtomByZ(1) };
+        mol.Init();
+        const auto solve = [&](double distance) {
+            mol.atoms[1].SetPosition({ 0., 0., distance });
+            RestrictedHartreeFock hf;
+            hf.Init(&mol);
+            const double energy = hf.Calculate();
+            require(hf.converged, "RHF for diatomic normal mode test");
+            return std::make_pair(energy,hf.GetMoment().Z);
+        };
+        const double step = .001;
+        const auto plus = solve(r+step), minus = solve(r-step), center = solve(r);
+        const double forceConstant = (plus.first - 2.*center.first + minus.first) / (step*step);
+        const double dipole = (plus.second - minus.second) / (2.*step);
+        VectorXd axis = VectorXd::Zero(6);
+        axis[2] = -1.;
+        axis[5] = 1.;
+        const MatrixXd H = forceConstant * axis * axis.transpose();
+        MatrixXd D = MatrixXd::Zero(3,6);
+        D.row(2) = dipole * axis.transpose();
+        const auto m = AnalyzeVibrations(mol,H,D);
+        require(m.rigidRank == 5 && m.rotor == Rotor::Linear && m.modes.cols() == 1 &&
+            m.imaginary == 0 && m.marginal == 0 && m.frequenciesCm[0] > 0. &&
+            m.rotationalCm[0] == 0. && m.rotationalCm[1] == m.rotationalCm[2],
+            "Diatomic Eckart projection");
+        const auto doubled = AnalyzeVibrations(mol,H,D,2.*m.massesU);
+        require(std::abs(m.frequenciesCm[0] / doubled.frequenciesCm[0] - std::sqrt(2.)) < 1.e-12 &&
+            (m.rotationalCm - 2.*doubled.rotationalCm).norm() < 1.e-10 &&
+            std::abs(m.intensities[0] - 2.*doubled.intensities[0]) < 1.e-12,
+            "Isotope scaling at fixed curvature");
+        const auto saddle = AnalyzeVibrations(mol,-H);
+        require(saddle.imaginary == 1 && saddle.frequenciesCm[0] < 0. && saddle.zpeHartree == 0.,
+            "Saddle lost its imaginary mode");
+        mustReject([&] { AnalyzeVibrations(mol,H,D,VectorXd::Zero(2)); }, "Accepted invalid masses");
+        return m;
+    }
+
+    void modeCounts()
+    {
+        Systems::Molecule mol;
+        mol.atoms.emplace_back(8);
+        require(AnalyzeVibrations(mol, MatrixXd::Zero(3,3)).modes.cols() == 0, "Atomic internal modes");
+        mol.atoms.emplace_back(1);
+        mol.atoms.emplace_back(1);
+        mol.atoms[1].SetPosition({1.5, 1., 0.});
+        mol.atoms[2].SetPosition({-1.5, 1., 0.});
+        const auto H = MatrixXd::Identity(9,9);
+        const auto water = AnalyzeVibrations(mol,H);
+        require(water.rotor == Rotor::Asymmetric && water.rigidRank == 6 &&
+            water.modes.cols() == 3 && (water.modes.transpose() * water.modes -
+                MatrixXd::Identity(3,3)).norm() < 1.e-12, "Bent water internal modes");
+        mol.atoms[0].Z = 6;
+        mol.atoms[1].Z = mol.atoms[2].Z = 8;
+        mol.atoms[1].SetPosition({ 2.,0.,0. });
+        mol.atoms[2].SetPosition({ -2.,0.,0. });
+        const auto co2 = AnalyzeVibrations(mol,H);
+        require(co2.rotor == Rotor::Linear && co2.modes.cols() == 4 &&
+            std::abs(co2.frequenciesCm[1] - co2.frequenciesCm[2]) < 1.e-9, "CO2 bending degeneracy");
+        mol.atoms[0].SetPosition({0., 4.e-7, 0.});
+        require(AnalyzeVibrations(mol,H).borderlineLinear, "Nearly linear molecule warning");
+    }
+
+    void spectrumSampling()
+    {
+        using namespace Spectral;
+        const std::vector<WeightedLine> lines{ {.2,1.}, {.1,1.e-19}, {.2,2.}, {.1+1.e-9,1.e-18} };
+        const auto plot = SampleLines(lines, SpectrumUnit::InverseCentimeter);
+        require(plot.points.size() == 3 && plot.points[0].second == 1.e-19 &&
+            plot.points[2].second == 3., "Unsorted or weak spectral lines");
+        const auto grouped = SampleLines(lines, SpectrumUnit::InverseCentimeter,
+            ElectronicSpectrum::LineShape::Stick,0.,{},nullptr,1.e-8,1.e-18);
+        require(grouped.points.size() == 2, "Visibility applied before grouping");
+        const auto density = SampleLines({{.01,2.}}, SpectrumUnit::InverseCentimeter,
+            ElectronicSpectrum::LineShape::Gaussian, .0005);
+        double area = 0.;
+        for (std::size_t i = 1; i < density.points.size(); ++i) {
+            const auto [x,y] = density.points[i];
+            const auto [u,v] = density.points[i-1];
+            area += .5 * (x-u)*(v+y);
+        }
+        require(std::abs(area - 2.) < 1.e-6, "Weighted profile area");
+        const auto narrow = SampleLines({{.01,1.},{0.,10.}}, SpectrumUnit::HartreeEnergy,
+            ElectronicSpectrum::LineShape::Lorentzian, 1.e-6,{0.,Hartree});
+        area = 0.;
+        for (std::size_t i = 1; i < narrow.points.size(); ++i) {
+            const auto [x,y] = narrow.points[i];
+            const auto [u,v] = narrow.points[i-1];
+            area += .5 * (x-u)*(v+y);
+        }
+        const double exact = (std::atan(.99*2.e6)+std::atan(.01*2.e6))/std::acos(-1.);
+        require(std::abs(area-exact) < 2.e-6, "Wide window distorted narrow Lorentzian area");
+
+        std::vector<WeightedLine> crowded;
+        for (int i = 0; i < 1200; ++i) {
+            const double center = i < 600 ? .02+i*1.e-6 : .0205+i*1.e-9;
+            crowded.push_back({center,.001});
+        }
+        for (auto shape : {ElectronicSpectrum::LineShape::Gaussian, ElectronicSpectrum::LineShape::Lorentzian}) {
+            ElectronicSpectrum profile;
+            profile.lineShape = shape;
+            profile.fwhmHartree = .00001;
+            const auto dense = SampleLines(crowded,SpectrumUnit::HartreeEnergy,shape,profile.fwhmHartree);
+            require(!dense.points.empty(), "Empty dense profile");
+            for (std::size_t k = 0; k < dense.points.size(); k += 53) {
+                const auto [x,y] = dense.points[k];
+                double ref = 0.;
+                for (const auto& t : crowded) ref += t.weight * profile.getLineProfile(x-t.energyHartree);
+                // Returned abscissae round-trip through eV. The narrow peak
+                // reaches 5e4 per hartree and its slope amplifies the last bit.
+                require(std::abs(y-ref) < 1.e-11*(1.+ref), "Dense band strength or missing wings");
+            }
+        }
+    }
+
+    void rotationalTests(const NormalModes& lih)
+    {
+        const auto sticks = InfraredLines(lih);
+        require(sticks.size() == 1 && sticks[0].weight == lih.intensities[0], "Harmonic stick strength");
+        const auto lines = RotationalBands(lih,298.);
+        const double b = lih.rotationalCm[1], center = lih.frequenciesCm[0];
+        double sum = 0., p1 = 0., r0 = 0.;
+        for (const auto& line : lines) {
+            const int j = line.lowerJ;
+            const int delta = line.upperJ - j;
+            const double expected = center + 2.*b*(delta > 0 ? j+1 : -j);
+            require(std::abs(delta) == 1 && line.upperJ >= 0 &&
+                std::abs(line.wavenumberCm - expected) < 1.e-10, "Parallel P/R branches");
+            if (j == 1 && delta == -1) p1 = line.wavenumberCm;
+            if (j == 0) r0 = line.wavenumberCm;
+            sum += line.weight;
+        }
+        require(std::abs(r0 - p1 - 4.*b) < 1.e-10 && std::abs(sum / lih.intensities[0] - 1.) < 1.e-11,
+            "Rotational strength or central gap");
+        require(RotationalBands(lih,0.).size() == 1, "T=0 R(0)");
+        for (const auto& line : RotationalBands(lih,298.,nullptr,1.,0.))
+            require(line.lowerJ % 2 == 0, "Odd spin population");
+        for (double t : {0.,1.e-5}) {
+            const auto odd = RotationalBands(lih,t,nullptr,0.,1.);
+            require(odd.size() == 2 && odd[0].lowerJ == 1 && odd[1].lowerJ == 1 &&
+                std::abs(odd[0].weight/lih.intensities[0]-1./3.) < 1.e-12, "Odd-only J=1 population");
+        }
+        Systems::Molecule axis;
+        axis.atoms.emplace_back(3);
+        axis.atoms.emplace_back(1);
+        axis.atoms[1].SetPosition({1.,2.,3.});
+        MatrixXd D(3,6);
+        D << Eigen::Matrix3d::Identity(),-Eigen::Matrix3d::Identity();
+        D(1,1) += 1.e-7;
+        const auto rotated = AnalyzeVibrations(axis, MatrixXd::Identity(6,6), D);
+        const auto parallel = RotationalBands(rotated,298.);
+        require(!parallel.empty(), "Missing parallel band after a rigid rotation");
+        for (const auto& line : parallel)
+            require(line.lowerJ != line.upperJ && !line.upperSublevel, "Forbidden diatomic Q branch from noise");
+        auto marginal = rotated;
+        marginal.marginal = 1;
+        mustReject([&] { InfraredLines(marginal); }, "Marginal vibration labeled as an equilibrium spectrum");
+
+        Systems::Molecule triatomic;
+        triatomic.atoms.emplace_back(6);
+        triatomic.atoms.emplace_back(8);
+        triatomic.atoms.emplace_back(8);
+        triatomic.atoms[1].SetPosition({ 2.,0.,0. });
+        triatomic.atoms[2].SetPosition({-2.,0.,0. });
+        MatrixXd H = MatrixXd::Identity(9,9);
+        for (int i = 0; i < 9; i += 3) H(i,i) = 2.;
+        MatrixXd Db = MatrixXd::Zero(3,9);
+        Db(1,1) = Db(2,2) = 1.;
+        Db(1,4) = Db(1,7) = Db(2,5) = Db(2,8) = -.5;
+        const auto bend = AnalyzeVibrations(triatomic,H,Db);
+        sum = 0.;
+        double q = 0.;
+        for (const auto& line : RotationalBands(bend,298.)) {
+            require(line.upperJ >= 1, "Forbidden l=1,J=0");
+            if (line.lowerJ == line.upperJ) q += line.weight;
+            sum += line.weight;
+        }
+        require(q > 0. && std::abs(sum/bend.intensities.sum()-1.) < 1.e-12, "Perpendicular P/Q/R strengths");
+
+        NormalModes top = lih;
+        top.rotor = Rotor::Asymmetric;
+        top.rotationalCm << 28.,15.,9.;
+        top.dipoleDerivatives.col(0) = top.axes * Eigen::Vector3d(1.,2.,3.);
+        top.intensities[0] = 14.;
+        const auto cold = RotationalBands(top,0.);
+        require(cold.size() == 3 && std::abs(cold[0].weight - 1.) < 1.e-12 &&
+            std::abs(cold[1].weight - 4.) < 1.e-12 && std::abs(cold[2].weight - 9.) < 1.e-12 &&
+            std::abs(cold[0].wavenumberCm - center - 24.) < 1.e-10, "Rigid top principal axes");
+        sum = 0.;
+        for (const auto& line : RotationalBands(top,80.)) sum += line.weight;
+        require(std::abs(sum-14.) < 1.e-10, "K-mixed line strength sum");
+        std::atomic_bool cancelled{true};
+        mustReject([&] { InfraredLines(top,298.,&cancelled); }, "Rotor cancellation");
+    }
+
+    void radialTests()
+    {
+        constexpr double mass = 1000., omega = .01, shift = .4;
+        const auto curve = [&](int n, double span) {
+            DiatomicCurve c;
+            c.radiiBohr = VectorXd::LinSpaced(n,4.-span,4.+span);
+            c.lowerHartree = .05 * (c.radiiBohr.array()-4.).square() - 3.;
+            c.upperHartree = .05 * (c.radiiBohr.array()-4.-shift).square() - 2.85;
+            c.permanentDipole = c.radiiBohr.array() - 4.;
+            return c;
+        };
+        for (const auto& c : {curve(61,3.),curve(121,3.),curve(141,3.5)}) {
+            const auto lower = SolveRadial(c.radiiBohr,c.lowerHartree,mass,5);
+            const auto upper = SolveRadial(c.radiiBohr,c.upperHartree,mass,5);
+            require((RadialOverlaps(lower,lower) - MatrixXd::Identity(5,5)).norm() < 1.e-12,
+                "Radial quadrature orthonormality");
+            require(std::abs(lower.energiesHartree[4] + 3. - 4.5*omega) < 1.e-12 &&
+                std::abs(std::pow(RadialOverlaps(lower,upper)(0,0),2) -
+                std::exp(-.5*mass*omega*shift*shift)) < 1.e-11, "Harmonic DVR spacing or Franck-Condon factor");
+            const auto emission = VibronicEmission(lower,upper,Eigen::RowVector3d(0.,2.,0.));
+            const auto power = VibronicEmission(lower,upper,MatrixXd::Constant(c.radiiBohr.size(),1,2.),{},true);
+            require(emission.size() == 25 && std::abs(emission.front().dipoleStrength - 4.*std::exp(-.8)) < 1.e-11 &&
+                std::abs(power[0].weight / emission[0].weight - .15) < 1.e-12, "Photon and power weights");
+            const auto transitions = RadialInfrared(c,mass,4,2,2,300.);
+            bool hot = false, overtone = false, p = false;
+            for (const auto& t : transitions) {
+                require(std::abs(t.lowerJ-t.upperJ) == 1 && t.upperV > t.lowerV && t.energyHartree > 0.,
+                    "DVR branch selection");
+                hot |= t.lowerV > 0 && t.weight > 0.;
+                overtone |= t.upperV > t.lowerV+1;
+                p |= t.lowerJ > t.upperJ;
+            }
+            require(hot && overtone && p, "DVR hot bands, overtones and P lines");
+            const auto cold = RadialInfrared(c,mass,2,1,0,0.);
+            require(cold.size() == 1 && std::abs(cold[0].weight - 1./mass) < 1.e-5 &&
+                cold[0].energyHartree > omega, "Signed radial dipole and centrifugal term");
+        }
+        auto bad = curve(61,.5);
+        mustReject([&] { SolveRadial(bad.radiiBohr,bad.lowerHartree,mass,4); }, "Clipped turning points");
+        bad = curve(9,3.);
+        // A sampled delta-like state passes the spatial tail check alone
+        // with an edge probability below 3e-7 but misses the ZPE by 47%.
+        mustReject([&] { SolveRadial(bad.radiiBohr,bad.lowerHartree,mass,1); }, "Unresolved DVR grid");
+        auto compact = curve(25,3.);
+        auto small = SolveRadial(compact.radiiBohr,compact.lowerHartree,mass,1);
+        require(std::abs(small.energiesHartree[0]+3.-.005) < 1.e-8, "Resolved small DVR grid");
+        small.wavefunctions *= 2.;
+        mustReject([&] { RadialOverlaps(small,small); }, "Unnormalized radial states");
+        bad = curve(61,3.);
+        bad.radiiBohr[13] += .02;
+        mustReject([&] { SolveRadial(bad.radiiBohr,bad.lowerHartree,mass,4); }, "Broken radial scan");
+    }
+
+    void vibronicTests(const NormalModes& m)
+    {
+        const auto gaps = EmissionGaps(-10.,-9.75,-9.98,-9.80,.015,.013);
+        require(std::abs(gaps.absorption - .25) < 1.e-12 && std::abs(gaps.emission - .18) < 1.e-12 &&
+            std::abs(gaps.adiabatic - .20) < 1.e-12 && std::abs(gaps.relaxation - .07) < 1.e-12 &&
+            gaps.zeroZero && std::abs(*gaps.zeroZero - .198) < 1.e-12, "Electronic relaxation energies");
+        require(!EmissionGaps(-10.,-9.75,-9.98,-9.80).zeroZero, "Inferred uncomputed ZPE");
+        const auto zero = DisplacedOscillators(m,VectorXd::Zero(6));
+        require(zero.retainedProbability == 1. && HarmonicEmission(zero,.2,1.).size() == 1,
+            "Zero-displacement emission");
+        const auto u = m.cartesianModes.col(0);
+        const double omega = zero.frequenciesHartree[0];
+        const VectorXd gradient = -std::sqrt(1.6*omega*omega*omega) * u / u.squaredNorm();
+        const auto model = DisplacedOscillators(m,gradient,24);
+        require(std::abs(model.retainedProbability-1.) < 1.e-12 &&
+            std::abs(model.huangRhys[0]-.8) < 1.e-12 && model.shifts[0] > 0. &&
+            std::abs(model.poisson(0,0)-std::exp(-.8)) < 1.e-12, "Huang-Rhys factors and progression");
+        const auto photons = HarmonicEmission(model,.2,1.);
+        require(photons.size() >= 2 && std::abs(photons[1].weight / photons[0].weight -
+            .8*std::pow((.2-omega)/.2,3)) < 1.e-12, "Vibronic photon-rate weighting");
+    }
+
+    void scanTests(const Chemistry::Basis& basis)
+    {
+        SurfaceSpec s;
+        s.molecule.atoms = {*basis.FindAtomByZ(1),*basis.FindAtomByZ(1)};
+        s.molecule.atoms[1].SetPosition({0.,0.,1.4});
+        s.molecule.Init();
+        const auto radius = VectorXd::LinSpaced(5,1.3,1.5);
+        const auto g = ScanDiatomic(s,radius);
+        s.method = PostHFMethod::CIS;
+        const auto e = ScanDiatomic(s,radius);
+        require(std::abs(g.lowerHartree[2] + 1.116714325063) < 1.e-10 &&
+            (g.lowerHartree - e.lowerHartree).norm() < 1.e-10 && g.permanentDipole.norm() < 1.e-10 &&
+            std::abs(e.upperHartree[2] - g.lowerHartree[2] - .94742258) < 1.e-7 &&
+            (e.transitionDipole.col(2).array()*e.transitionDipole(0,2) > 0.).all() &&
+            e.stateOverlap.minCoeff() > .99, "Tracked H2 potential and phase-aligned dipole grid");
+    }
+
+    void frameTests()
+    {
+        Systems::Molecule ground;
+        ground.atoms.emplace_back(8);
+        ground.atoms.emplace_back(1);
+        ground.atoms.emplace_back(1);
+        ground.atoms[1].SetPosition({ 1.5, 1., 0.});
+        ground.atoms[2].SetPosition({-1.5, 1., 0.});
+        auto excited = ground;
+        const auto g = AnalyzeVibrations(ground,MatrixXd::Identity(9,9));
+        auto e = g;
+        Eigen::Matrix3d R;
+        R << 0.,1.,0., 0.,0.,1., 1.,0.,0.;
+        const Eigen::Vector3d shift(.5,-3.,2.);
+        for (int i = 0; i < 3; ++i) {
+            const auto& p = ground.atoms[i].position;
+            const Eigen::Vector3d q = R*Eigen::Vector3d(p.X,p.Y,p.Z) + shift;
+            excited.atoms[i].SetPosition({q[0],q[1],q[2]});
+            e.modes.middleRows(3*i,3) = R*g.modes.middleRows(3*i,3);
+        }
+        e.modes.col(0) *= -1.;
+        mustReject([&] { AlignVibrations(ground,g,excited,g); }, "Modes in a stale Cartesian frame");
+        const auto aligned = AlignVibrations(ground,g,excited,e);
+        require((aligned.rotation-R.transpose()).norm() < 1.e-12 && aligned.K.norm() < 1.e-11 &&
+            std::abs(aligned.J(0,0)+1.) < 1.e-12, "Mass-weighted fit and mode phase");
+        const auto id = FranckCondonFactors(aligned,3,3);
+        require(id.factors.rows() == 20 && id.factors.isIdentity(1.e-11), "Identical rotated spectra");
+
+        DuschinskyTransform t;
+        t.J.resize(2,2);
+        t.J << .6,.8,-.8,.6;
+        t.K = VectorXd::Zero(2);
+        t.groundOmega = t.excitedOmega = VectorXd::Constant(2,.01);
+        const auto mixed = FranckCondonFactors(t,3,3);
+        require((mixed.amplitudes.block<2,2>(1,1)-t.J.transpose()).norm() < 1.e-12 &&
+            (mixed.factors.colwise().sum().array()-1.).abs().maxCoeff() < 1.e-12,
+            "Rotated oscillator one-quantum manifold");
+        t.J = MatrixXd::Identity(1,1);
+        t.K = VectorXd::Constant(1,std::sqrt(160.));
+        t.groundOmega = t.excitedOmega = VectorXd::Constant(1,.01);
+        const auto displaced = FranckCondonFactors(t,20,1);
+        require(std::abs(displaced.factors(0,0)-std::exp(-.8)) < 1.e-12 &&
+            std::abs(displaced.factors(1,0)-.8*std::exp(-.8)) < 1.e-12 &&
+            std::abs(displaced.factors.col(1).sum()-1.) < 1.e-12, "Displaced oscillator vs radial DVR");
+        const auto band = DuschinskyEmission(displaced,.15,4.);
+        require(std::abs(band[1].weight / band[0].weight - .8*std::pow(14./15.,3)) < 1.e-12,
+            "Duschinsky progression weights");
+        t.K.setZero();
+        t.excitedOmega[0] = .04;
+        const auto squeezed = FranckCondonFactors(t,2);
+        require(std::abs(squeezed.factors(0,0)-.8) < 1.e-12 && squeezed.factors(1,0) == 0. &&
+            std::abs(squeezed.factors(2,0)-.144) < 1.e-12, "Unequal-curvature Gaussian overlap");
+        t.J.setZero();
+        mustReject([&] { FranckCondonFactors(t,3); }, "Singular frame overlap");
+    }
+}
+
+void runVibrationTests(const std::filesystem::path& sto)
+{
+    Chemistry::Basis basis;
+    basis.Load(sto.string());
+    spectrumSampling();
+    const auto h2 = radialFixture(basis,1,1.34591936);
+    const auto lih = radialFixture(basis,3,3.);
+    require(std::abs(h2.frequenciesCm[0] - 5481.24) < .02 && h2.intensities[0] < 1.e-18 &&
+        lih.intensities[0] > 1.e-8, "H2 curvature, dark H2 or bright LiH");
+    modeCounts();
+    rotationalTests(lih);
+    radialTests();
+    vibronicTests(lih);
+    scanTests(basis);
+    frameTests();
+    std::cout << "IR, rotors, tracked DVR grid, harmonic and Duschinsky emission passed. H2 "
+        << h2.frequenciesCm[0] << " cm^-1\n";
+}

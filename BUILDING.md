@@ -1,15 +1,19 @@
-# Build the numerical library with CMake
+# Build and test the numerical library
 
 Requires MSVC with MFC installed, CMake 3.24 or newer, and Eigen 5. Native x64
 builds use AVX2 and require an AVX2-capable CPU. The CMake target propagates the
 same Eigen headers and AVX2 settings to its clients to preserve allocation ABI.
 
-From the HartreeFock repository directory:
+## CMake and CTest
+
+Run these commands from the repository root. The example uses CMake 4.2.3
+and Visual Studio 2026. Use `cmake --help` to see the available generators.
+The Eigen directory should contain `Eigen/Core`.
 
 ```powershell
-cmake -S . -B build-cmake -G "Visual Studio 18 2026" -A x64 -DEIGEN3_INCLUDE_DIR=C:/LIBs/eigen
+cmake -S . -B build-cmake -G "Visual Studio 18 2026" -A x64 -DEIGEN3_INCLUDE_DIR=C:/LIBs/eigen -DBUILD_TESTING=ON
 cmake --build build-cmake --config Release
-ctest --test-dir build-cmake -C Release --output-on-failure
+ctest --test-dir build-cmake -C Release --output-on-failure --no-tests=error
 ```
 
 The library is `build-cmake/HartreeFock/Release/hartreefock_numerics.lib`.
@@ -18,12 +22,83 @@ build the `hartreefock_numerics` target explicitly. An installed Eigen package
 can be selected using `Eigen3_DIR` instead of `EIGEN3_INCLUDE_DIR`.
 
 Other CMake projects can add the `HartreeFock` source subdirectory and link
-`HartreeFock::Numerics`. The sibling DMRG project does this directly: its CMake
-file no longer duplicates the 28-file numerical source list. The standalone
-build has no dependency on the DMRG project.
+`HartreeFock::Numerics`. The sibling DMRG project uses this target. The
+standalone build has no dependency on the DMRG project.
 
-The MFC GUI remains built through `HartreeFock.sln`; this CMake build covers the
-numerical library and its allocation/computation boundary regression.
+The full CTest run includes 12 groups. To rerun just the seven [Phase 5](phase_5_plan.md)
+groups or a single group, use the test label or an anchored name.
+
+```powershell
+ctest --test-dir build-cmake -C Release -L phase5 --output-on-failure --no-tests=error
+ctest --test-dir build-cmake -C Release -R '^hartreefock_structure$' --output-on-failure --no-tests=error
+```
+
+## Native Visual Studio solution
+
+Build `HartreeFock.sln` in Release x64 for the MFC application, numerical
+library and console tests. The native projects use the v145 toolset. To build
+only the tests and their library dependency, run the following in a Visual
+Studio 2026 Developer PowerShell. Rebuild all clients after changing public
+types, and keep the [Eigen ABI settings](LIBRARY_ABI.md) consistent.
+
+```powershell
+msbuild .\HartreeFock.sln /t:HartreeFockNumericsTests /p:Configuration=Release /p:Platform=x64 /p:EigenIncludeDir=C:\LIBs\eigen
+if ($LASTEXITCODE -ne 0) { throw "Numerical build failed" }
+$test = "./tests/x64/Release/HartreeFockNumericsTests.exe"
+foreach ($group in 'gaussian','response','structure','soc','vibrations','emission','properties') {
+    & $test ./HartreeFock/sto3g.txt "--$group"
+    if ($LASTEXITCODE -ne 0) { throw "Failed test group $group" }
+}
+```
+
+The CMake executable `build-cmake/HartreeFock/Release/hartreefock_boundary_tests.exe`
+accepts the same switches. Pass the repository's `sto3g.txt` as the first
+argument and one switch per invocation. Without a switch the executable runs
+the boundary regression. The other existing CTest groups use `--ci`, `--mrpt2`,
+`--eom-chplus` and `--noci-water`.
+
+## Structure, relativity and spectroscopy tests
+
+| CTest group | Console switch | Main checks |
+|---|---|---|
+| `hartreefock_gaussian` | `--gaussian` | Gaussian center derivatives through second order, shifted powers, Coulomb centers, ERI permutations and Boys table growth |
+| `hartreefock_response` | `--response` | RHF and UHF response, Cartesian gradients, Hessians and permanent dipole Jacobians |
+| `hartreefock_structure` | `--structure` | Numerical and analytical comparisons, projected BFGS, trial rollback, corrected totals and two-surface LiH relaxation |
+| `hartreefock_soc` | `--soc` | Spin–orbit signs, multiplets, mixed strengths, Na splitting and scalar mass–velocity and Darwin terms |
+| `hartreefock_vibrations` | `--vibrations` | Isotopes, normal modes, IR intensities, rotational branches, radial spectra and Franck–Condon overlaps |
+| `hartreefock_emission` | `--emission` | CIS phase and root following, excited totals and analytical gradients against numerical and independent references |
+| `hartreefock_properties` | `--properties` | Numerical job dispatch, geometry export, mass changes, spectrum sampling and cancellation |
+
+For examples see [structure and derivatives](STRUCTURE.md), [relativistic
+corrections](RELATIVITY.md) and [vibrations and emission](VIBRATIONS.md).
+
+### Exercise the Windows dialog
+
+After building the native x64 Release solution, run `python tests/property_dialog_smoke.py` from the repository root in an interactive Windows session. Use the default SCF settings with no extra diffuse layers. The test launches a separate copy of the application, sets a local STO-3G basis, runs H₂, LiH and Na examples, checks the reports and replots, cancels a calculation, verifies that the previous result remains available and closes the test instance. It uses Python's standard library. Pass a different executable path as the first argument if needed.
+
+### Regenerate the Phase 5 reference values
+
+The C++ tests contain fixed reference values. Only regeneration requires
+Python, NumPy and PySCF. Run both scripts from the repository root in a
+Linux or WSL environment with PySCF 2.15.1. They print comparison values
+and leave the C++ fixtures untouched.
+
+```sh
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 python tests/derivative_reference.py
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 python tests/relativity_reference.py
+```
+
+[The derivative script](tests/derivative_reference.py) uses the repository
+STO-3G coefficients, Cartesian functions and bohr. It prints HF energies,
+gradients and upper-triangular Hessians for H₂, water and its cation, then
+first-singlet CIS totals and gradients for LiH and water. Preserve the atom
+order in each fixture. The HF and CIS water geometries differ.
+
+[The relativity script](tests/relativity_reference.py) imports the same
+helpers. It checks individual unit Coulomb centers on a model p and s basis,
+Na CAS(1,4) using a common UHF alpha orbital frame, and the two scalar terms
+for LiH. Compare the Na splitting with the same bare-charge model. This
+fixture tests implementation agreement and does not include screening.
 
 ## Configuration interaction tests
 

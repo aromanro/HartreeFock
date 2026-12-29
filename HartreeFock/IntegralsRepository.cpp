@@ -325,20 +325,17 @@ namespace GaussianIntegrals {
 	
 	const BoysFunctions& IntegralsRepository::getBoysFunctions(unsigned int L, double T)
 	{
-		auto it = boysFunctions.find(T);		
-		if (boysFunctions.end() != it) return it->second;
-
-		BoysFunctions boys;
-		auto result = boysFunctions.insert(std::make_pair(T, boys));
-
-		unsigned int maxL = L + 1;
-
-		Systems::Molecule *molecule = getMolecule();	
-		if (molecule) maxL = 4 * molecule->GetMaxAngularMomentum() + 1;
-
-		result.first->second.GenerateBoysFunctions(maxL, T);
-
-		return result.first->second;
+		// NaN breaks the strict ordering of a floating-point map key.
+		if (!(T >= 0.) || !std::isfinite(T) || L >= unsigned((std::numeric_limits<int>::max)()))
+			throw std::invalid_argument("Invalid Boys function order or argument");
+		auto& table = boysFunctions[T];
+		// Derivatives can need higher orders at an argument already visited.
+		if (table.functions.size() <= L) {
+			unsigned int maxL = L + 1;
+			if (m_Molecule) maxL = (std::max)(maxL, 4 * m_Molecule->GetMaxAngularMomentum() + 1);
+			table.GenerateBoysFunctions(maxL, T);
+		}
+		return table;
 	}	
 
 	template<class Orb> void IntegralsRepository::SwapOrbitals(Orb **orb1, Orb **orb2, Orb **orb3, Orb **orb4)

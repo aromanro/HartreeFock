@@ -172,4 +172,16 @@ namespace Spectral {
         SpectrumReference reference;
     };
 
+    // Integrated weights can be IR intensities, photon rates, or other observables.
+    // Grouping and visibility only affect display. Inputs need not be energy ordered.
+    struct WeightedLine {
+        double energyHartree, weight;
+    };
+
+    AbsorptionPlot SampleLines(std::vector<WeightedLine> lines, SpectrumUnit unit,
+        ElectronicSpectrum::LineShape shape = ElectronicSpectrum::LineShape::Stick,
+        double fwhmHartree = 0., SpectrumRange windowEV = {},
+        const std::atomic_bool* cancel = nullptr, double groupingHartree = 0.,
+        double visibility = 0.);
+
 }

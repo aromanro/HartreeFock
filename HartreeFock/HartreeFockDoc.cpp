@@ -29,6 +29,7 @@
 #include "HartreeFockDoc.h"
 #include "HartreeFockView.h"
 #include "CISettingsDialog.h"
+#include "PropertyDialog.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -57,6 +58,8 @@ BEGIN_MESSAGE_MAP(CHartreeFockDoc, CDocument)
 	ON_COMMAND(ID_COMPUTATION_START, &CHartreeFockDoc::OnComputationStart)
 	ON_UPDATE_COMMAND_UI(ID_COMPUTATION_START, &CHartreeFockDoc::OnUpdateComputationStart)
 	ON_COMMAND(ID_COMPUTATION_SPECTRUM, &CHartreeFockDoc::OnSpectrum)
+	ON_COMMAND(ID_COMPUTATION_PROPERTIES, &CHartreeFockDoc::OnProperties)
+	ON_UPDATE_COMMAND_UI(ID_COMPUTATION_PROPERTIES, &CHartreeFockDoc::OnUpdateSpectrum)
 	ON_UPDATE_COMMAND_UI(ID_COMPUTATION_SPECTRUM, &CHartreeFockDoc::OnUpdateSpectrum)
 END_MESSAGE_MAP()
 
@@ -91,8 +94,8 @@ BOOL CHartreeFockDoc::OnNewDocument()
 	if (!CDocument::OnNewDocument())
 		return FALSE;
 
-	// TODO: add reinitialization code here
-	// (SDI documents will reuse this document)
+	// SDI reuses the document, but results belong to a single document.
+	propertySession.reset();
 	options = theApp.options;
 
 	SetChartBoundsAndTicks();
@@ -836,6 +839,12 @@ void CHartreeFockDoc::OnSpectrum()
 void CHartreeFockDoc::OnUpdateSpectrum(CCmdUI* ui)
 {
 	ui->Enable(threadsList.empty());
+}
+
+void CHartreeFockDoc::OnProperties()
+{
+	if (threadsList.empty())
+		ShowPropertyDialog(*this, theApp.options, propertySession);
 }
 
 void CHartreeFockDoc::OnComputationStart()

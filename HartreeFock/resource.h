@@ -37,6 +37,7 @@
 #define IDD_COMPUTATIONPROPERTYPAGE     312
 #define IDD_POSTHFPROPERTYPAGE          313
 #define IDD_CI_SETUP                    315
+#define IDD_PROPERTIES                  316
 #define IDC_RADIO1                      1000
 #define IDC_RADIO2                      1001
 #define IDC_EDIT1                       1002
@@ -66,6 +67,7 @@
 #define ID_COMPUTATION_START            32772
 #define IDD_SPECTRUM                    314
 #define ID_COMPUTATION_SPECTRUM         32773
+#define ID_COMPUTATION_PROPERTIES       32774
 #define IDC_DIFFUSE_H                   1031
 #define IDC_SHAPE_STICK                 1032
 #define IDC_SHAPE_GAUSSIAN              1033
@@ -135,14 +137,56 @@
 #define IDC_CI_PT_FROZEN                1097
 #define IDC_CI_PT_SHIFT                 1098
 #define IDC_CI_PT_MAGNITUDE             1099
+#define IDC_PROP_TASK                   1100
+#define IDC_PROP_XYZ                    1101
+#define IDC_PROP_UNIT                   1102
+#define IDC_PROP_SPIN_A                 1103
+#define IDC_PROP_SPIN_B                 1104
+#define IDC_PROP_METHOD                 1105
+#define IDC_PROP_ROOT                   1106
+#define IDC_PROP_SETUP                  1107
+#define IDC_PROP_STEP                   1108
+#define IDC_PROP_EXTRAP                 1109
+#define IDC_PROP_GRAD                   1110
+#define IDC_PROP_HESS                   1111
+#define IDC_PROP_DIPOLE                 1112
+#define IDC_PROP_SCALAR                 1113
+#define IDC_PROP_APPROX                 1114
+#define IDC_PROP_ZEFF                   1115
+#define IDC_PROP_SOURCE                 1116
+#define IDC_PROP_MASSES                 1117
+#define IDC_PROP_ROTATE                 1118
+#define IDC_PROP_TEMP                   1119
+#define IDC_PROP_WIDTH                  1120
+#define IDC_PROP_PROFILE                1121
+#define IDC_PROP_AXIS                   1122
+#define IDC_PROP_OBSERVABLE             1123
+#define IDC_PROP_RESULT                 1124
+#define IDC_PROP_PLOT                   1125
+#define IDC_PROP_STATUS                 1126
+#define IDC_PROP_REPLOT                 1127
+#define IDC_PROP_EXPORT                 1128
+#define IDC_PROP_APPLY                  1129
+#define IDC_PROP_RANGE                  1130
+#define IDC_PROP_MIX                    1131
+#define IDC_PROP_POPULATIONS            1132
+#define IDC_PROP_OPEN                   1133
+#define IDC_PROP_LIMITS                 1134
+#define IDC_PROP_SCF                    1135
+#define IDC_PROP_HINT                   1136
+#define IDC_PROP_BASIS                  1137
+#define IDC_PROP_HELP                   1138
+#define IDC_PROP_WINDOW                 1139
+#define IDC_PROP_MERGE                  1140
+#define IDC_PROP_FLOOR                  1141
 
 // Next default values for new objects
 // 
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        316
-#define _APS_NEXT_COMMAND_VALUE         32774
-#define _APS_NEXT_CONTROL_VALUE         1100
+#define _APS_NEXT_RESOURCE_VALUE        317
+#define _APS_NEXT_COMMAND_VALUE         32775
+#define _APS_NEXT_CONTROL_VALUE         1142
 #define _APS_NEXT_SYMED_VALUE           311
 #endif
 #endif

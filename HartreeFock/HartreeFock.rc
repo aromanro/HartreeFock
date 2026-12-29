@@ -125,6 +125,7 @@ BEGIN
         MENUITEM "&Options",                    ID_COMPUTATION_OPTIONS
         MENUITEM "&Start/Stop",                 ID_COMPUTATION_START
 		MENUITEM "&Absorption spectrum...",     ID_COMPUTATION_SPECTRUM
+        MENUITEM "Structure and &spectroscopy...", ID_COMPUTATION_PROPERTIES
     END
     POPUP "&View"
     BEGIN
@@ -312,6 +313,8 @@ BEGIN
     EDITTEXT        IDC_EDIT3,126,33,40,14,ES_AUTOHSCROLL | ES_NUMBER
     CONTROL         "Use a lot of memory (faster)!",IDC_CHECK1,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,7,55,109,10
 END
+
+#include "PropertyDialog.rc2"
 
 IDD_SPECTRUM DIALOGEX 0, 0, 268, 333
 STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
@@ -700,7 +703,8 @@ STRINGTABLE
 BEGIN
     ID_COMPUTATION_OPTIONS  "Display Options Property Sheet\nOptions"
     ID_COMPUTATION_START    "Start or Stop the calculation\nStart/Stop"
-	ID_COMPUTATION_SPECTRUM "Compute a single absorption spectrum\nAbsorption spectrum"
+	ID_COMPUTATION_PROPERTIES "Geometry, IR, emission and relativistic corrections\nStructure and spectroscopy"
+    ID_COMPUTATION_SPECTRUM "Compute a single absorption spectrum\nAbsorption spectrum"
 END
 
 #endif    // English (United States) resources

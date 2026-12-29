@@ -3,6 +3,7 @@
 #include "UnrestrictedHartreeFock.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <stdexcept>
 
@@ -28,6 +29,96 @@ namespace Spectral {
 			const double hc = axisScale(SpectrumUnit::Nanometer);
 			return { range.upper == 0. ? 0. : hc / range.upper, range.lower == 0. ? 0. : hc / range.lower };
 		}
+
+		// A resolved band can contain hundreds of thousands of transitions.
+		// Cache the moments of intervals in sorted line order. Evaluate tight
+		// intervals by Taylor expansion and everything else by subdivision or
+		// direct summation. No oscillator-strength cutoff is needed.
+		class LineDensity {
+			using Shape = ElectronicSpectrum::LineShape;
+			struct Interval {
+				std::size_t begin, end, left = 0, right = 0;
+				double center = 0., radius = 0.;
+				std::array<double,18> moments{};
+			};
+			const std::vector<WeightedLine>& lines;
+			const ElectronicSpectrum& profile;
+			const std::atomic_bool* cancel;
+			std::vector<Interval> tree;
+
+			std::size_t build(std::size_t begin, std::size_t end)
+			{
+				if (cancel && *cancel) throw std::runtime_error("Spectrum sampling cancelled");
+				const auto index = tree.size();
+				tree.push_back({begin,end});
+				if (end-begin <= 32) return index;
+				const auto mid = begin + (end-begin)/2;
+				const auto left = build(begin,mid), right = build(mid,end);
+				auto& node = tree[index];
+				node.left = left;
+				node.right = right;
+				node.center = .5 * (lines[begin].energyHartree + lines[end-1].energyHartree);
+				node.radius = (std::max)(node.center-lines[begin].energyHartree,lines[end-1].energyHartree-node.center);
+				for (auto i = begin; i < end; ++i) {
+					const double t = node.radius ? (lines[i].energyHartree - node.center)/node.radius : 0.;
+					double term = lines[i].weight;
+					for (auto& m : node.moments) {
+						m += term;
+						term *= t;
+					}
+				}
+				return index;
+			}
+
+			double sum(double energy, std::size_t index) const
+			{
+				const auto& node = tree[index];
+				const double width = profile.fwhmHartree;
+				const bool gaussian = profile.lineShape == Shape::Gaussian;
+				if (gaussian && (lines[node.begin].energyHartree - energy > 17.*width ||
+					energy - lines[node.end-1].energyHartree > 17.*width)) return 0.; // exp2 underflow
+				if (!node.left) {
+					double s = 0.;
+					for (auto i = node.begin; i < node.end; ++i)
+						s += lines[i].weight * profile.getLineProfile(energy-lines[i].energyHartree);
+					return s;
+				}
+				const double x = 2.*(energy-node.center)/width, r = 2.*node.radius/width;
+				const auto& m = node.moments;
+				// For t in [-1,1], expand the ratio profile(x-rt)/profile(x).
+				// Gaussian: exp(a*t + b*t^2/2). Lorentzian: 1/(1-a*t-b*t^2).
+				// The radius bounds keep the first omitted term near roundoff.
+				const double z = gaussian ? std::log(2.) : 1./(1.+x*x);
+				const double a = 2.*x*r*z;
+				if (gaussian ? (r <= .125 && std::abs(a) <= .75) : (r*r*z <= 1./64.)) {
+					const double b = -(gaussian ? 2. : 1.) * r*r*z;
+					double u = 1., v = a, total = m[0] + a*m[1];
+					for (std::size_t k = 2; k < m.size(); ++k) {
+						const double next = (a*v+b*u)/(gaussian ? double(k) : 1.);
+						total += next*m[k];
+						u = v;
+						v = next;
+					}
+					return total * profile.getLineProfile(energy-node.center);
+				}
+				return sum(energy,node.left) + sum(energy,node.right);
+			}
+
+		public:
+			LineDensity(const std::vector<WeightedLine>& input, const ElectronicSpectrum& p,
+				const std::atomic_bool* stop) : lines(input), profile(p), cancel(stop)
+			{
+				if (input.size() > 512) build(0,input.size());
+			}
+
+			double operator()(double energy) const
+			{
+				if (!tree.empty()) return sum(energy,0);
+				double s = 0.;
+				for (const auto& t : lines) s += t.weight * profile.getLineProfile(energy-t.energyHartree);
+				return s;
+			}
+		};
 	}
 
 	SpectrumRange SpectrumRange::fromEV(SpectrumUnit unit) const
@@ -55,6 +146,34 @@ namespace Spectral {
 	AbsorptionPlot ElectronicSpectrum::absorptionPlot(SpectrumUnit unit, SpectrumRange windowEV,
 		const std::atomic_bool* cancel) const
 	{
+		std::vector<WeightedLine> lines;
+		lines.reserve(transitions.size());
+		for (const auto& t : transitions)
+			lines.push_back({ t.energy, getAbsorptionWeight(t) });
+		return SampleLines(std::move(lines), unit, lineShape, fwhmHartree, windowEV, cancel, 1.e-8, 1.e-12);
+	}
+
+	AbsorptionPlot SampleLines(std::vector<WeightedLine> lines, SpectrumUnit unit,
+		ElectronicSpectrum::LineShape lineShape, double fwhmHartree, SpectrumRange windowEV,
+		const std::atomic_bool* cancel, double groupingHartree, double visibility)
+	{
+		using LineShape = ElectronicSpectrum::LineShape;
+		if (cancel && *cancel) throw std::runtime_error("Spectrum sampling cancelled");
+		if (!(groupingHartree >= 0. && visibility >= 0.) ||
+			!std::isfinite(groupingHartree) || !std::isfinite(visibility))
+			throw std::invalid_argument("Invalid spectrum display thresholds");
+		for (const auto& line : lines)
+			if (!std::isfinite(line.energyHartree * Hartree) || !std::isfinite(line.weight))
+				throw std::invalid_argument("Non-finite spectrum line");
+		// All observables here use positive photon energy. Without this
+		// filter a zero-gap line could contaminate only the broadened plot
+		// or absorb a nearby positive stick during degeneracy grouping.
+		lines.erase(std::remove_if(lines.begin(), lines.end(), [](const auto& line) {
+			return line.energyHartree <= 0. || line.weight == 0.;
+		}), lines.end());
+		std::stable_sort(lines.begin(), lines.end(), [](const auto& a, const auto& b) {
+			return a.energyHartree < b.energyHartree;
+		});
 		const bool sticks = lineShape == LineShape::Stick;
 		const bool wavelength = unit == SpectrumUnit::Nanometer;
 		const double scale = axisScale(unit);
@@ -72,20 +191,22 @@ namespace Spectral {
 		AbsorptionPlot plot;
 		plot.unit = unit;
 		double firstEV = 0., lastEV = 0., firstBright = 0., lastBright = 0.;
-		for (std::size_t i = 0; i < transitions.size(); )
+		for (std::size_t i = 0; i < lines.size(); )
 		{
 			if (cancel && *cancel) throw std::runtime_error("Absorption sampling cancelled");
-			const auto& t = transitions[i];
-			const double ev = t.getEnergyEV();
-			double weight = getAbsorptionWeight(transitions[i++]);
+			const auto& t = lines[i];
+			const double ev = t.energyHartree * Hartree;
+			double weight = lines[i++].weight;
 			if (sticks)
-				while (i < transitions.size() && std::abs(transitions[i].energy - t.energy) < 1e-8)
-					weight += getAbsorptionWeight(transitions[i++]);
+				while (i < lines.size() && (lines[i].energyHartree == t.energyHartree ||
+					lines[i].energyHartree - t.energyHartree < groupingHartree))
+					weight += lines[i++].weight;
 
+			if (!std::isfinite(weight)) throw std::runtime_error("Non-finite combined line weight");
 			if (weight <= 0. || ev <= 0.) continue;
 			if (!firstEV || ev < firstEV) firstEV = ev;
 			lastEV = (std::max)(lastEV, ev);
-			if (weight <= 1e-12) continue;
+			if (weight <= visibility) continue;
 			if (!firstBright || ev < firstBright) firstBright = ev;
 			lastBright = (std::max)(lastBright, ev);
 			if (sticks && ev >= minEV && (maxEV == 0. || ev <= maxEV))
@@ -136,12 +257,25 @@ namespace Spectral {
 			}
 		}
 
-		for (const auto& t : transitions)
+		// In a dense rotational band one flank grid can resolve many
+		// neighbouring lines. This only thins sample positions, never weights.
+		const bool dense = lines.size() > 512;
+		// Sparse spectra often span thousands of linewidths. Resolve the
+		// Lorentzian wings sufficiently for trapezoidal area measurements.
+		const bool sparse = lines.size() <= 64;
+		const int subdivisions = sparse ? 96 : 16;
+		const int flank = sparse ? 4 : 2;
+		const double reach = (sparse ? 128. : 16.) * step;
+		const double growth = sparse ? 1.005 : 1.125;
+		double previousCenter = -width;
+		for (const auto& t : lines)
 		{
 			if (cancel && *cancel)
 				throw std::runtime_error("Absorption sampling cancelled");
-			if (getAbsorptionWeight(t) <= 0.) continue;
-			const double center = t.getEnergyEV();
+			if (t.weight <= 0.) continue;
+			const double center = t.energyHartree * Hartree;
+			if (dense && center - previousCenter < width / 8.) continue;
+			previousCenter = center;
 			auto add = [&](double energy)
 			{
 				if (energy > minEV && energy < maxEV) grid.push_back(energy);
@@ -150,14 +284,15 @@ namespace Spectral {
 			add(center - width / 2.);
 			add(center + width / 2.);
 
-			if (step <= width / 16. || center > maxEV + 16. * step || center < minEV - 16. * step) continue;
+			if (step <= width / subdivisions || center > maxEV + reach || center < minEV - reach) continue;
 			// Include both flanks, then widen the spacing towards the tails.
-			for (int k = 1; k <= 32; ++k)
+			for (int k = 1; k <= flank*subdivisions; ++k)
 			{
-				add(center - k * width / 16.);
-				add(center + k * width / 16.);
+				add(center - k * width / subdivisions);
+				add(center + k * width / subdivisions);
 			}
-			for (double d = 2. * width; d < 16. * step; d *= 1.125)
+			if (sparse && lineShape == LineShape::Gaussian) continue;
+			for (double d = flank * width; d < reach; d *= growth)
 			{
 				add(center - d);
 				add(center + d);
@@ -166,8 +301,20 @@ namespace Spectral {
 
 		std::sort(grid.begin(), grid.end());
 		grid.erase(std::unique(grid.begin(), grid.end()), grid.end());
+		if (dense) {
+			const double spacing = (std::min)(width / 64., step / 4.);
+			std::size_t keep = 1;
+			for (std::size_t i = 1; i < grid.size(); ++i)
+				if (grid[i] - grid[keep-1] >= spacing || i+1 == grid.size())
+					grid[keep++] = grid[i];
+			grid.resize(keep);
+		}
 
 		plot.points.reserve(grid.size());
+		ElectronicSpectrum profile;
+		profile.lineShape = lineShape;
+		profile.fwhmHartree = fwhmHartree;
+		const LineDensity lineDensity(lines,profile,cancel);
 		for (double ev : grid)
 		{
 			if (cancel && *cancel) throw std::runtime_error("Absorption sampling cancelled");
@@ -175,7 +322,7 @@ namespace Spectral {
 			// Adjacent energies from the two grids can round to the same wavelength.
 			if (!plot.points.empty() && plot.points.back().first == x) continue;
 			// Preserve df: multiply df/dE by |dE/dx|. In nm this is hc / lambda^2.
-			const double perEV = getAbsorptionDensity(ev / Hartree) / Hartree;
+			const double perEV = lineDensity(ev / Hartree) / Hartree;
 			const double density = perEV * (wavelength ? ev / x : 1. / scale);
 			if (!std::isfinite(density))
 				throw std::runtime_error("Non-finite absorption density");

@@ -1,0 +1,535 @@
+#include "Vibrations.h"
+#include "EnergySurface.h"
+#include <Eigen/Eigenvalues>
+#include <Eigen/SVD>
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <stdexcept>
+
+namespace HartreeFock {
+    using Eigen::MatrixXd;
+    using Eigen::VectorXd;
+    namespace {
+        void checkCancel(const std::atomic_bool* cancel)
+        {
+            if (cancel && *cancel) throw std::runtime_error("Vibronic calculation cancelled.");
+        }
+
+        double spacing(const VectorXd& r)
+        {
+            if (r.size() < 5 || !r.allFinite() || !(r[0] > 0.))
+                throw std::invalid_argument("Provide positive radial distances in bohr.");
+            const double h = (r[r.size()-1] - r[0]) / (r.size()-1);
+            if (!(h > 0.) || ((r.tail(r.size()-1) - r.head(r.size()-1)).array() - h).abs().maxCoeff() > 1.e-8*h)
+                throw std::invalid_argument("The radial grid must be increasing and uniform with no missing points.");
+            return h;
+        }
+
+        double checkPair(const RadialLevels& lower, const RadialLevels& upper)
+        {
+            const double h = spacing(lower.radiiBohr);
+            for (const auto* p : {&lower,&upper}) {
+                if (!p->energiesHartree.size() || p->wavefunctions.rows() != p->radiiBohr.size() ||
+                    p->wavefunctions.cols() != p->energiesHartree.size() || !p->wavefunctions.allFinite() ||
+                    !p->energiesHartree.allFinite() || !(p->reducedMass > 0.) || !std::isfinite(p->reducedMass) ||
+                    (h*p->wavefunctions.colwise().squaredNorm().array() - 1.).abs().maxCoeff() > 1.e-9)
+                    throw std::invalid_argument("Invalid radial eigensystem.");
+            }
+            if (lower.reducedMass != upper.reducedMass || lower.radiiBohr.size() != upper.radiiBohr.size() ||
+                !lower.radiiBohr.isApprox(upper.radiiBohr,1.e-12))
+                throw std::invalid_argument("Use the same reduced mass and radial grid on both surfaces.");
+            return h;
+        }
+
+        // Same length-gauge prefactor as ElectronicTransition::getEinsteinA.
+        double emissionWeight(double energy, double strength, bool power)
+        {
+            const double rate = 3.213001165e10 * (2./3.) * energy * energy * energy * strength;
+            return power ? rate * energy : rate;
+        }
+    }
+
+    DiatomicCurve ScanDiatomic(const SurfaceSpec& s, const VectorXd& r,
+        const std::atomic_bool* cancel, const VectorXd& massesU)
+    {
+        checkCancel(cancel);
+        spacing(r);
+        if (s.molecule.atoms.size() != 2) throw std::invalid_argument("Radial scans require two nuclei.");
+        const auto mass = massesU.size() ? massesU : IsotopeMasses(s.molecule);
+        if (mass.size() != 2 || !(mass.minCoeff() > 0.) || !std::isfinite(mass.sum()))
+            throw std::invalid_argument("Specify two positive isotope masses.");
+        const bool excited = s.method == PostHFMethod::CIS || s.quantity == CIScanQuantity::ExcitedTotal;
+        DiatomicCurve curve;
+        const auto n = r.size();
+        curve.radiiBohr = r;
+        curve.lowerHartree.resize(n);
+        curve.stateOverlap.resize(n);
+        curve.reducedMass = ElectronMassesPerU * (mass[0]/mass.sum()) * mass[1];
+        if (excited) {
+            curve.upperHartree.resize(n);
+            curve.transitionDipole.resize(n,3);
+            curve.approximateDipole = s.scalarCorrection || (s.method && CorrectCAS(*s.method,s.ci));
+        } else curve.permanentDipole.resize(n);
+        // Holding the centre of mass fixed also gives meaningful permanent
+        // dipole differences on charged molecules. Do not realign the axis.
+        VectorXd x = CoordinatesBohr(s.molecule);
+        const Eigen::Vector3d bond = x.tail<3>() - x.head<3>();
+        if (!(bond.norm() > 0.) || !x.allFinite()) throw std::invalid_argument("Invalid initial bond direction.");
+        const Eigen::Vector3d axis = bond.normalized();
+        const Eigen::Vector3d center = (mass[0]*x.head<3>() + mass[1]*x.tail<3>()) / mass.sum();
+        const double charge = double(s.molecule.atoms[0].Z)+s.molecule.atoms[1].Z
+            -s.molecule.ElectronsNumber();
+        SurfacePoint prior;
+        for (Eigen::Index i = 0; i < n; ++i) {
+            checkCancel(cancel);
+            x.head<3>() = center - axis*(r[i]*mass[1]/mass.sum());
+            x.tail<3>() = center + axis*(r[i]*mass[0]/mass.sum());
+            auto p = EvaluateSurface(s,x,i ? &prior : nullptr,cancel);
+            curve.stateOverlap[i] = p.stateOverlap;
+            if (excited) {
+                if (!(p.gapHartree > 0.)) throw std::runtime_error("Missing positive tracked excitation.");
+                curve.upperHartree[i] = p.totalHartree;
+                curve.lowerHartree[i] = p.totalHartree - p.gapHartree;
+                curve.transitionDipole.row(i) = p.transitionDipole.transpose();
+            } else {
+                if (p.dipoleSource == DipoleSource::Unavailable)
+                    throw std::invalid_argument("No permanent dipole for this energy method. Select a supported property method.");
+                curve.lowerHartree[i] = p.totalHartree;
+                // Express ionic moments about the center of mass. Different
+                // rotational branches need not have orthogonal radial states.
+                curve.permanentDipole[i] = axis.dot(p.dipole-charge*center);
+                curve.approximateDipole = p.dipoleSource == DipoleSource::ReferenceHF ||
+                    p.dipoleSource == DipoleSource::ParentCI;
+            }
+            prior = std::move(p);
+        }
+        return curve;
+    }
+
+    RadialLevels SolveRadial(const VectorXd& r, const VectorXd& potential, double mass,
+        int count, int J, const std::atomic_bool* cancel, double maxEdgeProbability)
+    {
+        checkCancel(cancel);
+        const double h = spacing(r);
+        const auto n = r.size() - 2;
+        if (n > 2048) throw std::length_error("Dense radial DVR is limited to 2048 interior points.");
+        if (potential.size() != r.size() || !potential.allFinite() || !(mass > 0.) || !std::isfinite(mass) ||
+            J < 0 || count < 1 || count > n || !(maxEdgeProbability > 0. && maxEdgeProbability <= 1.))
+            throw std::invalid_argument("Invalid radial potential, mass, quantum numbers or edge tolerance.");
+        const VectorXd effective = potential.array() + J*(J+1.)/(2.*mass*r.array().square());
+        const double base = effective.minCoeff();
+        const double length = h * (n+1.);
+        const double pi = std::acos(-1.);
+        // Finite-interval sine DVR. The sine transform is orthogonal on the
+        // n interior points and exactly diagonalizes the box kinetic operator.
+        MatrixXd sine(n,n);
+        VectorXd kinetic(n);
+        for (Eigen::Index k = 0; k < n; ++k) {
+            checkCancel(cancel);
+            const double p = pi*(k+1.) / length;
+            kinetic[k] = p*p / (2.*mass);
+            for (Eigen::Index i = 0; i < n; ++i)
+                sine(i,k) = std::sqrt(2./(n+1.)) * std::sin(pi*(k+1.)*(i+1.)/(n+1.));
+        }
+        MatrixXd H = sine * kinetic.asDiagonal() * sine.transpose();
+        H.diagonal().array() += effective.segment(1,n).array() - base;
+        if (!H.allFinite()) throw std::runtime_error("Non-finite radial Hamiltonian.");
+        checkCancel(cancel);
+        Eigen::SelfAdjointEigenSolver<MatrixXd> eig(H);
+        checkCancel(cancel);
+        if (eig.info() != Eigen::Success || !eig.eigenvalues().allFinite())
+            throw std::runtime_error("Radial Hamiltonian diagonalization failed.");
+
+        RadialLevels levels;
+        levels.radiiBohr = r;
+        levels.J = J;
+        levels.reducedMass = mass;
+        levels.energiesHartree = eig.eigenvalues().head(count).array() + base;
+        levels.wavefunctions = MatrixXd::Zero(r.size(),count);
+        levels.wavefunctions.middleRows(1,n) = eig.eigenvectors().leftCols(count) / std::sqrt(h);
+        const Eigen::Index edge = (std::max)(Eigen::Index(1), Eigen::Index(std::ceil(.03*(n+1.))));
+        levels.edgeProbability = (eig.eigenvectors().topLeftCorner(edge,count).colwise().squaredNorm() +
+            eig.eigenvectors().bottomLeftCorner(edge,count).colwise().squaredNorm()).transpose();
+        if (levels.energiesHartree.maxCoeff() >= (std::min)(effective[0],effective[r.size()-1]) ||
+            levels.edgeProbability.maxCoeff() > maxEdgeProbability)
+            throw std::runtime_error("Radial domain does not contain both turning points and tails. Extend it or request fewer levels.");
+        // Localization at the center alone can also mean the grid is much
+        // too coarse. Check the upper tenth of the sine-basis kinetic spectrum.
+        const Eigen::Index high = (n+9)/10;
+        const MatrixXd tail = sine.rightCols(high).transpose() * eig.eigenvectors().leftCols(count);
+        if (tail.colwise().squaredNorm().maxCoeff() > 1.e-5)
+            throw std::runtime_error("Radial grid does not resolve the wavefunctions. Increase the point count at fixed endpoints.");
+        return levels;
+    }
+
+    MatrixXd RadialOverlaps(const RadialLevels& lower, const RadialLevels& upper)
+    {
+        const double h = checkPair(lower,upper);
+        return h * lower.wavefunctions.transpose() * upper.wavefunctions;
+    }
+
+    std::vector<RadialTransition> RadialInfrared(const DiatomicCurve& curve, double mass,
+        int levels, int populatedLevels, int maxLowerJ, double temperatureK, const std::atomic_bool* cancel)
+    {
+        checkCancel(cancel);
+        const double h = spacing(curve.radiiBohr);
+        if (curve.permanentDipole.size() != curve.radiiBohr.size() || !curve.permanentDipole.allFinite() ||
+            populatedLevels < 1 || populatedLevels >= levels || maxLowerJ < 0 || maxLowerJ > 10000 ||
+            !(temperatureK >= 0. && std::isfinite(temperatureK)))
+            throw std::invalid_argument("Invalid signed permanent dipoles or lower rovibrational population settings.");
+        const double kT = temperatureK * BoltzmannHartreePerK;
+        std::vector<RadialTransition> lines;
+        // Stream adjacent J pairs. The transpose supplies the P branch for
+        // J+1 -> J and avoids retaining or recomputing previous eigensystems.
+        auto current = SolveRadial(curve.radiiBohr,curve.lowerHartree,mass,levels,0,cancel);
+        const double e0 = current.energiesHartree[0];
+        const auto population = [&](const RadialLevels& state, int v) {
+            if (kT == 0.) return (v == 0 && state.J == 0) ? 1. : 0.;
+            return (2.*state.J+1.) * std::exp(-(state.energiesHartree[v]-e0)/kT);
+        };
+        double partition = 0.;
+        for (int j = 0; j <= maxLowerJ; ++j) {
+            auto next = SolveRadial(curve.radiiBohr,curve.lowerHartree,mass,levels,j+1,cancel);
+            const MatrixXd moment = h * current.wavefunctions.transpose() *
+                curve.permanentDipole.asDiagonal() * next.wavefunctions;
+            for (int v = 0; v < populatedLevels; ++v) {
+                partition += population(current,v);
+                for (int w = v+1; w < levels; ++w) {
+                    const auto append = [&](const RadialLevels& a, const RadialLevels& b, double mu) {
+                        const double e = b.energiesHartree[w] - a.energiesHartree[v];
+                        const double prob = population(a,v);
+                        const double strength = mu*mu * (j+1.) / (2.*a.J+1.);
+                        if (e > 0. && prob > 0.) lines.push_back({v,w,a.J,b.J,e,strength,2.*e*strength*prob});
+                    };
+                    append(current,next,moment(v,w));
+                    if (j < maxLowerJ) append(next,current,moment(w,v));
+                }
+            }
+            current = std::move(next);
+            if (kT == 0.) break;
+        }
+        if (!(partition > 0. && std::isfinite(partition))) throw std::runtime_error("Invalid radial partition sum.");
+        for (auto& line : lines) line.weight /= partition;
+        return lines;
+    }
+
+    std::vector<RadialTransition> VibronicEmission(const RadialLevels& lower, const RadialLevels& upper,
+        const MatrixXd& dipole, const VectorXd& upperPopulations, bool radiantPower)
+    {
+        const double h = checkPair(lower,upper);
+        const auto nl = lower.energiesHartree.size(), nu = upper.energiesHartree.size();
+        if (lower.J || upper.J || (dipole.rows() != 1 && dipole.rows() != lower.radiiBohr.size()) ||
+            (dipole.cols() != 1 && dipole.cols() != 3) || !dipole.allFinite())
+            throw std::invalid_argument("Band origins require J=0 and a constant or grid-aligned transition moment.");
+        VectorXd population = upperPopulations;
+        if (!population.size()) population = VectorXd::Unit(nu,0);
+        if (population.size() != nu || !population.allFinite() || population.minCoeff() < 0. ||
+            !std::isfinite(population.sum()) || !(population.sum() > 0.))
+            throw std::invalid_argument("Invalid upper vibrational populations.");
+        population /= population.sum();
+        MatrixXd strengths = MatrixXd::Zero(nl,nu);
+        if (dipole.rows() == 1) {
+            strengths = dipole.squaredNorm() * RadialOverlaps(lower,upper).array().square().matrix();
+        } else {
+            for (int k = 0; k < dipole.cols(); ++k) {
+                const MatrixXd moment = h * lower.wavefunctions.transpose() *
+                    dipole.col(k).asDiagonal() * upper.wavefunctions;
+                strengths.array() += moment.array().square();
+            }
+        }
+        std::vector<RadialTransition> lines;
+        for (int j = 0; j < nu; ++j)
+            for (int i = 0; i < nl; ++i) {
+                const double e = upper.energiesHartree[j] - lower.energiesHartree[i];
+                if (e > 0.) lines.push_back({i,j,0,0,e,strengths(i,j),
+                    emissionWeight(e,strengths(i,j)*population[j],radiantPower)});
+            }
+        return lines;
+    }
+
+    RelaxationEnergies EmissionGaps(double e00, double e10, double e01, double e11,
+        std::optional<double> groundZPE, std::optional<double> excitedZPE)
+    {
+        RelaxationEnergies gaps{e10-e00,e11-e01,e11-e00,(e10-e00)-(e11-e01),{}};
+        if (!(gaps.absorption > 0. && gaps.emission > 0. && gaps.adiabatic > 0.) ||
+            !std::isfinite(gaps.adiabatic) || !std::isfinite(gaps.relaxation))
+            throw std::invalid_argument("Check the energy ordering and common energy reference at both minima.");
+        if (groundZPE.has_value() != excitedZPE.has_value())
+            throw std::invalid_argument("The 0-0 energy requires both zero-point energies.");
+        if (groundZPE) {
+            if (!(*groundZPE >= 0. && *excitedZPE >= 0.) || !std::isfinite(*groundZPE + *excitedZPE))
+                throw std::invalid_argument("Expected nonnegative zero-point energies.");
+            gaps.zeroZero = gaps.adiabatic + (*excitedZPE - *groundZPE);
+        }
+        return gaps;
+    }
+
+    DisplacementModel DisplacedOscillators(const NormalModes& m, const VectorXd& gradient, int maxQuanta)
+    {
+        const auto n = m.frequenciesCm.size();
+        if (!n || m.imaginary || m.marginal || m.frequenciesCm.minCoeff() <= 0. ||
+            !m.frequenciesCm.allFinite() || m.cartesianModes.cols() != n ||
+            gradient.size() != m.cartesianModes.rows() || !gradient.allFinite() || maxQuanta < 0 || maxQuanta > 10000)
+            throw std::invalid_argument("IMDHO requires real positive modes and an excited-state gradient at the same geometry.");
+        DisplacementModel model;
+        model.frequenciesHartree = m.frequenciesCm / Spectral::wavenumberPerHartree;
+        const auto omega = model.frequenciesHartree.array();
+        model.shifts = -(m.cartesianModes.transpose() * gradient).array() / omega.square();
+        model.huangRhys = .5 * omega * model.shifts.array().square();
+        if (!model.huangRhys.allFinite()) throw std::runtime_error("Invalid harmonic displacements.");
+        model.poisson.resize(maxQuanta+1,n);
+        for (int k = 0; k < n; ++k) {
+            const double s = model.huangRhys[k];
+            model.poisson(0,k) = std::exp(-s);
+            // Log weights remain usable even when the 0-0 factor underflows.
+            for (int v = 1; v <= maxQuanta; ++v)
+                model.poisson(v,k) = s == 0. ? 0. : std::exp(-s + v*std::log(s) - std::lgamma(v+1.));
+        }
+        model.retainedProbability = model.poisson.colwise().sum().prod();
+        return model;
+    }
+
+    std::vector<Spectral::WeightedLine> HarmonicEmission(const DisplacementModel& m, double zeroZeroHartree,
+        double dipoleStrength, bool radiantPower, double minProbability, const std::atomic_bool* cancel)
+    {
+        checkCancel(cancel);
+        if (!(zeroZeroHartree > 0. && dipoleStrength >= 0. && std::isfinite(zeroZeroHartree + dipoleStrength) &&
+            minProbability >= 0. && minProbability < 1.) || !m.poisson.size() ||
+            m.poisson.cols() != m.frequenciesHartree.size() || !m.poisson.allFinite() ||
+            !m.frequenciesHartree.allFinite() || m.frequenciesHartree.minCoeff() <= 0. ||
+            m.poisson.minCoeff() < 0. || m.poisson.maxCoeff() > 1.)
+            throw std::invalid_argument("Invalid harmonic model or emission limits.");
+        // Every further quantum lowers the emitted energy and each conditional
+        // probability is at most one, so small partial weights can be pruned.
+        std::vector<Spectral::WeightedLine> lines{{zeroZeroHartree,1.}}, next;
+        for (int k = 0; k < m.poisson.cols(); ++k) {
+            next.clear();
+            for (const auto& line : lines) {
+                checkCancel(cancel);
+                for (int v = 0; v < m.poisson.rows(); ++v) {
+                    const double e = line.energyHartree - v*m.frequenciesHartree[k];
+                    if (e <= 0.) break;
+                    const double probability = line.weight * m.poisson(v,k);
+                    if (probability <= minProbability) continue;
+                    if (next.size() >= 1000000)
+                        throw std::length_error("Too many vibronic combinations. Raise the probability cutoff.");
+                    next.push_back({e,probability});
+                }
+            }
+            lines.swap(next);
+        }
+        for (auto& line : lines)
+            line.weight = emissionWeight(line.energyHartree,line.weight*dipoleStrength,radiantPower);
+        return lines;
+    }
+
+    DuschinskyTransform AlignVibrations(const Systems::Molecule& groundGeometry, const NormalModes& g,
+        const Systems::Molecule& excitedGeometry, const NormalModes& e)
+    {
+        const Eigen::Index n = groundGeometry.atoms.size(), count = g.frequenciesCm.size();
+        if (n < 2 || !count || groundGeometry.atoms.size() != excitedGeometry.atoms.size() ||
+            g.massesU.size() != n || e.massesU.size() != n || !g.massesU.isApprox(e.massesU,1.e-12))
+            throw std::invalid_argument("Vibronic spectra require matching atoms and isotopes.");
+        for (const auto* m : { &g,&e }) {
+            if (m->modes.rows() != 3*n || m->modes.cols() != count || m->frequenciesCm.size() != count ||
+                m->imaginary || m->marginal || m->borderlineLinear || m->frequenciesCm.minCoeff() <= 0. ||
+                !m->modes.allFinite() || !m->frequenciesCm.allFinite() || m->massesU.minCoeff() <= 0. ||
+                !m->massesU.allFinite() || !(m->modes.transpose()*m->modes).isIdentity(1.e-8))
+                throw std::invalid_argument("Align two complete orthonormal sets of real positive modes.");
+        }
+        for (Eigen::Index i = 0; i < n; ++i)
+            if (groundGeometry.atoms[i].Z != excitedGeometry.atoms[i].Z)
+                throw std::invalid_argument("Keep a common atom order for vibronic spectra.");
+
+        const VectorXd xg = CoordinatesBohr(groundGeometry), xe = CoordinatesBohr(excitedGeometry);
+        const Eigen::Map<const MatrixXd> rg(xg.data(),3,n), re(xe.data(),3,n);
+        const auto mass = ElectronMassesPerU * g.massesU;
+        const Eigen::Vector3d cg = rg * mass / mass.sum(), ce = re * mass / mass.sum();
+        if (!cg.allFinite() || !ce.allFinite()) throw std::invalid_argument("Invalid molecular frame.");
+        const MatrixXd G = rg.colwise() - cg, E = re.colwise() - ce;
+        // A rigid fit is meaningful only if the supplied modes are expressed
+        // in the coordinates of their own geometry. A rotated geometry paired
+        // with stale eigenvectors can otherwise produce plausible false bands.
+        const auto checkFrame = [&](const MatrixXd& positions, const NormalModes& m) {
+            if (m.rigidRank + count != 3*n || (m.rigidRank != 5 && m.rigidRank != 6))
+                throw std::invalid_argument("Incomplete vibrational mode set.");
+            MatrixXd translations = MatrixXd::Zero(3,count), rotations = MatrixXd::Zero(3,count);
+            double radius2 = 0.;
+            for (Eigen::Index i = 0; i < n; ++i) {
+                const Eigen::Vector3d r = positions.col(i);
+                const double root = std::sqrt(mass[i]);
+                translations += root*m.modes.middleRows(3*i,3);
+                radius2 += mass[i]*r.squaredNorm();
+                for (Eigen::Index k = 0; k < count; ++k)
+                    rotations.col(k) += root*r.cross(m.modes.block<3,1>(3*i,k));
+            }
+            if (translations.cwiseAbs().maxCoeff() > 1.e-8*std::sqrt(mass.sum()) ||
+                rotations.cwiseAbs().maxCoeff() > 1.e-8*std::sqrt(radius2))
+                throw std::invalid_argument("Normal modes do not match the molecular frame.");
+        };
+        checkFrame(G,g);
+        checkFrame(E,e);
+        const Eigen::Matrix3d cross = G * mass.asDiagonal() * E.transpose();
+        Eigen::JacobiSVD<Eigen::Matrix3d,Eigen::ComputeFullU | Eigen::ComputeFullV> svd(cross);
+        if (svd.info() != Eigen::Success || !(svd.singularValues()[0] > 0.))
+            throw std::runtime_error("Molecular frame alignment failed.");
+        DuschinskyTransform t;
+        // Weighted Kabsch fit. Only a proper spatial rotation is allowed.
+        // Arbitrary signs of individual mode columns remain free.
+        Eigen::Matrix3d U = svd.matrixU();
+        if (U.determinant() * svd.matrixV().determinant() < 0.) U.col(2) *= -1.;
+        t.rotation = U * svd.matrixV().transpose();
+        t.translation = cg - t.rotation * ce;
+        MatrixXd aligned(3*n,count);
+        VectorXd difference(3*n);
+        for (Eigen::Index i = 0; i < n; ++i) {
+            aligned.middleRows(3*i,3) = t.rotation * e.modes.middleRows(3*i,3);
+            difference.segment<3>(3*i) = std::sqrt(mass[i]) * (G.col(i) - t.rotation*E.col(i));
+        }
+        t.J = aligned.transpose() * g.modes;
+        t.K = aligned.transpose() * difference;
+        t.groundOmega = g.frequenciesCm / Spectral::wavenumberPerHartree;
+        t.excitedOmega = e.frequenciesCm / Spectral::wavenumberPerHartree;
+        return t;
+    }
+
+    namespace {
+        // Enumerate occupation vectors in ascending total excitation. Every
+        // single-quantum lowering therefore refers to a previously solved row.
+        int occupationCount(int modes, int quanta)
+        {
+            if (quanta < 0 || quanta > 512) throw std::invalid_argument("Invalid total vibrational quantum cutoff.");
+            long long count = 1;
+            for (int i = 1; i <= quanta; ++i) {
+                count = count*(modes+i)/i;
+                if (count > 100000 || count*modes > 2000000)
+                    throw std::length_error("Too many vibrational states. Reduce the total quantum cutoff.");
+            }
+            return static_cast<int>(count);
+        }
+
+        Eigen::MatrixXi occupations(Eigen::MatrixXi& table, int n, int count, const std::atomic_bool* cancel)
+        {
+            table = Eigen::MatrixXi::Zero(count,n);
+            Eigen::MatrixXi lower = Eigen::MatrixXi::Constant(count,n,-1);
+            std::map<std::vector<int>,int> indices;
+            int next = 1;
+            for (int i = 0; i < count; ++i) {
+                checkCancel(cancel);
+                std::vector<int> key(n);
+                int last = 0;
+                for (int k = 0; k < n; ++k)
+                    if ((key[k] = table(i,k)) > 0) last = k;
+                indices.emplace(key,i);
+                for (int k = 0; k <= last; ++k) {
+                    if (!key[k]) continue;
+                    --key[k];
+                    lower(i,k) = indices.at(key);
+                    ++key[k];
+                }
+                for (int k = last; next < count && k < n; ++k) {
+                    table.row(next) = table.row(i);
+                    ++table(next,k);
+                    ++next;
+                }
+            }
+            return lower;
+        }
+    }
+
+    FranckCondonTable FranckCondonFactors(const DuschinskyTransform& t, int maxGroundQuanta,
+        int maxExcitedQuanta, const std::atomic_bool* cancel)
+    {
+        checkCancel(cancel);
+        const auto n = t.K.size();
+        if (!n || n > 256 || t.J.rows() != n || t.J.cols() != n || t.groundOmega.size() != n ||
+            t.excitedOmega.size() != n || !t.J.allFinite() || !t.K.allFinite() ||
+            !t.groundOmega.allFinite() || !t.excitedOmega.allFinite() ||
+            t.groundOmega.minCoeff() <= 0. || t.excitedOmega.minCoeff() <= 0.)
+            throw std::invalid_argument("Invalid Duschinsky transform or too many coupled modes.");
+        const int ng = occupationCount(int(n),maxGroundQuanta);
+        const int ne = occupationCount(int(n),maxExcitedQuanta);
+        if (static_cast<long long>(ng)*ne > 1000000)
+            throw std::length_error("Too many Franck-Condon pairs. Reduce the total quantum cutoffs.");
+
+        // Dimensionless normal coordinates y = A*x + b. Integrate the product
+        // of the two harmonic-oscillator generating functions over x. Keep
+        // sqrt(|det A|) for normalization even when the projected J is not
+        // quite orthogonal because the two tangent spaces differ.
+        const VectorXd root = t.excitedOmega.cwiseSqrt();
+        const MatrixXd A = root.asDiagonal() * t.J * t.groundOmega.cwiseSqrt().cwiseInverse().asDiagonal();
+        const VectorXd b = root.asDiagonal() * t.K;
+        Eigen::JacobiSVD<MatrixXd> svd(A);
+        if (svd.info() != Eigen::Success || svd.singularValues().minCoeff() <= 1.e-10 * svd.singularValues()[0])
+            throw std::runtime_error("Vibrational frames have a singular overlap.");
+        MatrixXd T(2*n,n);
+        T.topRows(n).setIdentity();
+        T.bottomRows(n) = A;
+        Eigen::LLT<MatrixXd> chol(T.transpose()*T);
+        if (chol.info() != Eigen::Success) throw std::runtime_error("Vibrational overlap metric failed.");
+        // Generating function F00 exp(linear.t + t^T quadratic t / 2).
+        const MatrixXd quadratic = 2.*T*chol.solve(T.transpose()) - MatrixXd::Identity(2*n,2*n);
+        VectorXd center = -T * chol.solve(A.transpose()*b);
+        center.tail(n) += b;
+        const VectorXd linear = std::sqrt(2.)*center;
+        const double logVacuum = .5 * (n*std::log(2.) + svd.singularValues().array().log().sum()
+            - center.squaredNorm()) - chol.matrixLLT().diagonal().array().log().sum();
+
+        FranckCondonTable out;
+        const auto lg = occupations(out.groundQuanta,int(n),ng,cancel);
+        const auto le = occupations(out.excitedQuanta,int(n),ne,cancel);
+        out.groundEnergies = out.groundQuanta.cast<double>() * t.groundOmega;
+        out.excitedEnergies = out.excitedQuanta.cast<double>() * t.excitedOmega;
+        auto& f = out.amplitudes;
+        f.resize(ng,ne);
+        f(0,0) = std::exp(logVacuum);
+        if (f(0,0) == 0.) throw std::runtime_error("Vibrational vacuum overlap underflow.");
+        for (int j = 0; j < ne; ++j) {
+            for (int i = j ? 0 : 1; i < ng; ++i) {
+                checkCancel(cancel);
+                Eigen::Index k;
+                const int quanta = j ? out.excitedQuanta.row(j).maxCoeff(&k) : out.groundQuanta.row(i).maxCoeff(&k);
+                const int a = j ? i : lg(i,k), bIndex = j ? le(j,k) : 0;
+                const auto row = j ? n+k : k;
+                double value = linear[row] * f(a,bIndex);
+                for (int p = 0; p < n; ++p) {
+                    if (lg(a,p) >= 0)
+                        value += quadratic(row,p) * std::sqrt(double(out.groundQuanta(a,p))) * f(lg(a,p),bIndex);
+                    if (le(bIndex,p) >= 0)
+                        value += quadratic(row,n+p) * std::sqrt(double(out.excitedQuanta(bIndex,p))) * f(a,le(bIndex,p));
+                }
+                f(i,j) = value / std::sqrt(double(quanta));
+            }
+        }
+        if (!f.allFinite()) throw std::runtime_error("Invalid vibrational overlaps.");
+        out.factors = f.array().square();
+        return out;
+    }
+
+    std::vector<Spectral::WeightedLine> DuschinskyEmission(const FranckCondonTable& table, double zeroZeroHartree,
+        double dipoleStrength, bool radiantPower, const VectorXd& upperPopulations)
+    {
+        const auto& f = table.factors;
+        if (!(zeroZeroHartree > 0. && dipoleStrength >= 0. && std::isfinite(zeroZeroHartree + dipoleStrength)) ||
+            !f.size() || f.rows() != table.groundEnergies.size() || f.cols() != table.excitedEnergies.size() ||
+            !f.allFinite() || f.minCoeff() < 0. || !table.groundEnergies.allFinite() || !table.excitedEnergies.allFinite())
+            throw std::invalid_argument("Invalid Franck-Condon emission data.");
+        VectorXd population = upperPopulations;
+        if (!population.size()) population = VectorXd::Unit(f.cols(),0);
+        if (population.size() != f.cols() || !population.allFinite() || population.minCoeff() < 0. ||
+            !std::isfinite(population.sum()) || !(population.sum() > 0.))
+            throw std::invalid_argument("Invalid upper vibrational populations.");
+        population /= population.sum();
+        std::vector<Spectral::WeightedLine> lines;
+        for (int j = 0; j < f.cols(); ++j) {
+            if (population[j] == 0.) continue;
+            for (int i = 0; i < f.rows(); ++i) {
+                const double e = zeroZeroHartree + table.excitedEnergies[j] - table.groundEnergies[i];
+                if (e > 0. && f(i,j) > 0.)
+                    lines.push_back({e,emissionWeight(e,population[j]*dipoleStrength*f(i,j),radiantPower)});
+            }
+        }
+        return lines;
+    }
+}
