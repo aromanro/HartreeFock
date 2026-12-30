@@ -42,6 +42,8 @@ For slow molecular solves, DIIS can use twelve Fock matrices and rescales its re
 
 If a scan point fails after reusing a density, the solver tries the configured initial guess once with a fresh budget. This retry still has to pass the stability check and improve on any saddle found at that point. Explicitly tracked states retain their own convergence policy.
 
+For UHF diatomics, the stability screen can extend from 20 to 40 Lanczos vectors if the lowest curvature is uncertain. A failed solve, a shallow saddle found by the extended screen, or two orbital rotations with curvature below 0.001 Eh can trigger up to three extra initial guesses. These guesses favor opposite local spins on the two atoms. The bias affects only the starting densities. Each retry uses the physical Hamiltonian and must pass the usual convergence and stability checks. The solver keeps the lowest qualifying energy and checks it against the last determinant and any saddles encountered. The extra solves can increase runtime for stretched bonds.
+
 The [stability check](HartreeFock/SCFStability.cpp) is local and stays within the selected RHF or UHF model. Strongly stretched bonds can have several locally stable solutions. If nearby geometries show a jump, compare independent initial guesses and scans in both directions. Library callers can use `Calculate()` for a stationary solution without this screen.
 
 ### Post-Hartree-Fock bond scans

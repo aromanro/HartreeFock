@@ -209,15 +209,10 @@ namespace HartreeFock {
 
 	double HartreeFockAlgorithm::Calculate()
 	{
-		return CalculateReference(false);
+		return CalculateReference();
 	}
 
-	double HartreeFockAlgorithm::CalculateStable()
-	{
-		return CalculateReference(true);
-	}
-
-	double HartreeFockAlgorithm::CalculateReference(bool checkStability)
+	double HartreeFockAlgorithm::CalculateReference(Stability* stability, bool spinRestart)
 	{
 		converged = false;
 		mp2Energy = 0.;
@@ -226,8 +221,9 @@ namespace HartreeFock {
 
 		if (!inited || terminate) return curEnergy;
 
-		const bool screen = checkStability && !TracksOccupations() && integralsRepository.getMolecule()->atoms.size() > 1;
-		bool warm = screen && reuseDensity && startFromDensity;
+		const bool screen = stability && !TracksOccupations()
+			&& integralsRepository.getMolecule()->atoms.size() > 1;
+		bool warm = screen && !spinRestart && reuseDensity && startFromDensity;
 		int iter = 0;
 		auto solve = [&]() {
 			do {
@@ -260,10 +256,11 @@ namespace HartreeFock {
 		if (screen) {
 			for (int retry = 0; converged && !terminate; ++retry) {
 				converged = false;
-				if (!RestartUnstableReference()) {
+				if (!RestartUnstableReference(*stability)) {
 					converged = !terminate && curEnergy < warmSaddle;
 					break;
 				}
+				stability->lowestSaddle = (std::min)(stability->lowestSaddle, curEnergy);
 				if (terminate || retry >= 4) break;
 				// The previous state may already have exhausted its DIIS window.
 				// Step(0) uses the rotated density installed by the stability check.

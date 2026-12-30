@@ -92,6 +92,67 @@ namespace {
         require(EvaluateSurface(s,x,&center).coordinates==x,"Failed displacement modified its anchor.");
     }
 
+    void checkTripletOxygen(const Chemistry::Basis& basis, int index, double step, double expected,
+        bool reverseScan=false)
+    {
+        // Construct the exact scan coordinates. Rounding them to a decimal
+        // literal can change which nearly degenerate orbitals DIIS selects.
+        auto m=geometry(basis,"2\nO2\nO 0 0 0\nO 1 0 0\n").molecule;
+        const double x=(.6+index*step)/(2.*Bohr);
+        m.atoms[0].SetPosition({-x,0,0});
+        m.atoms[1].SetPosition({ x,0,0});
+        m.alphaElectrons=9;
+        m.betaElectrons=7;
+        m.Init();
+        struct CheckedUHF : UnrestrictedHartreeFock {
+            void checkOrbitals() const
+            {
+                Eigen::MatrixXd f,g;
+                BuildSCFFock(maxDIISiterations,SCFDensityPlus(),f,&SCFDensityMinus(),&g);
+                auto check=[&](const Eigen::MatrixXd& c,int n,const Eigen::MatrixXd& density,
+                               const Eigen::MatrixXd& fock,const VectorXd& eps) {
+                    const auto occ=c.leftCols(n);
+                    require((density-occ*occ.transpose()).norm()<1.e-8 &&
+                        (c.transpose()*GetOverlapMatrix().matrix*c).isIdentity(1.e-8) &&
+                        (c.transpose()*fock*c-eps.asDiagonal().toDenseMatrix()).norm()<1.e-8,
+                        "Recovered UHF orbitals do not match the density and physical Fock matrix.");
+                };
+                check(Cplus,9,DensityMatrixPlus,f,eigenvalsplus);
+                check(Cminus,7,DensityMatrixMinus,g,eigenvalsminus);
+                require(HOMOEnergy==(std::max)(eigenvalsplus[8],eigenvalsminus[6]),
+                    "Recovered UHF solution retained the wrong HOMO energy.");
+            }
+        } hf;
+        hf.addAsymmetry=false;
+        hf.initGuess=1.75;
+        hf.alpha=.3;
+        hf.normalIterAfterDIIS=0;
+        hf.reuseDensity=false;
+        hf.Init(&m);
+        const double energy=hf.CalculateStable();
+        require(hf.converged && energy==hf.GetTotalEnergy() && std::abs(energy-expected)<1.e-8,
+            "Stretched triplet O2 failed to reach the lower stable solution.");
+        hf.checkOrbitals();
+
+        // On compression the minimum at 2.9 angstrom remains stable but
+        // becomes the higher solution between 2.8 and 2.7 angstrom.
+        if (reverseScan) {
+            hf.reuseDensity=true;
+            const double reverse[]={-149.517482264467,-149.517338749621,-149.517264993664};
+            for (int k=0;k<3;++k) {
+                const double r=(3.2-.1*(4+k))/(2.*Bohr);
+                m.atoms[0].SetPosition({-r,0,0});
+                m.atoms[1].SetPosition({ r,0,0});
+                m.Init();
+                hf.Init(&m);
+                const double e=hf.CalculateStable();
+                require(hf.converged && std::abs(e-reverse[k])<1.e-8,
+                    "Reverse O2 scan continued along the higher local minimum.");
+                hf.checkOrbitals();
+            }
+        }
+    }
+
     void checkStabilityRestarts(const Chemistry::Basis& sto, const std::filesystem::path& directory)
     {
         auto oxygen=geometry(sto,"2\nO2\nO 0 0 0\nO 1 0 0\n").molecule;
@@ -135,8 +196,35 @@ namespace {
         require(scan.converged && scan.coldStarts==2 && scan.warmStarts==1 && std::abs(retried-first)<1.e-10,
             "A failed warm start did not retry the configured SCF guess exactly once.");
 
+        // Force a failed first solve and interrupt the second spin guess.
+        // A successful first guess must never mask cancellation.
+        struct InterruptedRetry : UnrestrictedHartreeFock {
+            InterruptedRetry() : UnrestrictedHartreeFock(100) {}
+            int guesses=0;
+            double Step(int i) override
+            {
+                const double change=UnrestrictedHartreeFock::Step(i);
+                if (!startFromDensity) return 1.;
+                if (i==0 && ++guesses==2) terminate=true;
+                return change;
+            }
+        } interrupted;
+        interrupted.addAsymmetry=false;
+        interrupted.normalIterAfterDIIS=0;
+        interrupted.useOrthonormalBasis=true;
+        interrupted.Init(&hydrogen);
+        const double cancelled=interrupted.CalculateStable();
+        require(interrupted.guesses==2 && interrupted.terminate && !interrupted.converged &&
+            interrupted.UseDIIS && cancelled==interrupted.GetTotalEnergy(),
+            "Cancellation during UHF recovery returned a completed calculation.");
+
         Chemistry::Basis split;
         split.Load((directory/"6-31g.1.nw").string());
+        checkTripletOxygen(sto,29,.05,-147.563472932111);
+        checkTripletOxygen(split,15,.1,-149.514911209318);
+        checkTripletOxygen(split,20,.1,-149.517264993664);
+        checkTripletOxygen(split,22,.1,-149.517482264467);
+        checkTripletOxygen(split,23,.1,-149.517666510225,true);
         auto m=geometry(split,"2\nO2\nO -2 0 0\nO 2 0 0\n").molecule;
         RestrictedHartreeFock rhf;
         rhf.initGuess=1.75;

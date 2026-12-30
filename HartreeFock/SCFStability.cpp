@@ -1,8 +1,11 @@
+#include "Constants.h"
 #include "RestrictedHartreeFock.h"
 #include "UnrestrictedHartreeFock.h"
 #include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <random>
 
 namespace HartreeFock {
@@ -55,7 +58,111 @@ namespace HartreeFock {
         };
     }
 
-    bool HartreeFockAlgorithm::RestartUnstableReference()
+    double HartreeFockAlgorithm::CalculateStable()
+    {
+        Stability stability{std::numeric_limits<double>::infinity()};
+        const double energy = CalculateReference(&stability);
+        if (terminate) converged = false;
+        if ((converged && !stability.compareGuesses) || terminate || !inited ||
+            maxIterations < 2 || TracksOccupations()) return energy;
+
+        auto* u = dynamic_cast<UnrestrictedHartreeFock*>(this);
+        const auto& atoms = integralsRepository.getMolecule()->atoms;
+        if (!u || atoms.size() != 2) return energy;
+        const int na = u->nrOccupiedLevelsPlus, nb = u->nrOccupiedLevelsMinus;
+        if (!na || !nb || na == numberOfOrbitals || nb == numberOfOrbitals ||
+            u->Cplus.cols() < na || u->Cminus.cols() < nb) return energy;
+        const bool haveSolution = converged;
+        converged = false;
+
+        // An unconverged energy may use an extrapolated or stale Fock matrix.
+        // Rebuild it on the last determinant, not on the damped density.
+        auto determinantEnergy = [&]() {
+            const MatrixXd a = SCFOccupied(u->Cplus.leftCols(na));
+            const MatrixXd b = SCFOccupied(u->Cminus.leftCols(nb));
+            const MatrixXd up = a * a.transpose(), down = b * b.transpose();
+            MatrixXd f, g;
+            BuildSCFFock(maxDIISiterations, up, f, &down, &g);
+            return nuclearRepulsionEnergy + .5 * (up.cwiseProduct(f + SCFCore()).sum()
+                + down.cwiseProduct(g + SCFCore()).sum());
+        };
+        const double bound = determinantEnergy();
+        if (!std::isfinite(bound) || terminate) return energy;
+
+        // Break the equivalence of the two ends of a stretched bond in the
+        // initial guess only. The Mulliken population difference has AO blocks
+        // +S11, -S22 and zero interatomic blocks. Opposite signs on the two
+        // spins favor local moments without changing the electron counts.
+        const int n = atoms.front().CountNumberOfContractedGaussians();
+        const int m = numberOfOrbitals - n;
+        MatrixXd bias = MatrixXd::Zero(numberOfOrbitals, numberOfOrbitals);
+        bias.topLeftCorner(n, n) = overlapMatrix.matrix.topLeftCorner(n, n);
+        bias.bottomRightCorner(m, m) = -overlapMatrix.matrix.bottomRightCorner(m, m);
+        if (scfBasis) bias = (scfBasis->X.transpose() * bias * scfBasis->X).eval();
+        auto seed = [&](const MatrixXd& guess, double shift, int occupied, MatrixXd& ao, MatrixXd& orthogonal) {
+            MatrixXd c;
+            VectorXd eps;
+            const MatrixXd columns = DiagonalizeSCF(guess + shift * bias, eps, c);
+            ao = c.leftCols(occupied) * c.leftCols(occupied).transpose();
+            if (scfBasis) orthogonal = columns.leftCols(occupied) * columns.leftCols(occupied).transpose();
+        };
+
+        // Keep both spin channels of the same solution, including its
+        // canonical orbitals for subsequent post-HF calculations.
+        struct Solution {
+            double energy = std::numeric_limits<double>::infinity();
+            double homo = 0., error = 0.;
+            MatrixXd up, down, orthogonalUp, orthogonalDown, cUp, cDown;
+            VectorXd epsUp, epsDown;
+        } best;
+        auto save = [&]() {
+            best = {totalEnergy, HOMOEnergy, lastErrorEst, u->DensityMatrixPlus, u->DensityMatrixMinus,
+                u->orthogonalDensityPlus, u->orthogonalDensityMinus, u->Cplus, u->Cminus,
+                u->eigenvalsplus, u->eigenvalsminus};
+        };
+        // A very shallow saddle can lead to competing stable minima. Include
+        // the downhill solution in the comparison if it already converged.
+        if (haveSolution) save();
+        auto tryGuess = [&](const MatrixXd& guess, double shift) {
+            if (terminate) return;
+            seed(guess, shift, na, u->DensityMatrixPlus, u->orthogonalDensityPlus);
+            seed(guess, -shift, nb, u->DensityMatrixMinus, u->orthogonalDensityMinus);
+            startFromDensity = true;
+            const double trial = CalculateReference(&stability, true);
+            if (!converged || terminate) return;
+            converged = false;
+            const double physical = determinantEnergy();
+            if (physical <= bound + energyConvergenceDIIS && physical < stability.lowestSaddle &&
+                trial < best.energy - energyConvergenceDIIS && std::abs(physical - trial) <= energyConvergenceDIIS)
+                save();
+        };
+        // For a failed solve try both local spin arrangements. For a
+        // competing minimum, or if neither core guess worked, also vary the
+        // starting orbitals and strengthen the bias on the configured guess.
+        tryGuess(SCFCore(), .01);
+        if (!haveSolution) tryGuess(SCFCore(), -.01);
+        if (stability.compareGuesses || !(best.energy < stability.lowestSaddle)) tryGuess(InitialSCFFock(), -.03);
+
+        converged = false;
+        if (terminate || !(best.energy < stability.lowestSaddle)) return GetTotalEnergy();
+        totalEnergy = best.energy;
+        HOMOEnergy = best.homo;
+        lastErrorEst = best.error;
+        u->DensityMatrixPlus.swap(best.up);
+        u->DensityMatrixMinus.swap(best.down);
+        u->orthogonalDensityPlus.swap(best.orthogonalUp);
+        u->orthogonalDensityMinus.swap(best.orthogonalDown);
+        u->Cplus.swap(best.cUp);
+        u->Cminus.swap(best.cDown);
+        u->eigenvalsplus.swap(best.epsUp);
+        u->eigenvalsminus.swap(best.epsDown);
+        u->diisPlus.Clear();
+        u->diisMinus.Clear();
+        converged = !terminate;
+        return GetTotalEnergy();
+    }
+
+    bool HartreeFockAlgorithm::RestartUnstableReference(Stability& stability)
     {
         auto* r = dynamic_cast<RestrictedHartreeFock*>(this);
         auto* u = dynamic_cast<UnrestrictedHartreeFock*>(this);
@@ -75,7 +182,11 @@ namespace HartreeFock {
         // Use the physical Fock operator, without projection or DIIS. Each
         // product costs one SCF build, with no additional four-index table.
         const VectorXd scale = gaps.cwiseMax(.01).cwiseSqrt().cwiseInverse();
-        const int limit = (std::min)(n, 20);
+        const bool diatomic = u && integralsRepository.getMolecule()->atoms.size() == 2;
+        constexpr int initialLimit = 20;
+        const int limit = (std::min)(n, diatomic ? 2 * initialLimit : initialLimit);
+        Eigen::SelfAdjointEigenSolver<MatrixXd> eig;
+        VectorXd step;
         MatrixXd basis(n, limit), projected(limit, limit);
         std::mt19937 generator(1729);
         std::normal_distribution<double> normal;
@@ -100,17 +211,39 @@ namespace HartreeFock {
             column.noalias() = q.transpose() * y;
             y.noalias() -= q * column;
             y -= q * (q.transpose() * y).eval();
-            if (count == limit || y.norm() < 1.e-11) break;
-            basis.col(count) = y.normalized();
+            const double remainder = y.norm();
+            const bool done = count == limit || remainder < 1.e-11;
+            if (done || count == initialLimit) {
+                eig.compute(projected.topLeftCorner(count, count).selfadjointView<Eigen::Upper>());
+                if (eig.info() != Eigen::Success || !eig.eigenvalues().allFinite())
+                    throw std::runtime_error("SCF stability diagonalization failed.");
+                const auto v = eig.eigenvectors().col(0);
+                step = scale.cwiseProduct(q * v);
+                const double lambda = eig.eigenvalues()[0];
+                const double tolerance = 1.e-7 * step.squaredNorm();
+                if (lambda < -tolerance) {
+                    if (count > initialLimit) stability.compareGuesses = true;
+                    break;
+                }
+                // The Ritz residual is the last Lanczos remainder times the
+                // last eigenvector component. Extend when this uncertainty
+                // overlaps the low-curvature range, including negative modes.
+                constexpr double soft = 1.e-3;
+                if (done || remainder * std::abs(v[count - 1]) <= lambda - soft * step.squaredNorm()) {
+                    // One zero mode can simply rotate a broken-symmetry
+                    // solution around the bond. A second soft direction can
+                    // accompany a crossing between distinct local minima.
+                    // Only the negative-curvature test above marks a saddle.
+                    if (diatomic && count >= 2 && lambda <= soft * step.squaredNorm()) {
+                        const VectorXd second = scale.cwiseProduct(q * eig.eigenvectors().col(1));
+                        if (eig.eigenvalues()[1] < soft * second.squaredNorm())
+                            stability.compareGuesses = true;
+                    }
+                    return false;
+                }
+            }
+            basis.col(count) = y / remainder;
         }
-        const Eigen::SelfAdjointEigenSolver<MatrixXd> eig(
-            projected.topLeftCorner(count, count).selfadjointView<Eigen::Upper>());
-        if (eig.info() != Eigen::Success || !eig.eigenvalues().allFinite())
-            throw std::runtime_error("SCF stability diagonalization failed.");
-        VectorXd step = scale.cwiseProduct(basis.leftCols(count) * eig.eigenvectors().col(0));
-        // Test the Rayleigh quotient in physical units. Degenerate rotations
-        // and SCF roundoff must not trigger symmetry breaking.
-        if (eig.eigenvalues()[0] >= -1.e-7 * step.squaredNorm()) return false;
         // Give weak instabilities a finite displacement before DIIS can
         // return to the same saddle. Orthonormalization bounds the largest
         // principal angle by atan(1.2). Accept only a lower, converged state.

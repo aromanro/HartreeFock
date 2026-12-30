@@ -195,8 +195,12 @@ namespace HartreeFock {
 		static double DiffDensityMatrices(const Eigen::MatrixXd& oldP, const Eigen::MatrixXd& newP);
 		void NormalizeC(Eigen::MatrixXd& C, const std::vector<bool>& occupied);
 
-		double CalculateReference(bool checkStability);
-		bool RestartUnstableReference();
+		struct Stability {
+			double lowestSaddle;
+			bool compareGuesses = false;
+		};
+		double CalculateReference(Stability* stability = nullptr, bool spinRestart = false);
+		bool RestartUnstableReference(Stability& stability);
 
 		void FirstIterations(int& iter, double& curEnergy, double& prevEnergy);
 		void SelfConsistentIterations(int& iter, double& curEnergy, double& prevEnergy);
