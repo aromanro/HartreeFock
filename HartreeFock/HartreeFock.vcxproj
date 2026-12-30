@@ -430,6 +430,11 @@
     <Copy SourceFiles="$(ProjectDir)..\examples\co2\spherical\mp2.field;$(ProjectDir)..\examples\co2\spherical\delta.field"
           DestinationFolder="$(OutDir)examples\co2\spherical" SkipUnchangedFiles="true" />
   </Target>
+  <Target Name="CopyWaterFields" AfterTargets="Build"
+          Condition="Exists('$(ProjectDir)..\examples\h2o\mp2.field') and Exists('$(ProjectDir)..\examples\h2o\delta.field')">
+    <Copy SourceFiles="$(ProjectDir)..\examples\h2o\mp2.field;$(ProjectDir)..\examples\h2o\delta.field"
+          DestinationFolder="$(OutDir)examples\h2o" SkipUnchangedFiles="true" />
+  </Target>
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
   <ProjectExtensions>

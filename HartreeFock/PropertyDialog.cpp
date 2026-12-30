@@ -3,6 +3,7 @@
 #include "HartreeFockDoc.h"
 #include "PropertyDialog.h"
 #include "PropertyJob.h"
+#include "WaterRotation.h"
 #include "InfraredOptionsDialog.h"
 #include "CalculationProgress.h"
 #include "VibrationalSolverPolicy.h"
@@ -314,14 +315,15 @@ namespace {
 	{
 	public:
 		AnharmonicDialog(const ForceFieldOptions& current, const AnharmonicOptions& spectrum,
-			bool requireNumerical, bool fixedGrid)
+			bool requireNumerical, int gridModes)
 			: CDialog(IDD_ANHARMONIC_MODEL), field(current), options(spectrum),
-			  numericalRequired(requireNumerical), co2Grid(fixedGrid) {}
+			  numericalRequired(requireNumerical), fixedModes(gridModes) {}
 		ForceFieldOptions field;
 		AnharmonicOptions options;
 
 	private:
-		const bool numericalRequired, co2Grid;
+		const bool numericalRequired;
+		const int fixedModes;
 
 		void showNumber(int id, double x)
 		{
@@ -383,7 +385,7 @@ namespace {
 				ForceFieldOptions input;
 				auto spectrum = options;
 				readInputs(input, spectrum);
-				return vciPreview(co2Grid ? 4 : int(input.modes.size()), spectrum.basisQuanta, spectrum.maxStates, spectrum.algorithm);
+				return vciPreview(fixedModes ? fixedModes : int(input.modes.size()), spectrum.basisQuanta, spectrum.maxStates, spectrum.algorithm);
 			} catch (const std::exception& e) {
 				return CString(e.what());
 			}
@@ -417,9 +419,10 @@ namespace {
 			CheckDlgButton(IDC_ANH_EXTRAP, field.extrapolate);
 			CheckDlgButton(IDC_ANH_NUMERICAL, numericalRequired || field.numerical);
 			GetDlgItem(IDC_ANH_NUMERICAL)->EnableWindow(!numericalRequired);
-			if (co2Grid) {
-				SetWindowText(L"Anharmonic spectrum   |   Fixed CO2 grid, all four modes");
-				SetDlgItemText(IDC_ANH_FIELD_HINT, L"The CO2 grid uses fixed steps. The general step settings below do not apply.");
+			if (fixedModes) {
+				SetWindowText(fixedModes == 3 ? L"Anharmonic spectrum   |   Fixed H2O grid, all three modes" :
+					L"Anharmonic spectrum   |   Fixed CO2 grid, all four modes");
+				SetDlgItemText(IDC_ANH_FIELD_HINT, L"The symmetric grid uses fixed steps. The general step settings below do not apply.");
 				for (int id : { IDC_ANH_MODES, IDC_ANH_STEP, IDC_ANH_EXTRAP })
 					GetDlgItem(id)->EnableWindow(FALSE);
 			}
@@ -587,21 +590,31 @@ namespace {
 			return Options::Spherical(static_cast<Options::AngularBasis>(index(IDC_PROP_ANGULAR_BASIS)), selected.spherical);
 		}
 
-		static std::filesystem::path presetDirectory()
+		std::filesystem::path presetDirectory() const
 		{
 			wchar_t file[32768];
 			const DWORD length = GetModuleFileNameW(nullptr, file, _countof(file));
 			if (!length || length >= _countof(file)) return {};
-			return std::filesystem::path(file).parent_path() / L"examples/co2/spherical";
+			return std::filesystem::path(file).parent_path() /
+				(irOptions.waterGrid ? L"examples/h2o" : L"examples/co2/spherical");
 		}
 
-		bool savedFields() const { return irOptions.co2Grid && !irOptions.fieldPath.empty(); }
+		int gridModes() const { return irOptions.waterGrid ? 3 : irOptions.co2Grid ? 4 : 0; }
+		bool savedFields() const { return gridModes() && !irOptions.fieldPath.empty(); }
+
+		void clearGrid()
+		{
+			irOptions.waterGrid = irOptions.co2Grid = presetBasis = false;
+			irOptions.waterCoupling = irOptions.waterStateWidths = irOptions.waterLineMixing = false;
+			irOptions.fieldPath.clear();
+			irOptions.correctionPath.clear();
+			irOptions.correctionBasis = -1;
+		}
 
 		int diffuseLayers() const
 		{
-			// Electronic jobs follow the current options. The CO2 preset
-			// specifies its own basis and imported fields are already fixed.
-			return savedFields() || (presetBasis && irOptions.co2Grid) ? 0 : options.diffuseLayers;
+			// Presets specify their own basis and imported fields are already fixed.
+			return savedFields() || (presetBasis && gridModes()) ? 0 : options.diffuseLayers;
 		}
 
 		void updateBasis()
@@ -612,6 +625,7 @@ namespace {
 			if (diffuseLayers()) basis.AppendFormat(L" + %d diffuse layer(s)", diffuseLayers());
 			if (savedFields()) {
 				const auto directory = presetDirectory();
+				const auto collisionBasis = basis;
 				// Imported grids carry their own electronic basis. Never label them
 				// with the unrelated selector that supplies the molecule template.
 				basis = !directory.empty() && std::filesystem::u8path(irOptions.fieldPath) == directory / L"mp2.field"
@@ -619,6 +633,7 @@ namespace {
 				if (!irOptions.correctionPath.empty())
 					basis += !directory.empty() && std::filesystem::u8path(irOptions.correctionPath) == directory / L"delta.field"
 						? L" + CCSD(T) / aug-cc-pVDZ" : L" + correction field";
+				if (irOptions.enabled && irOptions.molecularWidths) basis += L"   |   Collisions " + collisionBasis;
 			}
 			SetWindowText(L"Structure and spectroscopy   |   " + basis);
 		}
@@ -765,11 +780,13 @@ namespace {
 					relaxationMix ? BST_CHECKED : BST_UNCHECKED);
 			}
 			// Changing electronic models must never silently re-enable a costly correction.
-			if (t != Task::AnharmonicIR || methods[methodIndex()] != Method::MP2) irOptions.co2Grid = false;
-			if (!irOptions.co2Grid) presetBasis = false;
+			if (t != Task::AnharmonicIR || methods[methodIndex()] != Method::MP2) clearGrid();
 			if (t != Task::AnharmonicIR)
 				irOptions.naturalCO2 = irOptions.co2StateWidths = irOptions.co2LineMixing = irOptions.co2InNitrogen = false;
-			if (t == Task::RadialIR) irOptions.co2SelfWidth = false;
+			if (t == Task::RadialIR) irOptions.co2SelfWidth = irOptions.waterSelfWidth = false;
+			if (!infraredTask(t))
+				irOptions.molecularWidths = irOptions.molecularStateWidths = irOptions.molecularLineMixing = false;
+			if (changeTask) selectCollisionRotor();
 			updateBasis();
 			fillDipoles(dipoleChoice());
 			updateHint();
@@ -801,7 +818,7 @@ namespace {
 				SetDlgItemText(IDC_PROP_GRID_LABEL, grid);
 			}
 			CString bandHelp = t == Task::AnharmonicIR ?
-				L"Replot for VPT2, VCI or hot bands at T > 0 K.\r\nLinear O-C-O can resolve all four modes in VCI." :
+				L"Replot for VPT2, VCI or hot bands at T > 0 K.\r\nVCI can resolve rotation for CO2 and H2O." :
 				harmonicTask(t) ?
 				L"Spin weights for even, odd J or C2 symmetric,\r\nantisymmetric states. Use 1, 1 for equal weights." :
 				t == Task::RadialEmission ?
@@ -822,11 +839,16 @@ namespace {
 				help = L"Use Calculate after changing isotope masses,\r\nactive modes or the normal-coordinate step.";
 			else
 				help = L"Enter an XYZ atom count and comment line.\r\nZero alpha and beta counts select a neutral system.";
-			if (irOptions.co2Grid) {
+			if (gridModes()) {
 				bandHelp = L"Use Anharmonic for the VCI cutoff and levels.\r\nUse IR options for the gas cell and correction.";
-				help = savedFields() ?
-					L"Calculate uses saved CO2 fields. To recompute,\r\nclear Use saved fields in IR options." :
+				help = savedFields() && irOptions.enabled && irOptions.molecularWidths ?
+					L"Saved fields supply the optical lines.\r\nBasis selectors apply to both collision gases." : savedFields() ?
+					L"Calculate uses saved fields. To recompute,\r\nclear Use saved fields in IR options." :
 					L"Calculate runs the full electronic grid.\r\nLarge bases can take hours and several GB.";
+			} else if (infraredTask(t) && irOptions.enabled && irOptions.molecularWidths) {
+				help = L"Calculate includes the collision response.\r\nUse Calculate after changing either geometry.";
+				if (t == Task::AnharmonicIR)
+					bandHelp = L"For resolved molecular collisions, choose VCI,\r\nall modes and Resolve rotation.";
 			}
 			if (method == Method::CIS && static_cast<CISAlgorithm>(index(IDC_PROP_CIS_SOLVER)) == CISAlgorithm::Automatic) {
 				// For radial emission the grid controls replace the model help.
@@ -877,10 +899,20 @@ namespace {
 				}
 			}
 			if (job.task != task()) return true;
+			if (infraredTask(job.task) && irOptions.enabled && irOptions.molecularWidths) {
+				if (!job.molecularCollisions || job.partnerXYZ != irOptions.partnerXYZ ||
+					!(job.moments == irOptions.moments)) return false;
+				for (const auto& [id, original] : saved->inputs.edits)
+					if ((id == IDC_PROP_XYZ || id == IDC_PROP_SPIN_A || id == IDC_PROP_SPIN_B ||
+						(id == IDC_PROP_RANGE && job.task == Task::RadialIR)) && value(id) != original)
+						return false;
+				for (const auto& [id, original] : saved->inputs.selections)
+					if (id == IDC_PROP_UNIT && index(id) != original) return false;
+			}
 			if (job.task == Task::AnharmonicIR) {
 				const auto& previous = saved->display.infrared;
-				if (irOptions.co2Grid != previous.co2Grid ||
-					(irOptions.co2Grid && (irOptions.fieldPath != previous.fieldPath ||
+				if (irOptions.co2Grid != previous.co2Grid || irOptions.waterGrid != previous.waterGrid ||
+					(gridModes() && (irOptions.fieldPath != previous.fieldPath ||
 						irOptions.correctionPath != previous.correctionPath ||
 						(!savedFields() && irOptions.correctionBasis != previous.correctionBasis))))
 					return false;
@@ -934,17 +966,79 @@ namespace {
 			return true;
 		}
 
+		// Incomplete geometry and isotope fields are normal while typing.
+		// Calculate checks the complete input before launching the job.
+		bool waterInput()
+		{
+			if (std::wcstol(value(IDC_PROP_XYZ).GetString(), nullptr, 10) != 3) return false;
+			try {
+				const auto m = molecule();
+				int hydrogen = 0, oxygen = 0;
+				for (const auto& a : m.atoms) {
+					if (a.Z == 1) ++hydrogen;
+					if (a.Z == 8) ++oxygen;
+				}
+				return hydrogen == 2 && oxygen == 1;
+			} catch (const std::exception&) { return false; }
+		}
+
+		void checkGridMolecule()
+		{
+			if (!gridModes() && !irOptions.waterSelfWidth) return;
+			const auto count = std::wcstol(value(IDC_PROP_XYZ).GetString(), nullptr, 10);
+			if (count <= 0) return;
+			if (count == 3) {
+				try {
+					const auto m = molecule();
+					const auto& a = m.atoms;
+					if (!gridModes() && HartreeFock::SupportsWaterRotation(m)) return;
+					if (a.size() == 3 && a[0].Z == 8 && (irOptions.waterGrid ?
+						(a[1].Z == 1 && a[2].Z == 1) : (irOptions.co2Grid && a[1].Z == 6 && a[2].Z == 8))) return;
+				} catch (const std::exception&) { return; }
+			}
+			clearGrid();
+			if (irOptions.waterSelfWidth) {
+				irOptions.waterSelfWidth = false;
+				irOptions.hwhmCmPerAtm = 0.;
+			}
+			updateBasis();
+			updateHint();
+			enable();
+			SetDlgItemText(IDC_PROP_STATUS, L"Molecule changed. Check the grid and widths in IR options before calculating.");
+		}
+
+		bool allModesSelected()
+		{
+			if (forceField.modes.empty()) return true;
+			// A complete list may have 3N-5 or 3N-6 entries. The optimized
+			// geometry determines which dimension applies in the solver.
+			const auto atoms = std::wcstol(value(IDC_PROP_XYZ).GetString(), nullptr, 10);
+			const auto rigid = 3LL * atoms - static_cast<long long>(forceField.modes.size());
+			if (atoms < 2 || (rigid != 5 && rigid != 6)) return false;
+			for (size_t i = 0; i < forceField.modes.size(); ++i)
+				if (forceField.modes[i] != int(i)) return false;
+			return true;
+		}
+
 		void rotationControl()
 		{
 			const bool anh = task() == Task::AnharmonicIR;
 			bool available = harmonicTask(task());
-			if (anh && anharmonic.method == AnharmonicMethod::VCI &&
-				(forceField.modes.empty() || forceField.modes == std::vector<int>{ 0, 1, 2, 3 })) {
+			if (anh && !gridModes() && irOptions.enabled && irOptions.molecularWidths)
+				available = anharmonic.method == AnharmonicMethod::VCI && allModesSelected();
+			else if (anh && anharmonic.method == AnharmonicMethod::VCI) {
 				// Don't expand a large pasted geometry on every edit. The
 				// calculation checks the optimized geometry independently.
 				try {
-					if (std::wcstol(value(IDC_PROP_XYZ).GetString(), nullptr, 10) == 3)
-						available = HartreeFock::SupportsCO2Rotation(molecule(), masses());
+					if (std::wcstol(value(IDC_PROP_XYZ).GetString(), nullptr, 10) == 3) {
+						const auto m = molecule();
+						const auto u = masses();
+						const auto& modes = forceField.modes;
+						available = ((modes.empty() || modes == std::vector<int>{ 0, 1, 2, 3 }) &&
+							HartreeFock::SupportsCO2Rotation(m, u)) ||
+							((modes.empty() || modes == std::vector<int>{ 0, 1, 2 }) &&
+							HartreeFock::SupportsWaterRotation(m, u));
+					}
 				} catch (const std::exception&) {
 					// Incomplete XYZ or isotope fields are normal while typing.
 					// Calculate will report any remaining input errors.
@@ -956,24 +1050,27 @@ namespace {
 			box->EnableWindow(available);
 		}
 
-		void co2Preset()
+		void infraredPreset(bool water)
 		{
 			// This fills the form only. Never start the electronic calculation
 			// simply because the optional precomputed fields are unavailable.
+			clearGrid();
 			select(IDC_PROP_TASK, int(Task::AnharmonicIR));
 			fillMethods(task(), 1);
 			fillObservables(HartreeFock::Observation::Absorption);
 			select(IDC_PROP_BASIS, BasisSets::augVTZIndex);
 			select(IDC_PROP_ANGULAR_BASIS, int(Options::AngularBasis::Spherical));
 			presetBasis = true;
-			select(IDC_PROP_UNIT, 0);
+			select(IDC_PROP_UNIT, water ? 1 : 0);
 			SetDlgItemInt(IDC_PROP_SPIN_A, 0);
 			SetDlgItemInt(IDC_PROP_SPIN_B, 0);
 			SetDlgItemText(IDC_PROP_MASSES, L"");
-			SetDlgItemText(IDC_PROP_XYZ, L"3\r\nCO2\r\nO 0 0 -1.16\r\nC 0 0 0\r\nO 0 0 1.16");
-			SetDlgItemText(IDC_PROP_WINDOW, L"1900, 6600");
-			irOptions = HartreeFock::CO2CellPreset();
-			irOptions.co2Grid = true;
+			SetDlgItemText(IDC_PROP_XYZ, water ? L"3\r\nH2O\r\nO 0 0 0\r\nH 1.4 1.1 0\r\nH -1.4 1.1 0" :
+				L"3\r\nCO2\r\nO 0 0 -1.16\r\nC 0 0 0\r\nO 0 0 1.16");
+			SetDlgItemText(IDC_PROP_WINDOW, water ? L"1200, 2000" : L"1900, 6600");
+			irOptions = water ? HartreeFock::WaterCellPreset() : HartreeFock::CO2CellPreset();
+			irOptions.waterGrid = water;
+			irOptions.co2Grid = !water;
 			irOptions.correctionBasis = BasisSets::augVDZIndex;
 			const auto directory = presetDirectory();
 			std::error_code ec;
@@ -983,37 +1080,48 @@ namespace {
 				irOptions.correctionPath = (directory / L"delta.field").u8string();
 			}
 			applyInfrared(true);
-			SetDlgItemText(IDC_PROP_STATUS, L"CO2 preset loaded. Use Calculate to update the results.");
+			SetDlgItemText(IDC_PROP_STATUS, water ? L"H2O preset loaded. Use Calculate to update the results." :
+				L"CO2 preset loaded. Use Calculate to update the results.");
+		}
+
+		void selectCollisionRotor()
+		{
+			if (!irOptions.enabled || !irOptions.molecularStateWidths || task() == Task::RadialIR) return;
+			if (task() == Task::AnharmonicIR) anharmonic.method = AnharmonicMethod::VCI;
+			CheckDlgButton(IDC_PROP_ROTATE, BST_CHECKED);
 		}
 
 		void editInfrared()
 		{
 			const bool anh = task() == Task::AnharmonicIR;
-			const bool newGrid = !irOptions.co2Grid;
+			const int previousGrid = gridModes();
 			const bool newMixture = !irOptions.enabled || !irOptions.naturalCO2;
-			if (!EditInfraredOptions(this, irOptions, anh && methods[methodIndex()] == Method::MP2, task())) return;
-			if (!irOptions.co2Grid) presetBasis = false;
-			const bool needVCI = anh && irOptions.enabled && (irOptions.naturalCO2 || irOptions.co2StateWidths);
+			if (!EditInfraredOptions(this, irOptions, anh && methods[methodIndex()] == Method::MP2, task(),
+				irOptions.waterGrid || waterInput())) return;
+			if (!gridModes()) presetBasis = false;
+			selectCollisionRotor();
+			const bool needVCI = anh && irOptions.enabled &&
+				(irOptions.naturalCO2 || irOptions.co2StateWidths || irOptions.waterStateWidths);
 			if (needVCI) CheckDlgButton(IDC_PROP_ROTATE, BST_CHECKED);
-			applyInfrared((newGrid && irOptions.co2Grid) ||
+			applyInfrared((gridModes() && previousGrid != gridModes()) ||
 				(needVCI && ((newMixture && irOptions.naturalCO2) || anharmonic.method != AnharmonicMethod::VCI)));
 		}
 
-		void applyInfrared(bool useCO2Defaults)
+		void applyInfrared(bool useDefaults)
 		{
 			updateBasis();
-			if (irOptions.co2Grid) {
+			if (gridModes()) {
 				CheckDlgButton(IDC_PROP_SCALAR, BST_UNCHECKED);
 				select(IDC_PROP_SCF, 1);
 				fillDipoles(DipoleChoice::Relaxed);
 				derivativeDefaults();
 			}
-			if (useCO2Defaults) {
+			if (useDefaults) {
 				forceField.modes.clear();
 				anharmonic.method = AnharmonicMethod::VCI;
-				anharmonic.basisQuanta = 8;
-				anharmonic.maxQuanta = 6;
-				anharmonic.populatedQuanta = 3;
+				anharmonic.basisQuanta = irOptions.waterGrid ? 10 : 8;
+				anharmonic.maxQuanta = irOptions.waterGrid ? 5 : 6;
+				anharmonic.populatedQuanta = irOptions.waterGrid ? 2 : 3;
 				anharmonic.maxStates = 0;
 				anharmonic.algorithm = CISAlgorithm::Automatic;
 				CheckDlgButton(IDC_PROP_ROTATE, BST_CHECKED);
@@ -1031,7 +1139,8 @@ namespace {
 			for (int id : { IDC_PROP_LOWER, IDC_PROP_UPPER, IDC_PROP_QUANTA, IDC_PROP_SPIN_WEIGHTS,
 					IDC_PROP_DIPOLE_MODEL, IDC_PROP_FIELD_STEP, IDC_PROP_IR_UNITS,
 					IDC_PROP_ROTOR_MODEL, IDC_PROP_RADIAL_MODEL, IDC_PROP_ANH_MODEL, IDC_PROP_CIS_SOLVER,
-					IDC_PROP_RADIAL_SOLVER, IDC_PROP_ANGULAR_BASIS, IDC_PROP_IR_OPTIONS, IDC_PROP_CO2_PRESET })
+					IDC_PROP_RADIAL_SOLVER, IDC_PROP_ANGULAR_BASIS, IDC_PROP_IR_OPTIONS, IDC_PROP_CO2_PRESET,
+					IDC_PROP_H2O_PRESET })
 				GetDlgItem(id)->EnableWindow(!busy);
 			GetDlgItem(IDOK)->EnableWindow(!busy);
 			CheckDlgButton(IDC_PROP_SHOW_MAIN, document.ShowingPropertyChart(saved) ? BST_CHECKED : BST_UNCHECKED);
@@ -1105,9 +1214,11 @@ namespace {
 			visible(IDC_PROP_BAND_HELP, (pair || ir) && t != Task::RadialIR);
 			for (int id : { IDC_PROP_POP_LABEL, IDC_PROP_POPULATIONS }) visible(id, soc);
 			GetDlgItem(IDC_PROP_POPULATIONS)->EnableWindow(soc);
-			for (int id : { IDC_PROP_WEIGHTS_LABEL, IDC_PROP_SPIN_WEIGHTS }) visible(id, ir && !anh);
+			const bool molecularVCI = anh && !gridModes() && irOptions.enabled && irOptions.molecularWidths &&
+				anharmonic.method == AnharmonicMethod::VCI;
+			for (int id : { IDC_PROP_WEIGHTS_LABEL, IDC_PROP_SPIN_WEIGHTS }) visible(id, ir && (!anh || molecularVCI));
 			GetDlgItem(IDC_PROP_SPIN_WEIGHTS)->EnableWindow(t == Task::RadialIR ||
-				(regular && checked(IDC_PROP_ROTATE)));
+				((regular || molecularVCI) && checked(IDC_PROP_ROTATE)));
 			rotationControl();
 			for (int id : { IDC_PROP_GRID_LABEL, IDC_PROP_RANGE }) visible(id, radial);
 			visible(IDC_PROP_MODEL_HELP, !radial);
@@ -1121,7 +1232,7 @@ namespace {
 			GetDlgItem(IDC_PROP_MIX)->EnableWindow(t == Task::Relaxation);
 			const bool gasTask = infraredTask(t), gas = gasTask && irOptions.enabled;
 			GetDlgItem(IDC_PROP_IR_OPTIONS)->EnableWindow(gasTask);
-			SetDlgItemText(IDC_PROP_IR_OPTIONS, gas || irOptions.co2Grid ? L"&IR options (on)..." : L"&IR options...");
+			SetDlgItemText(IDC_PROP_IR_OPTIONS, gas || gridModes() ? L"&IR options (on)..." : L"&IR options...");
 			for (int id : { IDC_PROP_PROFILE, IDC_PROP_FWHM_LABEL, IDC_PROP_WIDTH, IDC_PROP_AXIS,
 				IDC_PROP_T_LABEL, IDC_PROP_TEMP }) visible(id, !gas);
 			visible(IDC_PROP_IR_UNITS, ir && !gas);
@@ -1135,21 +1246,28 @@ namespace {
 					irOptions.signal == HartreeFock::InfraredSignal::Absorbance ? L"Absorbance" : L"Absorbed fraction",
 					irOptions.temperatureK, irOptions.pressureBar, irOptions.lengthMm);
 				SetDlgItemText(IDC_PROP_GAS_SUMMARY, summary);
-				if (irOptions.co2StateWidths)
+				if (irOptions.molecularWidths) {
+					summary = irOptions.molecularStateWidths ? L"Molecular state widths" : L"Molecular capture width";
+					if (irOptions.molecularLineMixing) summary += L" + line mixing";
+				} else if (irOptions.waterStateWidths)
+					summary = irOptions.waterLineMixing ? L"H2O state widths + line mixing" : L"H2O state widths";
+				else if (irOptions.co2StateWidths)
 					summary = irOptions.co2LineMixing ? L"J-dependent widths + line mixing" : L"J-dependent widths";
 				else summary.Format(L"Gas cell   |   HWHM %.5g cm^-1/atm", irOptions.hwhmCmPerAtm);
 				if (irOptions.co2InNitrogen) summary += L" (N2)";
 				SetDlgItemText(IDC_PROP_GAS_WIDTH, summary);
 			}
-			if (irOptions.co2Grid) {
+			if (gridModes()) {
 				for (int id : { IDC_PROP_GRAD, IDC_PROP_HESS, IDC_PROP_DIPOLE, IDC_PROP_DIPOLE_MODEL,
 					IDC_PROP_STEP, IDC_PROP_EXTRAP, IDC_PROP_SCALAR, IDC_PROP_SCF })
 					GetDlgItem(id)->EnableWindow(FALSE);
-				CString grid = L"CO2 grid   |   MP2";
+				CString grid = irOptions.waterGrid ? L"H2O grid   |   MP2" : L"CO2 grid   |   MP2";
 				if (savedFields()) {
-					GetDlgItem(IDC_PROP_BASIS)->EnableWindow(FALSE);
-					GetDlgItem(IDC_PROP_ANGULAR_BASIS)->EnableWindow(FALSE);
-					grid = irOptions.correctionPath.empty() ? L"Saved MP2 field" : L"Saved MP2 + CCSD(T) correction fields";
+					const bool collisions = gas && irOptions.molecularWidths;
+					GetDlgItem(IDC_PROP_BASIS)->EnableWindow(collisions);
+					GetDlgItem(IDC_PROP_ANGULAR_BASIS)->EnableWindow(collisions);
+					grid = collisions ? L"Saved optics. Basis applies to collisions." :
+						irOptions.correctionPath.empty() ? L"Saved MP2 field" : L"Saved MP2 + CCSD(T) correction fields";
 				} else if (BasisSets::valid(irOptions.correctionBasis)) {
 					grid += L" + CCSD(T) / ";
 					grid += BasisSets::catalog[irOptions.correctionBasis].name;
@@ -1297,7 +1415,7 @@ namespace {
 			if (task() == Task::RadialIR || task() == Task::RadialEmission)
 				text = radialPreview();
 			else if (task() == Task::AnharmonicIR && anharmonic.method == AnharmonicMethod::VCI) {
-				int modes = irOptions.co2Grid ? 4 : int(forceField.modes.size());
+				int modes = gridModes() ? gridModes() : int(forceField.modes.size());
 				text = L"VCI preview    ";
 				// For automatic mode selection the new equilibrium can change
 				// dimensionality. Only the saved field has a known mode count.
@@ -1356,7 +1474,9 @@ namespace {
 			d.resolveRotation = (harmonic || anh) && (t == task() ?
 				GetDlgItem(IDC_PROP_ROTATE)->IsWindowEnabled() && checked(IDC_PROP_ROTATE) : saved->display.resolveRotation);
 			if (harmonic) d.rotor = t == task() ? rotor : saved->display.rotor;
-			if (harmonic && d.resolveRotation) {
+			if (infraredTask(t)) d.infrared = t == task() ? irOptions : saved->display.infrared;
+			if (d.resolveRotation && (harmonic || (anh && d.infrared.enabled && d.infrared.molecularWidths &&
+				!d.infrared.co2Grid && !d.infrared.waterGrid))) {
 				if (t == task()) readSpinWeights(d);
 				else {
 					d.evenSpinWeight = saved->display.evenSpinWeight;
@@ -1370,8 +1490,24 @@ namespace {
 				d.rangeEV = Spectral::SpectrumRange{ range[0], range[1] }.toEV(Spectral::SpectrumUnit::InverseCentimeter);
 			}
 			if (infraredTask(t)) {
-				d.infrared = t == task() ? irOptions : saved->display.infrared;
 				if (d.infrared.enabled) {
+					if (d.infrared.molecularStateWidths && t != Task::RadialIR) {
+						if (!d.resolveRotation || (anh && (d.anharmonic.method != AnharmonicMethod::VCI ||
+							(t == task() && !allModesSelected()))))
+							throw std::invalid_argument("Molecular state widths require Resolve rotation. "
+								"For anharmonic IR, select VCI and all modes.");
+						auto model = d.rotor;
+						model.maxLowerJ.reset();
+						if (model.custom())
+							throw std::invalid_argument("Molecular state widths require the calculated rigid rotor. "
+								"Clear the custom rotor settings. The maximum lower J can be retained.");
+					}
+					if (d.infrared.waterStateWidths &&
+						(!anh || !d.infrared.waterGrid || !d.resolveRotation ||
+						 d.anharmonic.method != AnharmonicMethod::VCI ||
+						 (t == task() && !forceField.modes.empty() && forceField.modes != std::vector<int>{ 0, 1, 2 })))
+						throw std::invalid_argument("State-dependent H2O widths require the symmetric water grid, "
+							"all three modes, VCI and Resolve rotation.");
 					if ((d.infrared.naturalCO2 || d.infrared.co2StateWidths) &&
 						(!anh || !d.resolveRotation || d.anharmonic.method != AnharmonicMethod::VCI))
 						throw std::invalid_argument("Natural CO2 or J-dependent widths require VCI and Resolve rotation.");
@@ -1483,7 +1619,7 @@ namespace {
 					j.upperLevels = display.upperLevels.value();
 				}
 			}
-			ConfigureInfraredJob(j, display.infrared, document);
+			ConfigureInfraredJob(j, display.infrared, document, index(IDC_PROP_BASIS), diffuseLayers());
 			return j;
 		}
 
@@ -1500,6 +1636,8 @@ namespace {
 				msg.Format(L"Calculating derivatives at %zu geometries...", 1 + displaced*(r.extrapolate ? 2 : 1));
 			else if (j.co2Grid && !j.co2Grid->fieldPath.empty())
 				msg = L"Reading saved CO2 fields and computing the spectrum...";
+			else if (j.waterGrid && !j.waterGrid->fieldPath.empty())
+				msg = L"Reading saved H2O fields and computing the spectrum...";
 			else if (j.task == Task::AnharmonicIR)
 				msg = L"Optimizing and sampling the anharmonic force field...";
 			else if (j.task == Task::Infrared || j.task == Task::Relaxation || j.task == Task::Optimize || phosphorescence(j.task))
@@ -1657,7 +1795,11 @@ namespace {
 			case Task::AnharmonicIR:
 				spectrum = display.anharmonic.method == AnharmonicMethod::VCI ?
 					L"Anharmonic IR (VCI)" : L"Anharmonic IR (VPT2)";
-				if (display.resolveRotation) spectrum += L"  |  CO2 rotation";
+				if (display.resolveRotation) {
+					if (display.infrared.enabled && display.infrared.molecularWidths) spectrum += L"  |  Rotation";
+					else spectrum += HartreeFock::SupportsWaterRotation(result.raw->geometry) ?
+						L"  |  H2O rotation" : L"  |  CO2 rotation";
+				}
 				if (output.anharmonic && output.anharmonic->levels.size() < size_t(output.anharmonic->basis.rows()))
 					spectrum.AppendFormat(L"  |  Lowest %zu levels", output.anharmonic->levels.size());
 				break;
@@ -1821,6 +1963,7 @@ namespace {
 			auto xyz = buffer.str();
 			if (xyz.compare(0, 3, "\xef\xbb\xbf") == 0) xyz.erase(0, 3);
 			SetDlgItemText(IDC_PROP_XYZ, multiline(xyz));
+			checkGridMolecule();
 			rotor = {};
 			forceField.modes.clear();
 			for (int id : { IDC_PROP_MASSES, IDC_PROP_ZEFF, IDC_PROP_SOURCE, IDC_PROP_POPULATIONS })
@@ -1873,11 +2016,16 @@ namespace {
 		{
 			const int id = LOWORD(w);
 			if (HIWORD(w) == CBN_SELCHANGE && (id == IDC_PROP_BASIS || id == IDC_PROP_ANGULAR_BASIS)) {
-				// An explicit basis choice ends the CO2 preset's Auto diffuse override.
+				// An explicit basis choice ends the preset's Auto diffuse override.
 				presetBasis = false;
 				updateBasis();
 				enable();
 			}
+			if (!worker.valid() && id == IDC_PROP_XYZ && HIWORD(w) == EN_CHANGE) checkGridMolecule();
+			if (!worker.valid() && saved && irOptions.molecularWidths &&
+				((HIWORD(w) == EN_CHANGE && (id == IDC_PROP_XYZ || id == IDC_PROP_SPIN_A ||
+					id == IDC_PROP_SPIN_B || id == IDC_PROP_RANGE)) || (HIWORD(w) == CBN_SELCHANGE && id == IDC_PROP_UNIT)))
+				GetDlgItem(IDC_PROP_REPLOT)->EnableWindow(canReplot());
 			if (!worker.valid() && task() == Task::AnharmonicIR &&
 				((HIWORD(w) == CBN_SELCHANGE && (id == IDC_PROP_BASIS || id == IDC_PROP_ANGULAR_BASIS || id == IDC_PROP_UNIT)) ||
 				(HIWORD(w) == EN_CHANGE && (id == IDC_PROP_XYZ || id == IDC_PROP_MASSES ||
@@ -1905,13 +2053,14 @@ namespace {
 			if (HIWORD(w) == BN_CLICKED && !worker.valid()) {
 				try {
 					switch (id) {
-					case IDC_PROP_CO2_PRESET: co2Preset(); return TRUE;
+					case IDC_PROP_CO2_PRESET: infraredPreset(false); return TRUE;
+					case IDC_PROP_H2O_PRESET: infraredPreset(true); return TRUE;
 					case IDC_PROP_IR_OPTIONS: editInfrared(); return TRUE;
 					case IDC_PROP_ROTATE: enable(); return TRUE;
 					case IDC_PROP_APPROX: enable(); return TRUE;
 					case IDC_PROP_ANH_MODEL: {
 						AnharmonicDialog editor(forceField, anharmonic, methodIndex() != 0 || checked(IDC_PROP_SCALAR),
-							irOptions.co2Grid);
+							gridModes());
 						if (editor.DoModal() == IDOK) {
 							forceField = std::move(editor.field);
 							anharmonic = editor.options;
@@ -1940,6 +2089,7 @@ namespace {
 					case IDC_PROP_APPLY: {
 						const auto& m = saved->raw->geometry;
 						SetDlgItemText(IDC_PROP_XYZ, multiline(GeometryXYZ(m, unit())));
+						checkGridMolecule();
 						SetDlgItemInt(IDC_PROP_SPIN_A, m.alphaElectrons);
 						SetDlgItemInt(IDC_PROP_SPIN_B, m.betaElectrons);
 						return TRUE;

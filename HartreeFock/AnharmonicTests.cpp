@@ -67,6 +67,31 @@ namespace {
         }
     }
 
+    void higherOrders()
+    {
+        auto f=field({1000.});
+        f.higherPotential={{{0,0,0,0,0},.2},{{0,0,0,0,0,0},.1}};
+        AnharmonicOptions o;
+        require(std::abs(AnharmonicInfrared(f,o).levels[0].energyCm-500.)<1.e-9,
+                "VPT2 must truncate at fourth order");
+        o.method=AnharmonicMethod::VCI;
+        o.basisQuanta=16;
+        // Form q^5 and q^6 independently in a 23-state oscillator and
+        // diagonalize the leading 17 by 17 block (NumPy eigvalsh).
+        for(auto algorithm:{Spectral::CISAlgorithm::Dense,Spectral::CISAlgorithm::Davidson}) {
+            o.algorithm=algorithm;
+            o.maxStates=3;
+            const auto v=AnharmonicInfrared(f,o);
+            require(std::abs(v.levels.at(0).energyCm-500.186406879345)<1.e-7 &&
+                    std::abs(v.levels.at(2).energyCm-2504.60498665641)<1.e-7,
+                    "Quintic and sextic VCI energies");
+        }
+        f.higherPotential.front().modes.back()=1;
+        try { AnharmonicInfrared(f,o); }
+        catch(const std::invalid_argument&) { return; }
+        throw std::runtime_error("Accepted invalid VCI monomial");
+    }
+
     void electricalAnharmonicity()
     {
         // mu=(q1+.4 q1^3/6, .6 q1^2/2, .8 q1 q2), with no mechanical mixing.
@@ -469,6 +494,7 @@ namespace {
 void runAnharmonicTests()
 {
     harmonicAndThermal();
+    higherOrders();
     electricalAnharmonicity();
     oneMode();
     threeModeCombination();

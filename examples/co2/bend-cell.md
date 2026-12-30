@@ -6,6 +6,8 @@
 
 ## Reading the comparison
 
+The [general molecular calculation](generalized.md#bend-in-nitrogen) and [correlated moments](correlated.md#bend-in-nitrogen) repeat these three measurements with the same optical lines and detector response. This page uses the specialized CO₂ model.
+
 The vertical axis gives **100 × (1 − T)**, the percentage of incoming light absorbed. A reading of 50% means half the light gets through the cell. The lower plot has a shorter axis. Neither curve has been divided by its peak. In the [earlier NIST/EPA bend figure](collisions.md#why-the-bend-has-wings) a reading of 50% meant half of that spectrum's own largest sampled absorbance or calculated intensity density. The NIST record lacked the gas column needed for an absolute prediction.
 
 Each entry below gives **measured → calculated** mean absorption in percent. We integrated by trapezoids over the same irregular measurement points and divided by window width. The windows are fixed for every pressure and both calculations. They identify regions where branches overlap, so they cannot isolate a single branch's intensity.

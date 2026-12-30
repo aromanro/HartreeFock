@@ -84,7 +84,7 @@ the boundary regression. The other existing CTest groups use `--ci`, `--mrpt2`,
 | `hartreefock_structure` | `--structure` | Cartesian derivatives, relaxed MP2 vs finite fields, CCSD vs FCI dipoles and Jacobians, projected BFGS, trial rollback, corrected totals and two-surface LiH relaxation |
 | `hartreefock_large-basis` | `--large-basis` | Tilted CO with Cartesian aug-cc-pVTZ, tight and diffuse integral products and packed vs direct RHF contractions |
 | `hartreefock_soc` | `--soc` | Spin–orbit signs, singlet and triplet CIS parent solvers, unstable triplets, multiplet cutoffs, workspace limits, mixed strengths, Na splitting and scalar mass–velocity and Darwin terms |
-| `hartreefock_vibrations` | `--vibrations` | Normal modes, IR units, spin weights, [CO₂ collision widths and line mixing](HartreeFock/CO2CollisionTests.cpp), [effective rotor and Coriolis tests](HartreeFock/RotorModelTests.cpp), dense and iterative [DVR fits](HartreeFock/RadialFitTests.cpp), a 16,386-point oscillator, double-well parity, energy rescaling, radial cutoffs and Franck–Condon overlaps |
+| `hartreefock_vibrations` | `--vibrations` | Normal modes, IR units, spin weights, [H₂O state-dependent rotation and proton exchange](HartreeFock/WaterRotationTests.cpp), [H₂O collision rates and mixing](HartreeFock/WaterCollisionTests.cpp), [CO₂ collision widths and line mixing](HartreeFock/CO2CollisionTests.cpp), [effective rotor and Coriolis tests](HartreeFock/RotorModelTests.cpp), dense and iterative [DVR fits](HartreeFock/RadialFitTests.cpp), a 16,386-point oscillator, double-well parity, energy rescaling, radial cutoffs and Franck–Condon overlaps |
 | `hartreefock_anharmonic` | `--anharmonic` | [VPT2, VCI, resonances and hot bands](HartreeFock/AnharmonicTests.cpp), [force fields](HartreeFock/AnharmonicFieldTests.cpp) for water, HD⁺ and MP2 HeH⁺ |
 | `hartreefock_emission` | `--emission` | CIS phase and root following, excited totals and analytical gradients against numerical and independent references |
 | `hartreefock_properties` | `--properties` | Job dispatch, MP2 IR, unit changes, water IR and vibronic bands, hydrogen fluoride cutoffs and fitted line positions, LiH band maxima, mass changes and cancellation |
@@ -115,7 +115,7 @@ described in the [benchmark guide](tests/dl_benchmark/README.md#reproduce).
 
 ### Exercise the Windows dialogs
 
-After building the native x64 Release application, run the [six dialog
+After building the native x64 Release application, run the [eight dialog
 tests](tests/README.md#windows-dialogs) one at a time in an interactive Windows
 session. They share a private test profile. Keep Python assertions enabled.
 
@@ -127,6 +127,19 @@ ordinary plot settings. It uses the packaged fields to replot spectra with chang
 temperature, pressure, composition, broadening and line mixing. It also
 starts a fresh calculation and checks progress, cancellation and retention
 of the previous chart.
+
+Run `python -B tests/molecular_ir_smoke.py` to calculate hydrogen fluoride
+alone and in H₂, change the gas-cell settings and test recalculation of
+the partner response. The [molecular collision checks](MOLECULAR_COLLISIONS.md#checks)
+in `--vibrations` also exercise the numerical API without opening the app.
+
+Run `python -B tests/h2o_smoke.py` to check switching between the CO₂ and
+H₂O presets. The [water test](tests/h2o_smoke.py) uses the [packaged
+water fields](examples/h2o/README.md) to calculate a gas-cell spectrum
+and replot it with the ordinary IR controls. It switches [coupled
+rotation](examples/h2o/coupled.md) on and off, checks changes to the
+correction and clears the saved fields when the atom list changes.
+The fresh grid calculation uses MP2/STO-3G to keep the test small.
 
 Run `python -B tests/scan_smoke.py` to check recovery from a failed scan point, neutral NO with automatic populations, cancellation during a large integral calculation and replotting a saved Structure result afterwards. As with the other Windows smoke tests, you may pass the application path as the first argument.
 

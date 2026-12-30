@@ -81,12 +81,8 @@ namespace {
     {
         using Eigen::Index;
         const Index n=hf.numberOfOrbitals,o=hf.nrOccupiedLevels,v=n-o;
-        const double pairs=.5*n*(n+1.),ov=double(o)*v,table=pairs*n*o;
-        // The transpose needs a second half table. Later the table coexists
-        // with (ia|jb), spatial amplitudes, A+B and small AO work matrices.
-        const double peak=(std::max)(2.*table,table+3.*ov*ov)+16.*n*n;
-        if (sizeof(double)*peak>1024.*1024*1024)
-            throw std::length_error("MP2 dipole workspace exceeds 1 GiB");
+        const double pairs=.5*n*(n+1.);
+        MP2DipoleDetail::checkRestrictedWorkspace(double(n),double(o));
 
         const Index q=o*v;
         const auto& C=hf.C;
@@ -188,7 +184,17 @@ namespace {
     }
 }
 
-Eigen::Vector3d MP2DipoleDetail::selectiveDipole(RestrictedHartreeFock& hf)
+void MP2DipoleDetail::checkRestrictedWorkspace(double n,double o)
+{
+    const double table=.5*n*(n+1.)*n*o,ov=o*(n-o);
+    // The transpose needs a second half table. Later the table coexists
+    // with (ia|jb), spatial amplitudes, A+B and small AO work matrices.
+    const double peak=(std::max)(2.*table,table+3.*ov*ov)+16.*n*n;
+    if (sizeof(double)*peak>1024.*1024*1024)
+        throw std::length_error("Relaxed MP2 density workspace exceeds 1 GiB");
+}
+
+Eigen::Vector3d MP2DipoleDetail::selectiveDipole(RestrictedHartreeFock& hf,M* densityCorrection)
 {
     const SpinOrbitalSpace space(hf);
     const int n=hf.numberOfOrbitals;
@@ -199,7 +205,7 @@ Eigen::Vector3d MP2DipoleDetail::selectiveDipole(RestrictedHartreeFock& hf)
         throw std::invalid_argument("Invalid restricted MP2 dipole reference");
     M density,gradient,response;
     restrictedDerivatives(hf,density,gradient,response);
-    return relax(hf,{density,density},{gradient,gradient},std::move(response));
+    return relax(hf,{density,density},{gradient,gradient},std::move(response),densityCorrection);
 }
 
 Eigen::Vector3d AnalyticalMP2Dipole(HartreeFockAlgorithm& hf)

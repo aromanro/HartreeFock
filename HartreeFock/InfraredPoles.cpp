@@ -18,8 +18,8 @@ std::vector<InfraredPole> InfraredPoles(const std::vector<InfraredLine>& input,
         if(cancel && *cancel) throw std::runtime_error("IR measurement cancelled.");
         const auto& l=input[i];
         const double g=l.selfHwhmCmPerAtm==-1. ? p.lorentzHwhmCmPerAtm : l.selfHwhmCmPerAtm;
-        if(!(l.wavenumberCm>0. && l.massU>0. && l.strengthKmPerMol>=0. && g>=0. &&
-            l.transferFromPrevious>=0.) || !std::isfinite(l.wavenumberCm) || !std::isfinite(l.massU) ||
+        if(!(l.wavenumberCm>0. && l.massU>0. && l.strengthKmPerMol>=0. && g>=0.) ||
+            !std::isfinite(l.wavenumberCm) || !std::isfinite(l.massU) ||
             !std::isfinite(l.strengthKmPerMol) || !std::isfinite(g) || !std::isfinite(l.transferFromPrevious) ||
             !std::isfinite(p.pressureAtm*g) || !std::isfinite(p.pressureAtm*l.transferFromPrevious))
             throw std::invalid_argument("Check IR line position, integrated strength, mass and collision coefficients.");

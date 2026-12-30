@@ -65,7 +65,10 @@ __pycache__/
 /Release/*.nw
 /Release/sto?g.txt
 
-# Reference CO2 fields copied beside the desktop executable
+# Reference fields copied beside the desktop executable
+/x64/*/examples/h2o/*.field
+/Debug/examples/h2o/*.field
+/Release/examples/h2o/*.field
 /x64/*/examples/co2/spherical/*.field
 /Debug/examples/co2/spherical/*.field
 /Release/examples/co2/spherical/*.field

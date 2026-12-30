@@ -1,0 +1,36 @@
+H2-16O  mp2.field + delta.field  VCI(10)  initial/final quanta 2/5
+RHF/TDHF spherical aug-cc-pvtz.1.nw  AOs 92
+Corrected equilibrium O H H (bohr)
+                0                 0                 0
+ 1.43172812913704   1.1121478357265                 0
+-1.43172812913704   1.1121478357265                 0
+Mass (u) 18.01056468403, even/odd spin weights 1/3
+Collision equilibrium A B C (cm^-1) 27.1893894331494 14.5699472262153 9.48645263178921
+RHF dipole a b c (au)  2.77651572523283e-14     0.781931621869553 -2.26082388798282e-15
+RHF dipole magnitude (D) 1.98747194081754
+Composite dipole magnitude (D) 1.83944763584622
+RHF traceless quadrupole a b c (au, COM, half convention)
+     1.89535032269435  6.30851711913235e-14 -2.82258468667478e-15
+ 6.30851711913235e-14   -0.0951613664368134  4.24414852943829e-15
+-2.82258468667478e-15  4.24414852943829e-15     -1.80018895625754
+TDHF alpha(0) (au) 8.44703934213851
+Temperature (K) 294.2, pure water pressure (bar) 0.003013, path (mm) 14567.7, column (mol/cm^2) 0.000179437523803297
+Gaussian FWHM (cm^-1) 8, sampling (cm^-1) 1200 to 2000 by 1
+All VCI lines 165882, integrated strength (km/mol) 130.61007999057, max J 26
+Max change vs original composite positions (cm^-1) 1.81898940354586e-12, strengths (km/mol) 0
+Equilibrium optical phases, b-type 94066, a-type 71816, unassigned (width only) 0
+Unassigned strength (km/mol) 0
+
+RHF permanent dipole (au) 0.781931621869553
+C6 (au) dispersion 39.2995260022193, induction 10.3293279421661, orientation 133.748512746043
+Capture HWHM (cm^-1/atm) 0.0961602275243246
+All-line HWHM (cm^-1/atm) min 0.0997821185461851, strength-weighted mean 0.510300429696811, max 0.616994385745843
+Mixing links 126939, positive 126803, negative 136
+Mixed line centers and strengths preserved exactly after reordering
+
+Composite permanent dipole (au) 0.723694379629682
+C6 (au) dispersion 39.2995260022193, induction 8.84799588958376, orientation 98.1374240052224
+Capture HWHM (cm^-1/atm) 0.0891825973834778
+All-line HWHM (cm^-1/atm) min 0.0923438119999631, strength-weighted mean 0.450028712719545, max 0.539971141029729
+Mixing links 126697, positive 126564, negative 133
+Mixed line centers and strengths preserved exactly after reordering

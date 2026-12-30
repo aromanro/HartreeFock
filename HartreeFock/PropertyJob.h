@@ -3,6 +3,7 @@
 #include "Relativity.h"
 #include "Phosphorescence.h"
 #include "Anharmonic.h"
+#include "CollisionParameters.h"
 #include <array>
 #include <optional>
 
@@ -12,30 +13,49 @@ namespace HartreeFock {
     // Default keeps absorption for fixed-geometry SOC and photons for emission jobs.
     enum class Observation { Absorption, Photons, Power, Default };
     enum class RadialModel { DVR, Compare, Fitted };
-    // Gas-cell settings are display-only. The symmetric CO2 grid and optional
-    // correction instead determine the electronic calculation, copied into
-    // PropertyJob when starting a new job.
+    // Grids, corrections and molecular response are copied into PropertyJob.
+    // Only the thermodynamic and line-shape settings are display-only.
     enum class InfraredSignal { AbsorbedFraction, Transmission, Absorbance };
+    struct CollisionMomentSelection {
+        // Auto uses MP2 plus the optical grid's CC correction if present.
+        std::optional<CollisionMomentMethod> method;
+        int correctionBasis=-1; // catalog index for explicit Composite
+
+        bool operator==(const CollisionMomentSelection& other) const {
+            return method==other.method &&
+                (method!=CollisionMomentMethod::Composite || correctionBasis==other.correctionBasis);
+        }
+    };
     struct InfraredOptions {
         bool enabled = false, naturalCO2 = false, sincSquared = false;
-        bool co2SelfWidth = false;
+        bool co2SelfWidth = false, waterSelfWidth = false;
+        bool waterStateWidths = false, waterLineMixing = false;
         bool co2StateWidths = false, co2LineMixing = false, co2InNitrogen = false;
+        bool molecularWidths = false, molecularStateWidths = false, molecularLineMixing = false;
+        CollisionMomentSelection moments;
+        std::string partnerXYZ; // optional neutral balance gas, angstrom
+        double partnerEvenWeight=1., partnerOddWeight=1.; // J parity or C2 exchange
         InfraredSignal signal = InfraredSignal::AbsorbedFraction;
         double temperatureK = 296.75, pressureBar = 1.02, moleFraction = 1.;
         double lengthMm = 30.28, hwhmCmPerAtm = .056154633623578414;
         double resolutionCm = 1., sampleStepCm = .1;
         bool co2Grid = false;
+        bool waterGrid = false;
+        bool waterCoupling = false; // resolve low H2O bands with a coupled rotor on replot
         int correctionBasis = -1; // GUI basis catalog entry, negative for MP2 alone
         std::string fieldPath, correctionPath; // UTF-8, empty for an electronic calculation
     };
     double CO2SelfWidth(double temperatureK);
+    double WaterSelfWidth(double temperatureK);
     InfraredOptions CO2CellPreset();
+    InfraredOptions WaterCellPreset();
     void ValidateInfraredOptions(const InfraredOptions&);
-    struct CO2GridOptions {
+    struct SymmetricGridOptions {
         std::optional<Chemistry::Basis> correction;
         std::string correctionName;
         std::string fieldPath, correctionPath;
     };
+    using CO2GridOptions = SymmetricGridOptions; // existing numerical clients
     struct PropertyJob {
         PropertyTask task = PropertyTask::Derivatives;
         SurfaceSpec surface;
@@ -48,7 +68,13 @@ namespace HartreeFock {
         int levels = 3, populatedLevels = 1, maxJ = 10;
         int upperLevels = 0; // zero keeps the original equal radial level counts
         ForceFieldOptions forceField;
-        std::optional<CO2GridOptions> co2Grid;
+        std::optional<SymmetricGridOptions> co2Grid, waterGrid;
+        bool molecularCollisions = false;
+        CollisionMomentSelection moments;
+        std::optional<Chemistry::Basis> momentCorrection; // owned across asynchronous calculations
+        std::string molecularBasisName, momentCorrectionName;
+        std::string partnerXYZ;
+        std::optional<Chemistry::Basis> partnerBasis;
         int jobs = 0; // 0 selects a worker count from CPU and memory availability
     };
 
@@ -65,6 +91,10 @@ namespace HartreeFock {
         std::optional<PhosphorescenceResult> phosphorescence;
         std::optional<AnharmonicField> forceField;
         std::optional<NormalModes> co2Modes;
+        std::optional<NormalModes> waterModes;
+        std::optional<CollisionParameters> molecularParameters, partnerParameters;
+        std::optional<Systems::Molecule> partnerGeometry;
+        double waterEnergy=0., waterDipole=0.;
         double mp2RadiusBohr = 0.;
         std::string archiveDescription;
     };

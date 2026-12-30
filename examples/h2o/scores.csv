@@ -1,0 +1,5 @@
+band,model,scale,samples,rmse_pp,mae_pp,measured_area_cm_inv,predicted_area_cm_inv,measured_peak_cm_inv,predicted_peak_cm_inv,measured_peak_pct,predicted_peak_pct,predicted_at_measured_peak_pct
+bend,mp2,absorbed,801,3.066096,2.067314,39.638152,38.22105,1508,1681,18.811781,18.747704,8.820827
+bend,composite,absorbed,801,2.157449,1.537602,39.638152,37.075399,1508,1697,18.811781,18.333554,10.894749
+stretch,mp2,peak_normalized,175,25.265131,18.532404,173.091877,86.504138,3750,3782,100.0,100.0,23.375503
+stretch,composite,peak_normalized,175,21.520083,16.484106,173.091877,97.684338,3750,3742,100.0,100.0,49.694128

@@ -1,0 +1,4 @@
+band,model,scale,samples,rmse_pp,mae_pp,measured_area_cm_inv,predicted_area_cm_inv,measured_peak_cm_inv,predicted_peak_cm_inv,measured_peak_pct,predicted_peak_pct,predicted_at_measured_peak_pct,change_from,change_rms_pp,change_mae_pp,change_area_cm_inv,max_abs_change_pp,signed_change_at_max_pp,max_abs_change_cm_inv
+bend,capture,absorbed,801,4.058563,2.803667,39.638152,18.175271,1508,1697,18.811781,8.110422,5.200669,,,,,,,
+bend,state,absorbed,801,2.156105,1.537526,39.638152,37.107083,1508,1697,18.811781,18.326313,10.901565,capture,3.2341162583394136,2.363906807716941,18.931811919553677,10.215891002565547,10.215891002565547,1697
+bend,mixed,absorbed,801,2.157449,1.537602,39.638152,37.075399,1508,1697,18.811781,18.333554,10.894749,state,0.015353955558701173,0.00633873990235602,-0.03168395643087285,0.1212825591459965,-0.1212825591459965,1826

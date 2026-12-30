@@ -3,6 +3,7 @@
 #include "HartreeFockEigenABI.h"
 #include "ElectronicSpectrum.h"
 #include "EnergySurface.h"
+#include <complex>
 #include <map>
 #include <optional>
 
@@ -13,6 +14,8 @@ namespace HartreeFock {
 
     enum class Rotor { Atom, Linear, Spherical, Prolate, Oblate, Asymmetric };
     enum class IRIntensityUnit { Relative, KmPerMol };
+    // VCI transitions need not correspond to a single harmonic displacement.
+    enum class LinearPolarization { Displacement, TransitionDipole };
 
     // d(mu)/dQ is in e/sqrt(m_e). The integrated harmonic intensity is
     // pi N_A r_e / 3 times its squared norm in m/mol, with r_e the classical
@@ -54,7 +57,66 @@ namespace HartreeFock {
         int exchangeParity = 0; // lower state +1 even/symmetric, -1 odd/antisymmetric, 0 unassigned
         int upperParity = 0; // linear |l|=1 only, +1 e (P/R), -1 f (Q)
         int lowerK = 0, upperK = 0; // signed axial projections for the Coriolis model
+        // Unit transition dipole amplitude in the rotor eigenvector phases.
+        // For linear bends a single complex component represents both signs of l.
+        std::complex<double> opticalAmplitude{};
+        // Sign of a coupled H2O amplitude relative to its uncoupled
+        // parent in the same eigenvector phases. Zero means widths only.
+        int parentPhase = 1;
     };
+
+    struct MultipoleJump {
+        int J, sublevel; // target state
+        double gapCm, probability; // target minus source energy, |amplitude|^2
+        std::complex<double> amplitude;
+    };
+    struct MultipoleLevel {
+        int J, sublevel;
+        double energyCm;
+        std::vector<MultipoleJump> jumps;
+        int exchangeParity = 0;
+    };
+
+    // Components are in the equilibrium a,b,c principal frame. Rank 1 uses
+    // the dipole, rank 2 the traceless quadrupole Theta=(3rr'-r^2 I)/2.
+    // Unit normalization uses |mu| or sqrt(2 Theta:Theta/3). Sources are
+    // indexed by J (linear) or J*J+sublevel (tops) as in RotationalBands.
+    // Sources stop at maxJ (up to 100000 linear, 99 tops). Targets
+    // extend through maxJ+rank. The table includes elastic
+    // jumps. There are no thermal populations or spin weights here.
+    // A zero moment yields empty jump lists. Linear moments use their
+    // axial components. linearL selects a bending ladder, with empty
+    // entries for J < |l| to retain the same state indexing.
+    std::vector<MultipoleLevel> MultipoleLadder(const NormalModes& m,
+        const Eigen::Vector3d& dipolePrincipal, const Eigen::Matrix3d& quadrupolePrincipal,
+        int rank, int maxJ, const std::atomic_bool* cancel = nullptr, int linearL = 0);
+    // Same P/Q/R optical branch before and after transfer on both legs.
+    double MultipoleRecoupling(int lowerJ, int upperJ, int step, int rank);
+
+    struct RotorJump {
+        int J, Ka, Kc; // target state
+        double gapCm, probability; // target minus source energy, unit-dipole line strength
+        double amplitude; // signed, probability = amplitude^2
+    };
+    struct RotorLevel {
+        int J, Ka, Kc, exchangeParity;
+        double energyCm;
+        std::vector<RotorJump> jumps;
+    };
+    // Rigid asymmetric rotor with a unit permanent dipole on the H-exchange
+    // axis (a=0 or b=1). Sources through maxJ (0..96) are indexed by
+    // J*J + J + Ka - Kc. Targets include maxJ+1. Probabilities are summed
+    // over lab polarizations and final M, averaged over initial M, and
+    // sum to one per source. They contain no thermal or spin weights.
+    // Both dipoles use the same b,c,a body frame and real rotor phases.
+    // The b amplitude is real. For a, a common factor i has been removed.
+    std::vector<RotorLevel> WaterDipoleLadder(const Eigen::Vector3d& abc, int exchangeAxis,
+        int maxJ, const std::atomic_bool* cancel = nullptr);
+
+    // Overlap of two unit-normalized rank-one optical tensors after
+    // dipole transfer on each leg. Both optical J values change by the
+    // same step (0 or +1). The collision normalization is symmetric.
+    double DipoleRecoupling(int lowerJ, int upperJ, int step);
 
     struct RotorState {
         // Linear (0,B,B) or principal (A,B,C) in cm^-1. An absent lower
@@ -96,7 +158,8 @@ namespace HartreeFock {
     // through that J without either thermal weight cutoff.
     std::vector<RotationalLine> RotationalBands(const NormalModes& modes, double temperatureK,
         const std::atomic_bool* cancel = nullptr, double evenSpinWeight = 1., double oddSpinWeight = 1.,
-        IRIntensityUnit unit = IRIntensityUnit::Relative, const RotorModel& model = {});
+        IRIntensityUnit unit = IRIntensityUnit::Relative, const RotorModel& model = {},
+        LinearPolarization polarization = LinearPolarization::Displacement);
 
     // Negative temperature selects unresolved fundamentals. For resolved bands
     // use Kelvin and equal spin weights. The default rotor is rigid.

@@ -26,3 +26,15 @@
 #define IDC_IR_STATE_WIDTHS        5525
 #define IDC_IR_LINE_MIXING         5526
 #define IDC_IR_NITROGEN            5527
+#define IDC_IR_CELL_HINT           5528
+#define IDC_IR_GRID_GROUP          5529
+#define IDC_IR_MOLECULAR           5530
+#define IDC_IR_MOLECULAR_STATE     5531
+#define IDC_IR_MOLECULAR_MIXING    5532
+#define IDC_IR_PARTNER_XYZ         5533
+#define IDC_IR_MOLECULAR_HINT      5534
+#define IDC_IR_PARTNER_EVEN        5535
+#define IDC_IR_PARTNER_ODD         5536
+#define IDC_IR_MOMENT_METHOD       5537
+#define IDC_IR_MOMENT_BASIS        5538
+#define IDC_IR_WATER_COUPLING      5539

@@ -29,6 +29,12 @@ add_library(hartreefock_numerics STATIC
   LinearRovibrational.cpp
   InfraredMeasurement.cpp
   CO2Collisions.cpp
+  WaterField.cpp
+  WaterRotation.cpp
+  WaterCoupling.cpp
+  WaterCollisions.cpp
+  CollisionParameters.cpp
+  MolecularCollisions.cpp
   InfraredPoles.cpp
   SurfaceJobs.cpp
   IsotopicField.cpp
@@ -150,6 +156,11 @@ if(BUILD_TESTING)
     LinearRovibrationalTests.cpp
     InfraredMeasurementTests.cpp
     CO2CollisionTests.cpp
+    WaterRotationTests.cpp
+    WaterCollisionTests.cpp
+    CollisionParameterTests.cpp
+    MolecularCollisionTests.cpp
+    MultipoleRotorTests.cpp
     IsotopicFieldTests.cpp
     RadialFitTests.cpp
     AnharmonicTests.cpp

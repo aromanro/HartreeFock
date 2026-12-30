@@ -21,6 +21,10 @@ namespace HartreeFock {
         std::vector<int> modes;
         Eigen::VectorXd frequenciesCm;
         Eigen::MatrixXd cubicCm, quarticCm; // (i,jk), (ij,kl) in cm^-1
+        // Optional VCI terms. Each sorted monomial is stored once with
+        // its Taylor factorials already included, in dimensionless q.
+        struct PotentialTerm { std::vector<int> modes; double coefficientCm; };
+        std::vector<PotentialTerm> higherPotential;
         Eigen::MatrixXd dipole1, dipole2, dipole3; // (xyz,i), (xyz,ij), (xyz,ijk) in au
         Eigen::Vector3d rotationalCm = Eigen::Vector3d::Zero();
         std::array<Eigen::MatrixXd,3> coriolis; // antisymmetric zeta in the principal frame
@@ -66,7 +70,8 @@ namespace HartreeFock {
         double firstExcludedCm = 0.; // above ground, zero for a complete solve
     };
 
-    // Both solvers use the same local quartic potential and cubic dipole.
+    // Both use the cubic dipole. VPT2 uses the potential through fourth
+    // order, VCI also includes any fifth and sixth degree terms.
     // Absolute line strengths use the harmonic IRKmPerMolFactor as well.
     AnharmonicSpectrum AnharmonicInfrared(const AnharmonicField&,
         const AnharmonicOptions& options = {}, double temperatureK = 0.,

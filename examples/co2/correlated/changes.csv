@@ -1,0 +1,37 @@
+region,case,samples,model,reference,rms_change_pp,largest_signed_change_pp,at_cm_inv
+Combination bands,pure,1452,general_mixed,special_mixed,1.8783257120828591,4.7612362064,3624.301308
+Combination bands,pure,1452,mp2_mixed,special_mixed,0.025238777857373246,-0.24589147380000842,3712.769455
+Combination bands,pure,1452,composite_mixed,special_mixed,0.2961048034379781,0.8041606326000039,3721.447529
+Combination bands,pure,1452,composite_mixed,general_mixed,1.5832311981639142,-4.013391686599999,3624.301308
+Combination bands,pure,1452,composite_mixed,mp2_mixed,0.30013719362612523,0.7673570003999985,3628.399288
+Combination bands,pure,1452,mp2_mixed,general_mp2_Q,6.561435929221406e-08,-1.6789999945920897e-07,3628.399288
+Asymmetric stretch,pure,995,general_mixed,special_mixed,1.0290942841932589,4.090750265999999,2265.941623
+Asymmetric stretch,pure,995,mp2_mixed,special_mixed,0.04679581817020278,-0.2097070554999969,2264.495277
+Asymmetric stretch,pure,995,composite_mixed,special_mixed,0.12944799605687102,0.5497461494999967,2266.18268
+Asymmetric stretch,pure,995,composite_mixed,general_mixed,0.9012319889863842,-3.5432107392999956,2265.941623
+Asymmetric stretch,pure,995,composite_mixed,mp2_mixed,0.16888494730010364,0.6444525222999986,2265.941623
+Asymmetric stretch,pure,995,mp2_mixed,general_mp2_Q,3.684773382820804e-08,-1.400000004814217e-07,2265.941623
+Weak bands near 2 µm,pure,3319,general_mixed,special_mixed,0.031230976887746877,0.2605427441000008,4970.367055
+Weak bands near 2 µm,pure,3319,mp2_mixed,special_mixed,0.0005049348693819478,-0.009935793500004397,4984.348397
+Weak bands near 2 µm,pure,3319,composite_mixed,special_mixed,0.004669529841089246,0.03951381860000103,4994.23176
+Weak bands near 2 µm,pure,3319,composite_mixed,general_mixed,0.026593971832410447,-0.22161456670000135,4970.367055
+Weak bands near 2 µm,pure,3319,composite_mixed,mp2_mixed,0.00472531463829539,0.039904393200007604,4994.23176
+Weak bands near 2 µm,pure,3319,mp2_mixed,general_mp2_Q,1.0237242436133655e-09,-8.700007381179375e-09,4994.23176
+Cell 2    /    213 K    /    0.1976 atm    /    4.97 m,2,71,general_mixed,special_mixed,0.10570394332931925,0.36477912999999806,667.5
+Cell 2    /    213 K    /    0.1976 atm    /    4.97 m,2,71,mp2_mixed,special_mixed,0.1264352644567613,0.45816016199999865,667.5
+Cell 2    /    213 K    /    0.1976 atm    /    4.97 m,2,71,composite_mixed,special_mixed,0.10166390370696916,0.3969952880000016,667.5
+Cell 2    /    213 K    /    0.1976 atm    /    4.97 m,2,71,composite_mixed,general_mixed,0.03651844540411218,0.08558243999999826,675.0
+Cell 2    /    213 K    /    0.1976 atm    /    4.97 m,2,71,composite_mixed,mp2_mixed,0.06978413349056914,-0.1609244480000105,677.5
+Cell 2    /    213 K    /    0.1976 atm    /    4.97 m,2,71,mp2_mixed,general_mp2_Q,3.0290378977956815e-08,7.000000579182597e-08,677.5
+Cell 11    /    293 K    /    0.01 atm    /    48.74 m,11,70,general_mixed,special_mixed,0.02312613988743957,-0.06604317399999671,670.0
+Cell 11    /    293 K    /    0.01 atm    /    48.74 m,11,70,mp2_mixed,special_mixed,0.04061816261891544,0.12413619600000203,672.0
+Cell 11    /    293 K    /    0.01 atm    /    48.74 m,11,70,composite_mixed,special_mixed,0.02075450804912126,0.06404511099999954,667.5
+Cell 11    /    293 K    /    0.01 atm    /    48.74 m,11,70,composite_mixed,general_mixed,0.016343730924332257,0.06322740299999907,671.0
+Cell 11    /    293 K    /    0.01 atm    /    48.74 m,11,70,composite_mixed,mp2_mixed,0.030472213500632984,-0.11739099299999944,671.0
+Cell 11    /    293 K    /    0.01 atm    /    48.74 m,11,70,mp2_mixed,general_mp2_Q,1.3239011082229155e-08,5.0999993117528675e-08,671.0
+Cell 7    /    293 K    /    1.003 atm    /    48.74 m,7,71,general_mixed,special_mixed,0.08544852467263632,0.19430902299999997,725.0
+Cell 7    /    293 K    /    1.003 atm    /    48.74 m,7,71,mp2_mixed,special_mixed,0.08208773769462074,0.2807245479999998,727.0
+Cell 7    /    293 K    /    1.003 atm    /    48.74 m,7,71,composite_mixed,special_mixed,0.06737365765433946,0.21170193700000006,725.0
+Cell 7    /    293 K    /    1.003 atm    /    48.74 m,7,71,composite_mixed,general_mixed,0.037589785661317515,0.08653785899999655,735.0
+Cell 7    /    293 K    /    1.003 atm    /    48.74 m,7,71,composite_mixed,mp2_mixed,0.06965589301323938,-0.16317452300000368,735.0
+Cell 7    /    293 K    /    1.003 atm    /    48.74 m,7,71,mp2_mixed,general_mp2_Q,3.009022835773203e-08,7.100000032345122e-08,735.0

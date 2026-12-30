@@ -487,7 +487,7 @@ Eigen::Vector3d RelaxedDipole(const HartreeFockAlgorithm& hf,
 }
 
 Eigen::Vector3d MP2DipoleDetail::relax(const HartreeFockAlgorithm& hf,
-                             const SpinPair& densityAO,const SpinPair& gradientVO,M A) {
+                             const SpinPair& densityAO,const SpinPair& gradientVO,M A,M* densityCorrection) {
     validate(hf);
     Reference r(hf,true);
     validateMoments(r);
@@ -552,6 +552,7 @@ Eigen::Vector3d MP2DipoleDetail::relax(const HartreeFockAlgorithm& hf,
                                  mu.Y-dot(correction,m.matrixY),
                                  mu.Z-dot(correction,m.matrixZ));
     if (!result.allFinite()) throw std::runtime_error("Nonfinite relaxed dipole");
+    if (densityCorrection) *densityCorrection=std::move(correction);
     return result;
 }
 

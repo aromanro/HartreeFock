@@ -3,6 +3,7 @@
 #include "Quadrupole.h"
 #include "Bend.h"
 #include "CO2Collisions.h"
+#include "GeneralCollision.h"
 #include "SphericalCheck.h"
 #include "DirectTDHF.h"
 #include "InfraredMeasurement.h"
@@ -38,7 +39,7 @@ const char* usage =
     "hartreefock_co2 quadrupole basis.nw minimum.field output.csv --spherical\n"
     "hartreefock_co2 bend mp2.field delta.field output-prefix\n"
     "Append --j-widths or --mixing (includes J-dependent widths) to spectrum or preset. Pure CO2 by default.\n"
-    "hartreefock_co2 preset basis.nw mp2.field delta.field output.csv [lo_cm hi_cm] --spherical\n"
+    "hartreefock_co2 preset basis.nw mp2.field delta.field output.csv [lo_cm hi_cm] [--moment-correction basis.nw] --spherical\n"
     "hartreefock_co2 mp2|delta|dipole basis.nw output.field [jobs]\n"
     "hartreefock_co2 harmonic basis.nw mp2.field output-prefix [jobs]\n"
     "hartreefock_co2 full basis.nw minimum.field output-prefix [jobs]\n"
@@ -55,6 +56,8 @@ const char* usage =
     "--branches writes separate P/Q/R monochromatic absorbances at nonzero column, FWHM=0.\n"
     "    [--nitrogen mole_fraction B_cm abs_theta_au cross_C6_au] [--j-widths | --mixing]\n"
     "For nitrogen use total pressure, CO2 column, and --j-widths or --mixing.\n"
+    "Alternatively use --molecular response-dir-or-table [--n2-fraction x] [--mp2-moments abs_Q_CO2 abs_Q_N2]\n"
+    "with the spherical grids. Append --j-widths or --mixing for resolved rates, omit both for capture.\n"
     "Grid: one wavenumber in cm^-1 per line, optional cm_inv header. "
     "--thin adds linearized absorbance for a positive CO2 column.";
 
@@ -454,7 +457,8 @@ AnharmonicOptions options(int basis,int lower,int upper) {
 
 // Exercise the exact property-job and display path used by the desktop preset.
 // The comparison script independently convolves the fine transmission mesh.
-void preset(const std::string& path,const char* base,const char* correction,const char* output,double lo,double hi) {
+void preset(const std::string& path,const char* base,const char* correction,const char* output,double lo,double hi,
+            const char* momentBasis) {
     Chemistry::Basis basis;
     basis.Load(path);
     PropertyJob job;
@@ -465,13 +469,30 @@ void preset(const std::string& path,const char* base,const char* correction,cons
     grid.correctionPath=correction;
     PropertyDisplay display;
     display.infrared=CO2CellPreset();
-    display.infrared.co2StateWidths=jWidths;
-    display.infrared.co2LineMixing=mixing;
+    auto& cell=display.infrared;
+    if(momentBasis) {
+        // Use the same Auto moment selection as the dialog with a saved
+        // optical correction. A saved force field has no quadrupole data.
+        job.molecularCollisions=true;
+        job.momentCorrection.emplace().Load(momentBasis);
+        job.momentCorrectionName=momentBasis;
+        cell.co2Grid=cell.molecularWidths=true;
+        cell.co2SelfWidth=false;
+        cell.molecularStateWidths=jWidths;
+        cell.molecularLineMixing=mixing;
+    } else {
+        cell.co2StateWidths=jWidths;
+        cell.co2LineMixing=mixing;
+    }
     display.resolveRotation=true;
     display.anharmonic=options(8,3,6);
     if(!(lo>=0. && hi>lo)) throw std::invalid_argument("Check preset wavenumber range.");
     display.rangeEV=Spectral::SpectrumRange{lo,hi}.toEV(Spectral::SpectrumUnit::InverseCentimeter);
-    const auto result=PresentProperties(CalculateProperties(job),display);
+    const auto data=CalculateProperties(job);
+    if(momentBasis && (!data.molecularParameters ||
+       data.molecularParameters->momentMethod!=CollisionMomentMethod::Composite))
+        throw std::runtime_error("Auto did not select the CCSD(T) moment correction.");
+    const auto result=PresentProperties(data,display);
     if(result.plot.points.empty() || result.ordinate!="Absorbed fraction")
         throw std::runtime_error("Missing CO2 gas-cell absorption in the desktop preset.");
     auto out=csv(output,"cm_inv,absorbed");
@@ -609,7 +630,7 @@ std::vector<InfraredLine> rigid(const NormalModes& m,const Bands& bands,double k
 
 void simulate(const Grid& base,const Grid* delta,const std::string& prefix,const InfraredMeasurement& p,
               const std::vector<double>& grid,bool thin,const std::optional<NitrogenPartner>& nitrogen,double xN2,
-              bool branches) {
+              bool branches,const co2_response::Data* response) {
     CO2 molecule;
     molecule.radius=base.radius;
     const auto t=delta ? molecule.combine(base.t,delta->radius,delta->t) : base.t;
@@ -656,7 +677,22 @@ void simulate(const Grid& base,const Grid* delta,const std::string& prefix,const
             throw std::runtime_error("Excessive area lost during rotational splitting or pruning.");
         const auto r=LinearRotorConstants(model.modes,model.field);
         std::optional<CO2CollisionRates> rates,foreign;
-        if(jWidths) {
+        std::optional<MolecularCollisionRates> general;
+        if(response) {
+            int j=-1,l=0;
+            if(jWidths) for(const auto& t:lines) if(t.weight*IRKmPerMolFactor>=floor) {
+                j=(std::max)({j,t.lowerJ,t.upperJ});
+                l=(std::max)({l,t.lowerL,t.upperL});
+            }
+            general=co2_response::rates(*response,model.modes,p.temperatureK,xN2,j,l);
+            if(main && jWidths) {
+                const auto finer=co2_response::rates(*response,model.modes,p.temperatureK,xN2,j,l,16);
+                auto widths=csv(prefix+"-widths.csv","J,Be_cm,capture,R_width,Q_width,R_width_finer");
+                for(int k=0;k<j;++k)
+                    widths<<k<<','<<r.equilibriumB<<','<<general->capture<<','<<general->width(k,k+1)<<','
+                          <<(k && l ? general->width(k,general->index(k,1)) : 0.)<<','<<finer.width(k,k+1)<<'\n';
+            }
+        } else if(jWidths) {
             int j=0,l=0;
             for(const auto& t:lines) {
                 j=(std::max)({j,t.lowerJ,t.upperJ});
@@ -679,6 +715,10 @@ void simulate(const Grid& base,const Grid* delta,const std::string& prefix,const
             }
         }
         auto append=[&](auto& output,const auto& input) {
+            if(general) {
+                co2_response::append(output,input,masses.sum(),fraction,floor,*general,mixing);
+                return;
+            }
             AppendCO2Lines(output,input,masses.sum(),fraction,floor,rates ? &*rates : nullptr,mixing,nullptr,
                            foreign ? &*foreign : nullptr,xN2);
         };
@@ -775,9 +815,15 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(command=="preset") {
+        const char* momentBasis=nullptr;
+        if(argc>=8 && std::string_view(argv[argc-2])=="--moment-correction") {
+            momentBasis=argv[argc-1];
+            argc-=2;
+        }
         if(argc!=6 && argc!=8) throw std::invalid_argument(usage);
         spherical=archive(argv[3]).spherical();
-        preset(argv[2],argv[3],argv[4],argv[5],argc==8 ? number(argv[6]) : 1900.,argc==8 ? number(argv[7]) : 6600.);
+        preset(argv[2],argv[3],argv[4],argv[5],argc==8 ? number(argv[6]) : 1900.,argc==8 ? number(argv[7]) : 6600.,
+               momentBasis);
         return 0;
     }
     if(command=="optimize") {
@@ -891,12 +937,28 @@ int main(int argc,char** argv) try {
         if(!(p.temperatureK>0.)) throw std::invalid_argument("Use a positive gas temperature.");
         std::optional<std::string> gridPath;
         std::optional<NitrogenPartner> nitrogen;
+        std::optional<co2_response::Data> response;
         double xN2=0.;
         bool thin=false,branches=false;
         for(int i=end;i<argc;++i) {
             const std::string_view arg=argv[i];
             if(arg=="--grid" && !gridPath && i+1<argc) gridPath=argv[++i];
-            else if(arg=="--nitrogen" && !nitrogen && i+4<argc) {
+            else if(arg=="--molecular" && !response && !nitrogen && i+1<argc)
+                response=co2_response::load(argv[++i]);
+            else if(arg=="--n2-fraction" && response && !xN2 && i+1<argc) {
+                xN2=number(argv[++i]);
+                if(!(xN2>0. && xN2<1.)) throw std::invalid_argument("Check nitrogen fraction.");
+            } else if(arg=="--mp2-moments" && response && i+2<argc) {
+                // Diagnostic using the two independent project finite-field
+                // calculations. Keep all TDHF and rotor data unchanged.
+                if(response->co2.momentMethod!=CollisionMomentMethod::RHF)
+                    throw std::invalid_argument("Use --mp2-moments with the RHF response directory only.");
+                for(auto* p:{&response->co2,&response->n2}) {
+                    const double magnitude=number(argv[++i]);
+                    if(!magnitude) throw std::invalid_argument("Expected nonzero MP2 quadrupoles.");
+                    p->quadrupoleAu*=magnitude/std::abs(p->quadrupoleAu(2,2));
+                }
+            } else if(arg=="--nitrogen" && !response && !nitrogen && i+4<argc) {
                 xN2=number(argv[++i]);
                 nitrogen=NitrogenPartner{number(argv[i+1]),number(argv[i+2]),number(argv[i+3])};
                 i+=3;
@@ -919,7 +981,10 @@ int main(int argc,char** argv) try {
         const auto grid=detectorGrid(gridPath);
         const auto base=archive(argv[2]);
         const auto delta=savedCorrection(base,end>=5 ? argv[4] : nullptr);
-        simulate(base,delta ? &*delta : nullptr,argv[3],p,grid,thin,nitrogen,xN2,branches);
+        if(response && (!base.spherical() || std::abs(base.radius-response->co2RadiusBohr)>1.e-10))
+            throw std::invalid_argument("Use the matching spherical CO2 response and electronic field.");
+        simulate(base,delta ? &*delta : nullptr,argv[3],p,grid,thin,nitrogen,xN2,branches,
+                 response ? &*response : nullptr);
     } else throw std::invalid_argument(usage);
     return 0;
 } catch(const std::exception& e) {

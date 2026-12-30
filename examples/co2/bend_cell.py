@@ -111,7 +111,7 @@ def predict(exe, work, dest):
         writer.writerows(checks)
 
 
-def compare(dest):
+def compare(dest, models=MODELS, summary='mixed', digits=7):
     observed = np.genfromtxt(HERE/'bend-cell'/'experiment.csv', names=True, delimiter=',')
     prediction = np.loadtxt(dest/'prediction.csv', delimiter=',', skiprows=1)
     scores, pairs = [], []
@@ -132,18 +132,18 @@ def compare(dest):
             def area(y):
                 return np.sum(.5*(y[1:]+y[:-1])*np.diff(z))
             data = 1-t[use]
-            for k, model in enumerate(MODELS):
+            for k, model in enumerate(models):
                 calc = 1-p[idx[use],k+2]
                 rmse = np.sqrt(np.mean((calc-data)**2))*100
                 vals = [area(data), area(calc), 100*area(data)/(hi-lo), 100*area(calc)/(hi-lo),
                         100*area(calc-data)/(hi-lo), rmse, z[data.argmax()], z[calc.argmax()],
                         100*data.max(), 100*calc.max()]
-                scores.append([case,window,lo,hi,z.size,model,*[f'{v:.7g}' for v in vals]])
-                if model=='mixed':
-                    print(case, window, 'absorbed % measured vs mixed, bias, RMS (pp)',
+                scores.append([case,window,lo,hi,z.size,model,*[f'{v:.{digits}g}' for v in vals]])
+                if model==summary:
+                    print(case, window, 'absorbed % measured vs', summary, 'bias, RMS (pp)',
                           *[round(v, 3) for v in vals[2:6]])
     np.savetxt(dest/'comparison.csv', np.vstack(pairs), delimiter=',', fmt='%.11g', comments='',
-               header='case,cm_inv,T_measured,T_rotational,T_mixed')
+               header='case,cm_inv,T_measured,'+','.join('T_'+model for model in models))
     with (dest/'scores.csv').open('w', newline='') as f:
         writer = csv.writer(f)
         writer.writerow(['case','region','from_cm_inv','to_cm_inv','points','model','EW_meas_cm_inv',

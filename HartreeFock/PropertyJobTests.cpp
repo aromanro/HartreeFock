@@ -383,6 +383,58 @@ namespace {
         }
     }
 
+    void collisionMoments(const Chemistry::Basis& basis) {
+        using namespace HartreeFock;
+        std::istringstream input("2\nhydrogen fluoride\nH 0 0 0\nF 0 0 0.92\n");
+        PropertyJob j;
+        j.task=PropertyTask::Infrared;
+        j.surface.molecule=ReadXYZ(input,basis,GeometryUnit::Angstrom);
+        j.derivatives.hessian=j.derivatives.dipoleJacobian=DerivativeMethod::Analytical;
+        j.molecularCollisions=true;
+        j.moments={CollisionMomentMethod::Composite,0};
+        j.partnerBasis=basis;
+        j.partnerXYZ="2\nnitrogen\nN 0 0 0\nN 0 0 1.10\n";
+        const auto preflight=[&](const std::string& reason) {
+            try {
+                CalculateProperties(j,nullptr,[](const auto&) {
+                    throw std::runtime_error("Invalid collision basis started optimization");
+                });
+            } catch(const std::invalid_argument& error) {
+                if(std::string(error.what()).find(reason)!=std::string::npos) return;
+                throw;
+            }
+            throw std::runtime_error("Invalid collision basis was accepted");
+        };
+        preflight("correction basis");
+        j.momentCorrection.emplace().atoms={*basis.FindAtomByZ(1),*basis.FindAtomByZ(9)};
+        preflight("Balance gas");
+        j.partnerXYZ="2\nhydrogen\nH 0 0 0\nH 0 0 .74\n";
+        j.momentCorrectionName="STO-3G";
+        const auto data=CalculateProperties(j);
+        if(!data.molecularParameters || !data.partnerParameters ||
+           data.molecularParameters->momentMethod!=CollisionMomentMethod::Composite ||
+           data.partnerParameters->momentMethod!=CollisionMomentMethod::Composite)
+            throw std::runtime_error("Missing absorber or buffer-gas CC correction");
+        PropertyDisplay d;
+        auto& p=d.infrared;
+        p.enabled=p.molecularWidths=true;
+        p.partnerXYZ=j.partnerXYZ;
+        p.moleFraction=.1;
+        p.sampleStepCm=1.;
+        p.moments=j.moments;
+        const auto output=PresentProperties(data,d);
+        if(output.plot.points.empty() || output.report.find("MP2 + [CCSD(T) - MP2]")==std::string::npos ||
+           output.report.find("moment correction basis   STO-3G")==std::string::npos)
+            throw std::runtime_error("Missing composite moment report or spectrum");
+        for(const auto choice:{CollisionMomentSelection{},CollisionMomentSelection{CollisionMomentMethod::RHF},
+                               CollisionMomentSelection{CollisionMomentMethod::Composite,1}}) {
+            p.moments=choice;
+            try { PresentProperties(data,d); }
+            catch(const std::invalid_argument&) { continue; }
+            throw std::runtime_error("Incompatible collision response reused on replot");
+        }
+    }
+
     void co2GridProgress(const Chemistry::Basis& basis) {
         using namespace HartreeFock;
         std::istringstream input("3\nCO2\nO 0 0 -1.16\nC 0 0 0\nO 0 0 1.16\n");
@@ -393,7 +445,11 @@ namespace {
         j.surface.method=PostHFMethod::MP2;
         j.co2Grid.emplace();
         j.jobs=1;
+        j.molecularCollisions=true;
         const auto serial=CalculateProperties(j);
+        if(!serial.molecularParameters || serial.molecularParameters->momentMethod!=CollisionMomentMethod::MP2)
+            throw std::runtime_error("Wrong automatic collision moments for uncorrected CO2");
+        j.molecularCollisions=false;
         j.jobs=2;
         std::size_t done=0,total=0;
         int steps=0,grids=0;
@@ -414,6 +470,31 @@ namespace {
            !parallel.forceField->quarticCm.isApprox(serial.forceField->quarticCm,1.e-10) ||
            !parallel.forceField->dipole3.isApprox(serial.forceField->dipole3,1.e-10))
             throw std::runtime_error("Serial and parallel CO2 grids disagree or missing progress");
+        PropertyDisplay d;
+        d.resolveRotation=true;
+        d.anharmonic.method=AnharmonicMethod::VCI;
+        d.rangeEV=Spectral::SpectrumRange{500.,900.}.toEV(Spectral::SpectrumUnit::InverseCentimeter);
+        auto& p=d.infrared;
+        p.enabled=p.co2Grid=p.co2SelfWidth=true;
+        p.sampleStepCm=1.;
+        const auto optical=PresentProperties(serial,d);
+        p.co2SelfWidth=false;
+        p.molecularWidths=p.molecularStateWidths=p.molecularLineMixing=true;
+        const auto general=PresentProperties(serial,d);
+        if(optical.lines.empty() || general.lines.size()!=optical.lines.size() ||
+           general.report.find("CO2 rovibrational lines")==std::string::npos ||
+           general.report.find("Auto selected MP2 permanent moments")==std::string::npos ||
+           general.report.find("State-dependent molecular HWHM")==std::string::npos)
+            throw std::runtime_error("Missing CO2 grid lines or molecular collision rates");
+        for(std::size_t i=0;i<optical.lines.size();++i)
+            if(optical.lines[i].energyHartree!=general.lines[i].energyHartree ||
+               optical.lines[i].weight!=general.lines[i].weight)
+                throw std::runtime_error("Changing collisions modified the optical CO2 lines");
+        p.naturalCO2=true;
+        const auto natural=PresentProperties(serial,d);
+        if(natural.lines.size()<=general.lines.size() ||
+           natural.report.find("627   same-isotopologue self bath")==std::string::npos)
+            throw std::runtime_error("Missing CO2 isotope-specific molecular widths");
         std::atomic_bool stop{false};
         try {
             CalculateProperties(j,&stop,{},[&](const std::string&,std::size_t n,std::size_t){
@@ -586,6 +667,12 @@ namespace {
         }
         if(!(CO2SelfWidth(296.75)>CO2SelfWidth(400.)))
             throw std::runtime_error("CO2 collision temperature dependence");
+        const auto water=WaterCellPreset();
+        ValidateInfraredOptions(water);
+        if(!water.waterSelfWidth || water.co2SelfWidth || water.hwhmCmPerAtm!=WaterSelfWidth(294.2) ||
+           std::abs(water.hwhmCmPerAtm-.0780713)>1.e-6 ||
+           std::abs(WaterSelfWidth(400.)/WaterSelfWidth(300.)-std::pow(.75,7./6.))>1.e-12)
+            throw std::runtime_error("Water self-capture width or temperature dependence");
         d.infrared.co2InNitrogen=true;
         reject(); // requires both a mixture and J-dependent widths
         d.infrared.moleFraction=.01;
@@ -672,7 +759,10 @@ namespace {
         d.temperatureK=900.;
         d.anharmonic.method=AnharmonicMethod::VCI;
         d.resolveRotation=true;
-        reject(); // water is not an eligible linear rotor
+        const auto waterRotation=PresentProperties(raw,d);
+        if(waterRotation.report.find("H2O rovibrational lines")==std::string::npos ||
+           waterRotation.lines.size()<=waterRotation.anharmonic->lines.size())
+            throw std::runtime_error("Water VCI asymmetric-top structure missing");
         d.resolveRotation=false;
         d.anharmonic.maxQuanta=3;
         d.anharmonic.populatedQuanta=2;
@@ -1022,6 +1112,7 @@ void runPropertyTests(const std::filesystem::path& sto) {
     ionicReplot(basis);
     radialEmission(basis);
     isotopeRelaxation(basis);
+    collisionMoments(basis);
     co2GridProgress(basis);
     co2AnharmonicRotation(basis);
     waterAnharmonic(basis);

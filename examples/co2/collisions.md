@@ -6,6 +6,8 @@
 
 ## What changed
 
+For a direct comparison with the general molecular solver, see [both models on the same line lists](generalized.md) and [the effect of correlated collision moments](correlated.md). This page describes the specialized CO₂ model.
+
 The three runs use the same [spherical MP2/aug-cc-pVTZ force and dipole field](spherical/mp2.field) and [CCSD(T) minus MP2/aug-cc-pVDZ correction](spherical/delta.field). These are the project's own all-electron calculations at the [previously optimized geometry](spherical.md). This comparison reuses those electronic fields, calculates a new quadrupole, and regenerates the vibrational, rotational and gas-cell spectra. No measured frequencies, line strengths, pressure widths or empirical line lists enter the predictions. No search over parameters or experimental alignment was performed.
 
 The gas is pure CO₂ with the same four isotopologues at 296.75 K, 1.02 bar and a **30.28 mm** path. Each run uses VCI with eight total basis quanta, lower and final cutoffs of three and six, thermal rotational populations, Doppler broadening, Beer–Lambert saturation and a sinc² detector response with first zero at 1 cm⁻¹. The reference is [Dammann et al. (2024), condition 1](https://backend.orbit.dtu.dk/ws/portalfiles/portal/383911439/1-s2.0-S0022407324002280-main.pdf#page=4). The path follows the [DTU instrument description](https://backend.orbit.dtu.dk/ws/portalfiles/portal/269336342/1_s2.0_S0022407322000267_main_1_.pdf#page=3).

@@ -66,6 +66,11 @@
     <ClCompile Include="LinearRovibrationalTests.cpp" />
     <ClCompile Include="InfraredMeasurementTests.cpp" />
     <ClCompile Include="CO2CollisionTests.cpp" />
+    <ClCompile Include="WaterRotationTests.cpp" />
+    <ClCompile Include="WaterCollisionTests.cpp" />
+    <ClCompile Include="CollisionParameterTests.cpp" />
+    <ClCompile Include="MolecularCollisionTests.cpp" />
+    <ClCompile Include="MultipoleRotorTests.cpp" />
     <ClCompile Include="IsotopicFieldTests.cpp" />
     <ClCompile Include="RadialFitTests.cpp" />
     <ClCompile Include="AnharmonicTests.cpp" />

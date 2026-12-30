@@ -1,3 +1,4 @@
+#include "DipoleCoupling.h"
 #include "Vibrations.h"
 #include "Molecule.h"
 #include <Eigen/Eigenvalues>
@@ -209,30 +210,13 @@ namespace HartreeFock {
             return IRKmPerMolFactor;
         }
 
-        // <J K, 1 q | J+d K+q> in the Condon-Shortley convention. Summing
-        // over space-fixed polarizations and final M gives the squared body
-        // amplitude per populated initial M. This counts 2J+1 only once.
-        double coupling(int J, int K, int q, int d)
-        {
-            if (std::abs(K+q) > J+d || (!J && !d)) return 0.;
-            const double j = J, k = K, g = 2.*j+1.;
-            if (d == 1) {
-                if (!q) return std::sqrt(((j+1.)*(j+1.) - k*k) / ((j+1.)*g));
-                return std::sqrt((j+1.+q*k)*(j+2.+q*k)/(2.*(j+1.)*g));
-            }
-            if (d == -1) {
-                if (!q) return -std::sqrt((j*j - k*k) / (j*g));
-                return std::sqrt((j-q*k)*(j-1.-q*k)/(2.*j*g));
-            }
-            if (!q) return k / std::sqrt(j*(j+1.));
-            return -q * std::sqrt((j-q*k)*(j+1.+q*k)/(2.*j*(j+1.)));
-        }
-
         struct RotorBlock {
             VectorXd energies;
             MatrixXd vectors;
             Eigen::VectorXi parity;
             Eigen::VectorXi projections; // signed K in the axial model
+            std::vector<int> bLabels;
+            int label(int i) const { return bLabels.empty() ? i : bLabels[i]; }
         };
 
         RotorBlock rotorBlock(const Vector3d& abc, int J, bool axial)
@@ -281,9 +265,17 @@ namespace HartreeFock {
             }
             std::sort(order.begin(),order.end());
             const int size = 2*J+1;
-            RotorBlock result{VectorXd(size),MatrixXd::Zero(size,size),Eigen::VectorXi(size),{}};
+            RotorBlock result{VectorXd(size),MatrixXd::Zero(size,size),Eigen::VectorXi(size),{},{}};
+            // With b as quantization axis the two parity blocks interleave
+            // exactly: (-1)^(Ka+Kc) = (-1)^(J+i), i = J+Ka-Kc.
+            // Roundoff can reverse a nearly degenerate pair in the energy
+            // sort. Retain the block's labels without moving eigenvectors
+            // or changing any calculated frequencies or line strengths.
+            const bool aboutB=abc[2]>abc[0] && abc[0]>abc[1];
+            if (aboutB) result.bLabels.resize(size);
             for (int i = 0; i < size; ++i) {
                 const auto [energy,index] = order[i];
+                if (aboutB) result.bLabels[i]=index;
                 const int offset = index%2;
                 result.energies[i] = energy;
                 result.parity[i] = (J-offset)%2 ? -1 : 1;
@@ -295,13 +287,14 @@ namespace HartreeFock {
 
         // Transform the three body dipole components between the two
         // K-mixed rotor bases. The c component is purely imaginary.
-        MatrixXd topStrengths(const RotorBlock& lower, const RotorBlock& upper, int J, int d, const Vector3d& mu)
+        std::pair<MatrixXd,MatrixXd> topAmplitudes(const RotorBlock& lower, const RotorBlock& upper,
+                                                  int J, int d, const Vector3d& mu)
         {
             MatrixXd re = MatrixXd::Zero(upper.energies.size(),lower.energies.size());
             MatrixXd im = re;
             for (int k = -J; k <= J; ++k) {
                 for (int q = -1; q <= 1; ++q) {
-                    const double c = coupling(J,k,q,d);
+                    const double c = detail::dipoleCoupling(J,k,q,d);
                     if (c == 0.) continue;
                     const int row = J+d+k+q, col = J+k;
                     if (!q) re(row,col) = mu[0]*c;
@@ -311,9 +304,58 @@ namespace HartreeFock {
                     }
                 }
             }
-            const MatrixXd x = upper.vectors.transpose() * re * lower.vectors;
-            const MatrixXd y = upper.vectors.transpose() * im * lower.vectors;
-            return (x.array().square() + y.array().square()).matrix();
+            return {upper.vectors.transpose() * re * lower.vectors,upper.vectors.transpose() * im * lower.vectors};
+        }
+
+        // <j m, 2 q | j+d m+q>. Cancel the large factorials in the
+        // Clebsch-Gordan sum before evaluating it. Only products with
+        // at most five factors and at most three terms remain.
+        double quadrupoleCoupling(int j,int m,int q,int d)
+        {
+            const int u=j+d, v=m+q;
+            if (j+u<2 || std::abs(v)>u || (!q && !m && std::abs(d)==1)) return 0.;
+            constexpr double factorial[]={1.,1.,2.,6.,24.};
+            const auto falling=[](int start,int count) {
+                double f=1.;
+                for (int i=0;i<count;++i) f*=start-i;
+                return f;
+            };
+            const double scale=(2.*u+1)*factorial[2+d]*factorial[2-d]*
+                factorial[2+q]*factorial[2-q]/falling(j+u+3,5);
+            double sum=0.;
+            const int last=(std::min)({2-d,j-m,2+q});
+            for (int z=(std::max)({0,q-d,2-d-j-m});z<=last;++z) {
+                const int a=2-d-z, b=2+q-z, c=d-q+z;
+                const double product=falling(j-m,z)*falling(u-v,c)*falling(j+m,a)*falling(u+v,b);
+                sum+=(z%2 ? -1. : 1.)*std::sqrt(product)/
+                    (factorial[z]*factorial[a]*factorial[b]*factorial[c]);
+            }
+            return std::sqrt(scale)*sum;
+        }
+
+        using Complex=std::complex<double>;
+        using TensorComponents=std::array<Complex,5>;
+        TensorComponents quadrupoleComponents(const Eigen::Matrix3d& q)
+        {
+            // In the cyclically permuted frame z,x,y, use the same
+            // Condon-Shortley phases as for the dipole above.
+            const Complex one=-std::sqrt(2./3.)*Complex(q(0,1),q(0,2));
+            const Complex two=Complex(q(1,1)-q(2,2),2.*q(1,2))/std::sqrt(6.);
+            return {std::conj(two),-std::conj(one),q(0,0),one,two};
+        }
+
+        std::pair<MatrixXd,MatrixXd> quadrupoleAmplitudes(const RotorBlock& lower, const RotorBlock& upper,
+                                                         int j,int d,const TensorComponents& t)
+        {
+            MatrixXd re=MatrixXd::Zero(upper.energies.size(),lower.energies.size()),im=re;
+            for (int k=-j;k<=j;++k) for (int q=-2;q<=2;++q) {
+                const double cg=quadrupoleCoupling(j,k,q,d);
+                if (!cg) continue;
+                const int row=j+d+k+q, col=j+k;
+                re(row,col)=cg*t[q+2].real();
+                im(row,col)=cg*t[q+2].imag();
+            }
+            return {upper.vectors.transpose()*re*lower.vectors,upper.vectors.transpose()*im*lower.vectors};
         }
 
         void validateRotor(const Vector3d& abc, bool linear, double distortion)
@@ -341,9 +383,225 @@ namespace HartreeFock {
         };
     }
 
+    double MultipoleRecoupling(int lowerJ,int upperJ,int step,int rank)
+    {
+        if (lowerJ<0 || upperJ<0 || lowerJ>100000 || upperJ>100000 ||
+            std::abs(upperJ-lowerJ)>1 || (rank!=1 && rank!=2) || step<0 || step>rank)
+            throw std::invalid_argument("Invalid optical J pair, multipole rank or transfer step.");
+        const double j=(std::min)(lowerJ,upperJ), u=j+step;
+        if (j+u<rank) return 0.;
+        // Reduction of the magnetic sum in DipoleRecoupling for a
+        // rank-r transfer. The Q branch gives the angular momentum
+        // scalar product. For P and R the saturated triangle in the
+        // 6-j symbol leaves a single term. No loop over M is needed.
+        if (lowerJ==upperJ) {
+            if (!j) return 0.;
+            const double a=j*(j+1.),b=u*(u+1.);
+            return (a+b-rank*(rank+1.))/(2.*std::sqrt(a*b));
+        }
+        const double s=j+u;
+        const double numerator=(s-rank+1.)*(s-rank+2.)*(s+rank+2.)*(s+rank+3.);
+        const double denominator=(2.*j+2.)*(2.*u+2.)*
+            std::sqrt((2.*j+1.)*(2.*j+3.)*(2.*u+1.)*(2.*u+3.));
+        return std::sqrt(numerator/denominator);
+    }
+
+    std::vector<MultipoleLevel> MultipoleLadder(const NormalModes& m,const Vector3d& dipolePrincipal,
+        const Eigen::Matrix3d& quadrupolePrincipal,int rank,int maxJ,const std::atomic_bool* cancel,int linearL)
+    {
+        checkCancel(cancel);
+        const bool linear=m.rotor==Rotor::Linear;
+        if (m.rotor==Rotor::Atom || (rank!=1 && rank!=2) || maxJ<0 || maxJ>(linear ? 100000 : 99) ||
+            linearL<0 || linearL>(linear ? (std::min)(32,maxJ) : 0) ||
+            !(rank==1 ? dipolePrincipal.allFinite() : quadrupolePrincipal.allFinite()))
+            throw std::invalid_argument("Invalid multipole rotor, moment, rank, projection or J cutoff.");
+        validateRotor(m.rotationalCm,linear,0.);
+        checkRange(m.rotationalCm,0.,0.,maxJ+rank);
+        const bool pair=m.rotor==Rotor::Asymmetric && m.exchangeAxis>=0 && m.exchangeAxis<3;
+        const int axis=pair ? m.exchangeAxis : 0;
+        // As in the harmonic rotor, the first axis defines K and the
+        // next two are the transverse axes of a right-handed frame.
+        Vector3d abc,mu=Vector3d::Zero();
+        Eigen::Matrix3d q=Eigen::Matrix3d::Zero();
+        for (int i=0;i<3;++i) {
+            const int a=(axis+i)%3;
+            abc[i]=m.rotationalCm[a];
+            if (rank==1) mu[i]=dipolePrincipal[a];
+            else for (int k=0;k<3;++k) q(i,k)=quadrupolePrincipal(a,(axis+k)%3);
+        }
+        if (rank==2) {
+            q=(.5*q+.5*q.transpose()).eval();
+            const double trace=q.trace();
+            q.diagonal().array()-=trace/3.;
+        }
+        if (linear) {
+            // A permanent linear tensor in its molecular frame has q=0
+            // only. Project out transverse numerical noise.
+            const double component=rank==1 ? mu[0] : q(0,0);
+            const double sign=component>0. ? 1. : component<0. ? -1. : 0.;
+            const double b=abc[1];
+            std::vector<MultipoleLevel> levels(maxJ+1);
+            for (int j=linearL;j<=maxJ;++j) {
+                checkCancel(cancel);
+                auto& state=levels[j];
+                state={j,linearL,b*(j*(j+1.)-linearL*linearL),{},j%2 ? -1 : 1};
+                if (!sign) continue;
+                for (int d=-rank;d<=rank;++d) {
+                    if (j+d<linearL) continue;
+                    const double a=sign*(rank==1 ? detail::dipoleCoupling(j,linearL,0,d) : quadrupoleCoupling(j,linearL,0,d));
+                    if (a) state.jumps.push_back({j+d,linearL,b*d*(2.*j+d+1.),a*a,a});
+                }
+            }
+            return levels;
+        }
+
+        // The vector view gives the same Frobenius norm without Eigen 5.0's
+        // fixed-size matrix innerVector assertion. Keep scaled accumulation
+        // so very small or large multipoles still normalize correctly.
+        const double norm=rank==1 ? mu.stableNorm() : std::sqrt(2./3.)*q.reshaped().stableNorm();
+        if (!std::isfinite(norm)) throw std::invalid_argument("Nonfinite multipole norm.");
+        if (norm>0.) {
+            if (rank==1) mu/=norm;
+            else q/=norm;
+        }
+        const auto tensor=quadrupoleComponents(q);
+        std::vector<MultipoleLevel> levels((maxJ+1)*(maxJ+1));
+        // A rolling window of adjacent J blocks gives the exact same
+        // signed eigenvectors for forward and reverse transitions.
+        std::array<RotorBlock,3> blocks;
+        for (int k=0;k<rank;++k) blocks[k]=rotorBlock(abc,k,false);
+        for (int j=0;j<=maxJ;++j) {
+            checkCancel(cancel);
+            blocks[(j+rank)%3]=rotorBlock(abc,j+rank,false);
+            const auto& lower=blocks[j%3];
+            for (int i=0;i<2*j+1;++i) {
+                const int label=lower.label(i);
+                auto& level=levels[j*j+label];
+                level.J=j;
+                level.sublevel=label;
+                level.energyCm=lower.energies[i];
+                level.exchangeParity=pair ? lower.parity[i] : 0;
+            }
+            if (!norm) continue;
+            for (int d=0;d<=rank;++d) {
+                const int u=j+d;
+                if (j+u<rank) continue;
+                checkCancel(cancel);
+                const auto& upper=blocks[u%3];
+                const auto [re,im]=rank==1 ? topAmplitudes(lower,upper,j,d,mu)
+                                           : quadrupoleAmplitudes(lower,upper,j,d,tensor);
+                const double reverse=(d%2 ? -1. : 1.)*std::sqrt((2.*j+1.)/(2.*u+1.));
+                for (int i=0;i<2*j+1;++i) {
+                    auto& source=levels[j*j+lower.label(i)];
+                    for (int k=d ? 0 : i;k<2*u+1;++k) {
+                        const Complex a(re(k,i),im(k,i));
+                        const double p=std::norm(a);
+                        if (p<=1.e-24) continue; // numerical zeros, as in RotationalBands
+                        const double delta=upper.energies[k]-source.energyCm;
+                        const int label=upper.label(k);
+                        source.jumps.push_back({u,label,delta,p,a});
+                        if (u<=maxJ && (d || i!=k)) {
+                            const Complex b=reverse*std::conj(a);
+                            levels[u*u+label].jumps.push_back({j,source.sublevel,-delta,std::norm(b),b});
+                        }
+                    }
+                }
+            }
+        }
+        return levels;
+    }
+
+    double DipoleRecoupling(int lowerJ, int upperJ, int step)
+    {
+        if (lowerJ<0 || upperJ<0 || lowerJ>100000 || upperJ>100000 ||
+            std::abs(upperJ-lowerJ)>1 || (step!=0 && step!=1))
+            throw std::invalid_argument("Invalid optical J pair or dipole transfer step.");
+        const int branch=upperJ-lowerJ, limit=(std::min)(lowerJ,upperJ);
+        double sum=0.;
+        for (int m=-limit;m<=limit;++m) {
+            const double optical=detail::dipoleCoupling(lowerJ,m,0,branch);
+            for (int p=-1;p<=1;++p) {
+                if (std::abs(m+p)>limit+step) continue;
+                sum+=optical*detail::dipoleCoupling(lowerJ+step,m+p,0,branch)
+                    *detail::dipoleCoupling(lowerJ,m,p,step)*detail::dipoleCoupling(upperJ,m,p,step);
+            }
+        }
+        // The squared norm of the q=0 optical tensor is g_upper / 3.
+        // The fourth root converts both collision matrix elements from
+        // one-way amplitudes to the geometric means of the two directions.
+        const double l=2.*lowerJ+1., u=2.*upperJ+1.;
+        const double ll=l+2.*step, uu=u+2.*step;
+        const double value=sum*3./std::sqrt(u*uu)*std::pow((l*u)/(ll*uu),.25);
+        if (!std::isfinite(value) || std::abs(value)>1.+1.e-10)
+            throw std::runtime_error("Invalid dipole recoupling normalization.");
+        return std::clamp(value,-1.,1.);
+    }
+
+    std::vector<RotorLevel> WaterDipoleLadder(const Vector3d& abc, int exchangeAxis, int maxJ,
+                                              const std::atomic_bool* cancel)
+    {
+        checkCancel(cancel);
+        validateRotor(abc,false,0.);
+        if (maxJ<0 || maxJ>96 || exchangeAxis<0 || exchangeAxis>1 ||
+            abc[0]==abc[1] || abc[1]==abc[2])
+            throw std::invalid_argument("Use an asymmetric rotor, exchange axis a or b and maximum J from 0 to 96.");
+        checkRange(abc,0.,0.,maxJ+1);
+        // A common b,c,a frame is essential: a- and b-type optical
+        // amplitudes and the permanent dipole must share level phases.
+        const Vector3d constants(abc[1],abc[2],abc[0]);
+        const Vector3d mu=Vector3d::Unit(exchangeAxis==1 ? 0 : 2);
+        std::vector<RotorLevel> levels((maxJ+1)*(maxJ+1));
+        auto current=rotorBlock(constants,0,false);
+        for (int j=0;j<=maxJ;++j) {
+            checkCancel(cancel);
+            const int size=2*j+1;
+            for (int i=0;i<size;++i) {
+                const int label=current.label(i);
+                auto& state=levels[j*j+label];
+                state.J=j;
+                state.Ka=(label+1)/2;
+                state.Kc=j-label/2;
+                state.exchangeParity=exchangeAxis==1 ? current.parity[i] : (state.Ka%2 ? -1 : 1);
+                state.energyCm=current.energies[i];
+            }
+            auto next=rotorBlock(constants,j+1,false);
+            // Each pair needs one transform. Recover the reverse amplitude
+            // by detailed balance, with the Condon-Shortley phase for a
+            // real b component and its conjugate for the imaginary a one.
+            for (int d=j ? 0 : 1;d<=1;++d) {
+                checkCancel(cancel);
+                const auto& target=d ? next : current;
+                const int u=j+d;
+                const auto [re,im]=topAmplitudes(current,target,j,d,mu);
+                const auto& amplitudes=exchangeAxis==1 ? re : im;
+                const double reverse=(exchangeAxis==1 ? 1. : -1.)*(d ? -1. : 1.)
+                                     *std::sqrt((2.*j+1.)/(2.*u+1.));
+                for (int i=0;i<size;++i) {
+                    auto& source=levels[j*j+current.label(i)];
+                    for (int k=d ? 0 : i+1;k<2*u+1;++k) {
+                        const int label=target.label(k), ka=(label+1)/2, kc=u-label/2;
+                        // The dipole preserves proton exchange. Delta Kc
+                        // is odd, Delta Ka is even for a and odd for b.
+                        if ((source.Kc+kc)%2==0 || (source.Ka+ka)%2!=exchangeAxis) continue;
+                        const double a=amplitudes(k,i);
+                        if (a*a==0.) continue;
+                        const double gap=target.energies[k]-source.energyCm;
+                        source.jumps.push_back({u,ka,kc,gap,a*a,a});
+                        if (u<=maxJ) {
+                            const double b=reverse*a;
+                            levels[u*u+label].jumps.push_back({j,source.Ka,source.Kc,-gap,b*b,b});
+                        }
+                    }
+                }
+            }
+            current=std::move(next);
+        }
+        return levels;
+    }
+
     std::vector<RotationalLine> RotationalBands(const NormalModes& m, double temperatureK,
         const std::atomic_bool* cancel, double evenSpinWeight, double oddSpinWeight, IRIntensityUnit unit,
-        const RotorModel& model)
+        const RotorModel& model, LinearPolarization polarization)
     {
         checkCancel(cancel);
         const double intensityScale = checkedIRScale(m,temperatureK,unit);
@@ -453,13 +711,21 @@ namespace HartreeFock {
             // Infer vibrational symmetry from displacements, independently of
             // the dipole Jacobian. A noisy transverse derivative of a stretch
             // must never create a perpendicular band or a forbidden Q branch.
-            if (m.modes.cols() != body.cols() || !m.modes.rows() || m.modes.rows()%3 || !m.modes.allFinite())
+            const bool harmonic=polarization==LinearPolarization::Displacement;
+            if (harmonic && (m.modes.cols()!=body.cols() || !m.modes.rows() || m.modes.rows()%3 || !m.modes.allFinite()))
                 throw std::invalid_argument("Linear rotor bands require mass-weighted Cartesian modes.");
             for (Eigen::Index k = 0; k < body.cols(); ++k) {
-                const Eigen::Map<const MatrixXd> mode(m.modes.col(k).data(),3,m.modes.rows()/3);
-                const MatrixXd components = m.axes.transpose()*mode;
-                const bool stretch=mode.cols()==2 || components.bottomRows(2).squaredNorm()<1.e-10;
-                const bool bend=!stretch && components.row(0).squaredNorm()<1.e-10;
+                bool stretch,bend;
+                if(harmonic) {
+                    const Eigen::Map<const MatrixXd> mode(m.modes.col(k).data(),3,m.modes.rows()/3);
+                    const MatrixXd components = m.axes.transpose()*mode;
+                    stretch=mode.cols()==2 || components.bottomRows(2).squaredNorm()<1.e-10;
+                    bend=!stretch && components.row(0).squaredNorm()<1.e-10;
+                } else {
+                    const double tolerance=1.e-14*body.col(k).squaredNorm();
+                    stretch=m.massesU.size()==2 || body.col(k).tail<2>().squaredNorm()<=tolerance;
+                    bend=!stretch && body(0,k)*body(0,k)<=tolerance;
+                }
                 if (stretch) body.col(k).tail<2>().setZero();
                 if (bend) body(0,k) = 0.;
                 // Only perpendicular bands have l=1 and a doubling term.
@@ -514,6 +780,8 @@ namespace HartreeFock {
                 if (nu <= 0. || m.intensities[mode] <= bandFloor) continue;
                 checkCancel(cancel);
                 const Vector3d mu = body.col(mode);
+                const double moment=mu.norm();
+                if (!moment) continue;
                 const auto& band=bands[mode];
                 const double lineFloor=populationFloor*m.intensities[mode];
                 for (int d = -1; d <= 1; ++d) {
@@ -524,7 +792,7 @@ namespace HartreeFock {
                         for (int l = 0; l <= 1; ++l) {
                             // Parallel Sigma-Sigma and perpendicular Pi-Sigma.
                             const double intensity = l ? mu.tail<2>().squaredNorm() : mu[0]*mu[0];
-                            const double c = coupling(J,0,l,d);
+                            const double c = detail::dipoleCoupling(J,0,l,d);
                             // From a Sigma+ lower state P/R reach only e and
                             // Q only f. The split components share no branch.
                             const int parity=l ? (d ? 1 : -1) : 0;
@@ -532,8 +800,11 @@ namespace HartreeFock {
                             const double nuLine=nu+abc[1]*(u-jj)+(band.abc[1]-abc[1])*u
                                 +lowerD*jj*jj-band.distortion*u*u-.5*parity*band.doubling*xx;
                             if (!std::isfinite(nuLine)) throw std::runtime_error("Nonfinite linear rotational line.");
-                            if (nuLine > 0. && p*intensity*c*c > 0.)
-                                lines.push_back({mode,J,upperJ,0,l,nuLine,p*intensity*c*c,J%2 ? -1 : 1,parity});
+                            if (nuLine > 0. && p*intensity*c*c > 0.) {
+                                const Complex amplitude=l ? Complex(-mu[1],-mu[2]) : Complex(mu[0],0.);
+                                lines.push_back({mode,J,upperJ,0,l,nuLine,p*intensity*c*c,J%2 ? -1 : 1,
+                                    parity,0,0,(amplitude/moment)*c});
+                            }
                         }
                     } else {
                         // Changes in A,B,C affect both top energies and the
@@ -545,7 +816,7 @@ namespace HartreeFock {
                             if (!block) block=rotorBlock(band.abc,upperJ,axial);
                             return *block;
                         }();
-                        const auto strengths=axial ? MatrixXd{} : topStrengths(current,upper,J,d,mu);
+                        const auto [re,im]=axial ? std::pair<MatrixXd,MatrixXd>{} : topAmplitudes(current,upper,J,d,mu);
                         for (int a = 0; a < current.energies.size(); ++a) {
                             const double prob = populations[a];
                             if (prob<=populationFloor) continue;
@@ -553,21 +824,26 @@ namespace HartreeFock {
                                 double nuLine=nu+upper.energies[b]-current.energies[a]
                                     +lowerD*jj*jj-band.distortion*xx*xx;
                                 double strength;
+                                Complex amplitude;
                                 int k=0, kp=0;
                                 if (axial) {
                                     k=current.projections[a];
                                     kp=upper.projections[b];
                                     const int l=kp-k;
                                     if (std::abs(l)>1) continue;
-                                    const double c=coupling(J,k,l,d);
+                                    const double c=detail::dipoleCoupling(J,k,l,d);
                                     strength=c*c*(l ? .5*mu.tail<2>().squaredNorm() : mu[0]*mu[0]);
+                                    amplitude=l ? Complex(-l*mu[1],-mu[2])*(c/std::sqrt(2.)) : Complex(c*mu[0],0.);
                                     nuLine-=2.*band.abc[0]*band.zeta*kp*l;
-                                } else strength=strengths(b,a);
+                                } else {
+                                    amplitude={re(b,a),im(b,a)};
+                                    strength=re(b,a)*re(b,a)+im(b,a)*im(b,a);
+                                }
                                 if (!std::isfinite(nuLine)) throw std::runtime_error("Nonfinite rotational line.");
                                 if (nuLine > 0. && strength > 1.e-24*m.intensities[mode] &&
                                     (!automaticTop || prob*strength>lineFloor))
-                                    lines.push_back({mode,J,upperJ,a,b,nuLine,prob*strength,
-                                        pair ? current.parity[a] : 0,0,k,kp});
+                                    lines.push_back({mode,J,upperJ,current.label(a),upper.label(b),nuLine,prob*strength,
+                                        pair ? current.parity[a] : 0,0,k,kp,amplitude/moment});
                             }
                         }
                     }

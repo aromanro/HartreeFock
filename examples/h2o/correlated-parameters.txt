@@ -1,0 +1,45 @@
+H2-16O  mp2.field + delta.field  VCI(10)  initial/final quanta 2/5
+MP2/TDHF spherical aug-cc-pvtz.1.nw  AOs 92
+CCSD(T) minus MP2 correction to both permanent moments, spherical aug-cc-pvdz.1.nw
+Archived field dipole magnitude (D) 1.83944763584622
+Corrected equilibrium O H H (bohr)
+                0                 0                 0
+ 1.43172812913704   1.1121478357265                 0
+-1.43172812913704   1.1121478357265                 0
+Mass (u) 18.01056468403, even/odd spin weights 1/3
+Collision equilibrium A B C (cm^-1) 27.1893894331494 14.5699472262153 9.48645263178921
+TDHF alpha(0) (au) 8.44703934213851
+Temperature (K) 294.2, pure water pressure (bar) 0.003013, path (mm) 14567.7, column (mol/cm^2) 0.000179437523803297
+Gaussian FWHM (cm^-1) 8, sampling (cm^-1) 1200 to 2000 by 1
+All VCI lines 165882, integrated strength (km/mol) 130.61007999057, max J 26
+Max change vs original composite positions (cm^-1) 1.81898940354586e-12, strengths (km/mol) 0
+Equilibrium optical phases, b-type 94066, a-type 71816, unassigned (width only) 0
+Unassigned strength (km/mol) 0
+
+MP2 dipole a b c (au) 1.74366136763623e-14     0.73128480218331 -2.7454848722528e-15
+MP2 dipole magnitude (D) 1.85874056558887
+MP2 traceless quadrupole a b c (au, COM, half convention)
+     1.94271824969509  2.93098878501041e-14 -2.50627015402125e-15
+ 2.93098878501041e-14    -0.100654069732804  3.70802603228103e-15
+-2.50627015402125e-15  3.70802603228103e-15     -1.84206417996229
+
+MP2 permanent dipole (au) 0.73128480218331
+C6 (au) dispersion 39.2995260022193, induction 9.03457251998892, orientation 102.319885680864
+Capture HWHM (cm^-1/atm) 0.0900617632523883
+All-line HWHM (cm^-1/atm) min 0.0933219403250594, strength-weighted mean 0.457922975345892, max 0.549937349643794
+Mixing links 126701, positive 126568, negative 133
+Mixed line centers and strengths preserved exactly after reordering
+
+Composite dipole a b c (au) 1.74366136763623e-14    0.723694393140412 -2.7454848722528e-15
+Composite dipole magnitude (D) 1.83944767018707
+Composite traceless quadrupole a b c (au, COM, half convention)
+     1.90371729101584  2.93098878501041e-14 -2.50627015402125e-15
+ 2.93098878501041e-14   -0.0980987899158974  3.70802603228103e-15
+-2.50627015402125e-15  3.70802603228103e-15     -1.80561850109994
+
+Composite permanent dipole (au) 0.723694393140412
+C6 (au) dispersion 39.2995260022193, induction 8.84799621995218, orientation 98.1374313337762
+Capture HWHM (cm^-1/atm) 0.0891825989398981
+All-line HWHM (cm^-1/atm) min 0.0923491156585058, strength-weighted mean 0.450068341738402, max 0.540005916616147
+Mixing links 126694, positive 126561, negative 133
+Mixed line centers and strengths preserved exactly after reordering

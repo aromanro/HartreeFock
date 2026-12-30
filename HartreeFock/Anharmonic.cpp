@@ -1,4 +1,5 @@
 #include "Anharmonic.h"
+#include "WaterCoupling.h"
 #include "VibrationalSolverPolicy.h"
 #include "CISolver.h"
 #include "CI.h"
@@ -74,12 +75,27 @@ namespace {
     int number(Key key,int i) { return int((key>>(5*i))&31); }
 
     struct Term {
-        std::array<int,4> modes{};
+        std::array<int,6> modes{};
         int order=0;
         double coefficient=0.;
         bool derivative=false; // final factor is d/dq for angular momentum
     };
     using Polynomial=std::vector<Term>;
+
+    void appendHigher(Polynomial& terms,const AnharmonicField& f)
+    {
+        for(const auto& [modes,value]:f.higherPotential) {
+            if((modes.size()!=5 && modes.size()!=6) || !std::isfinite(value) ||
+               !std::is_sorted(modes.begin(),modes.end()) || modes.front()<0 ||
+               modes.back()>=int(f.modes.size()))
+                throw std::invalid_argument("Invalid higher-order VCI potential term.");
+            Term t;
+            std::copy(modes.begin(),modes.end(),t.modes.begin());
+            t.order=int(modes.size());
+            t.coefficient=value;
+            if(value) terms.push_back(t);
+        }
+    }
 
     // Collect each Taylor monomial once. Dividing by the multiplicity
     // factorials includes all permutations of the derivative indices.
@@ -231,7 +247,9 @@ namespace {
         const int n=int(f.frequenciesCm.size());
         Operators op;
         op.h=secondOrder(f,basis,size,size);
-        op.h+=MatrixXd(basis.matrix(polynomial(f.cubicCm,n,3),size,size));
+        auto terms=polynomial(f.cubicCm,n,3);
+        appendHigher(terms,f);
+        op.h+=MatrixXd(basis.matrix(terms,size,size));
         for (int a=0;a<3;++a) {
             auto& m=op.mu[a];
             m=MatrixXd(basis.matrix(polynomial(f.dipole1,n,1,a),size,size));
@@ -312,6 +330,7 @@ namespace {
         };
         auto terms=polynomial(f.cubicCm,n,3);
         append(terms,polynomial(f.quarticCm,n,4));
+        appendHigher(terms,f);
         const Sparse potential=basis.matrix(terms,size,size,true,budget);
         charge(potential);
         VectorXd harmonic=basis.energies.head(size);
@@ -467,6 +486,76 @@ namespace {
         }
         return op;
     }
+}
+
+water::Operators water::project(const NormalModes& m,const AnharmonicField& f,
+    const AnharmonicSpectrum& s,const std::array<Eigen::Matrix3d,3>& u,
+    const WaterCoupling& options,const std::atomic_bool* cancel)
+{
+    AnharmonicOptions o;
+    o.method=AnharmonicMethod::VCI;
+    o.basisQuanta=s.basis.rowwise().sum().maxCoeff();
+    o.maxQuanta=1;
+    o.populatedQuanta=0;
+    o.maxStates=static_cast<int>(s.levels.size());
+    validate(f,o,0.);
+    if (m.exchangeAxis!=1 || !f.rotationalCm.isApprox(m.rotationalCm) ||
+        !options.permanentDipole.allFinite() || options.states<5 || options.states>maxAnharmonicStates ||
+        options.jobs<0 ||
+        options.inertiaOrder<2 || options.inertiaOrder>8 || options.inertiaOrder%2)
+        throw std::invalid_argument("Check H2O axes, VCI angular momentum, dipole and coupled rotor limits.");
+    // Allow large vibrational convergence tests for low J while bounding
+    // the largest dense product space, including the final R branch.
+    const int n=(std::min)(o.maxStates,options.states);
+    if (n*(2*options.maxJ+3)>5000)
+        throw std::length_error("Reduce the number of coupled water states or the lower J limit.");
+    const Basis basis(f.frequenciesCm,o.basisQuanta+1+options.inertiaOrder/2,cancel);
+    const int size=int(s.basis.rows()), rows=int(basis.keys.size());
+    if (size!=basis.sizes[o.basisQuanta]) throw std::invalid_argument("Incomplete water VCI basis.");
+    for (int i=0;i<size;++i) for (int k=0;k<3;++k)
+        if (s.basis(i,k)!=number(basis.keys[i],k))
+            throw std::invalid_argument("Unexpected water VCI product order.");
+    const MatrixXd v=s.coefficients.leftCols(n);
+    Operators out;
+    out.muA=out.muB=MatrixXd::Zero(n,n);
+    for (int a=0;a<3;++a) {
+        MatrixXd mu=projectedDipole(f,basis,a,v);
+        mu.diagonal().array()+=options.permanentDipole[a];
+        out.muA+=m.axes(a,0)*mu;
+        out.muB+=m.axes(a,1)*mu;
+    }
+
+    // Form the inverse Eckart tensor as (1+U)^-2, with U linear
+    // in the coordinates. Apply powers before projection. A path from
+    // the VCI space to i*pi_c V (up to two extra quanta) in eight steps
+    // can reach at most five shells beyond the basis.
+    std::vector<Eigen::Triplet<double>> entries;
+    for (int k=0;k<3;++k) {
+        const auto q=basis.matrix({{{k},1,1.}},rows,rows);
+        for (int j=0;j<rows;++j) for (Sparse::InnerIterator it(q,j);it;++it)
+            for (int a=0;a<3;++a) for (int b=0;b<3;++b)
+                if (u[k](a,b)!=0.) entries.emplace_back(a*rows+it.row(),b*rows+j,u[k](a,b)*it.value());
+    }
+    Sparse U(3*rows,3*rows);
+    U.setFromTriplets(entries.begin(),entries.end());
+    MatrixXd power=MatrixXd::Zero(3*rows,3*n);
+    for (int a=0;a<3;++a) power.block(a*rows,a*n,size,n)=v;
+    MatrixXd inverse=power;
+    for (int d=1;d<=options.inertiaOrder;++d) {
+        check(cancel);
+        power=U*power;
+        inverse+=(d%2 ? -1.-d : 1.+d)*power;
+    }
+    out.A=m.rotationalCm[0]*v.transpose()*inverse.topLeftCorner(size,n);
+    out.B=m.rotationalCm[1]*v.transpose()*inverse.block(rows,n,size,n);
+    out.C=m.rotationalCm[2]*v.transpose()*inverse.block(2*rows,2*n,size,n);
+    out.AB=std::sqrt(m.rotationalCm[0]*m.rotationalCm[1])*v.transpose()*inverse.block(0,n,size,n);
+    // In the right-handed (a,b,a cross b) frame, pi_c = -i L.
+    // Antisymmetrize <C v | L v> to implement the anticommutator.
+    const MatrixXd cl=m.axes.determinant()*m.rotationalCm[2]*inverse.bottomRightCorner(rows,n).transpose()
+        *(angularMomentum(f,basis,2,size)*v);
+    out.coriolis=cl-cl.transpose();
+    return out;
 }
 
 void SetVibrationalAngularMomentum(AnharmonicField& f,const NormalModes& m)

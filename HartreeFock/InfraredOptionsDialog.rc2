@@ -1,5 +1,5 @@
 #include "InfraredOptionsResource.h"
-IDD_IR_OPTIONS DIALOGEX 0, 0, 376, 349
+IDD_IR_OPTIONS DIALOGEX 0, 0, 581, 349
 STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Infrared spectrum"
 FONT 9, "Segoe UI"
@@ -30,18 +30,35 @@ BEGIN
     CONTROL "J-dependent widths",IDC_IR_STATE_WIDTHS,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,122,129,92,12
     CONTROL "Line mixing",IDC_IR_LINE_MIXING,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,216,129,63,12
     CONTROL "N2 balance gas",IDC_IR_NITROGEN,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,281,129,81,12
-    LTEXT "Calculated widths assume pure CO2 unless N2 is selected. Enter the CO2 mole fraction for a mixture. N2 and mixing require J-dependent widths and VCI rotation. For a manual width, zero gives Doppler only.",IDC_STATIC,15,143,344,27
-    GROUPBOX "CO2 electronic calculation   |   Calculate",IDC_STATIC,6,175,364,146
+    LTEXT "Calculated widths assume pure CO2 unless N2 is selected. Enter the CO2 mole fraction for a mixture. N2 and mixing require J-dependent widths and VCI rotation. For a manual width, zero gives Doppler only.",IDC_IR_CELL_HINT,15,143,344,27
+    GROUPBOX "CO2 electronic calculation   |   Calculate",IDC_IR_GRID_GROUP,6,175,364,146
     CONTROL "Use the symmetric O-C-O grid with relaxed MP2 dipoles",IDC_IR_CO2_GRID,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,14,188,340,12
     LTEXT "CCSD(T) - MP2 basis",IDC_STATIC,15,210,90,11
     COMBOBOX IDC_IR_CORRECTION,106,207,255,132,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    CONTROL "Use saved fields instead of running electronic calculations",IDC_IR_USE_ARCHIVE,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,15,227,344,12
+    CONTROL "Use saved optical fields (molecular collisions are calculated separately)",IDC_IR_USE_ARCHIVE,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,15,227,344,12
     PUSHBUTTON "MP2 field...",IDC_IR_MP2_FILE,15,242,73,15
     LTEXT "",IDC_IR_MP2_PATH,93,245,268,12,SS_PATHELLIPSIS | SS_NOPREFIX
     PUSHBUTTON "Correction...",IDC_IR_DELTA_FILE,15,260,73,15
     LTEXT "",IDC_IR_DELTA_PATH,93,263,222,12,SS_PATHELLIPSIS | SS_NOPREFIX
     PUSHBUTTON "Clear",IDC_IR_CLEAR_DELTA,319,260,42,15
-    LTEXT "Choose MP2 and anharmonic IR to enable. The grid uses all four modes and fixed steps. Set Jobs on the main form. Auto limits concurrent calculations by CPU and memory. Large bases may need several GB per job.",IDC_IR_GRID_HINT,15,281,345,35
-    DEFPUSHBUTTON "OK",IDOK,261,328,50,15
-    PUSHBUTTON "Cancel",IDCANCEL,319,328,50,15
+    CONTROL "Coupled H2O rotation (Replot with VCI and Resolve rotation)",IDC_IR_WATER_COUPLING,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,15,279,345,12
+    LTEXT "Choose MP2 and anharmonic IR to enable. The grid uses all four modes and fixed steps. Set Jobs on the main form. Auto limits concurrent calculations by CPU and memory. Large bases may need several GB per job.",IDC_IR_GRID_HINT,15,294,345,24
+    GROUPBOX "Molecular collisions   |   Calculate",IDC_STATIC,376,3,199,318
+    CONTROL "Calculate &molecular widths",IDC_IR_MOLECULAR,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,385,16,181,12
+    CONTROL "State-dependent widths",IDC_IR_MOLECULAR_STATE,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,385,32,114,12
+    CONTROL "Line mixing",IDC_IR_MOLECULAR_MIXING,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,501,32,65,12
+    LTEXT "Moments",IDC_STATIC,386,51,55,11
+    COMBOBOX IDC_IR_MOMENT_METHOD,442,48,124,80,CBS_DROPDOWNLIST | WS_TABSTOP
+    LTEXT "CC basis",IDC_STATIC,386,71,55,11
+    COMBOBOX IDC_IR_MOMENT_BASIS,442,68,124,132,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT "",IDC_IR_MOLECULAR_HINT,386,88,179,32
+    LTEXT "State widths need 100-1000 K and rotation. For anharmonic IR use all modes and VCI. Radial IR includes rotation.",IDC_STATIC,386,121,179,34
+    LTEXT "Buffer gas XYZ (angstrom)",IDC_STATIC,386,157,179,11
+    EDITTEXT IDC_IR_PARTNER_XYZ,385,170,181,62,ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | ES_AUTOHSCROLL | WS_VSCROLL | WS_HSCROLL
+    LTEXT "Spin weights (even, odd)",IDC_STATIC,386,239,101,12
+    EDITTEXT IDC_IR_PARTNER_EVEN,490,237,36,14,ES_AUTOHSCROLL
+    EDITTEXT IDC_IR_PARTNER_ODD,530,237,36,14,ES_AUTOHSCROLL
+    LTEXT "For pure gas, leave XYZ blank and set the absorber fraction to 1. For a mixture enter an atom count, a comment and coordinates for one neutral partner. Use Calculate after changing either geometry.",IDC_STATIC,386,257,179,60
+    DEFPUSHBUTTON "OK",IDOK,466,328,50,15
+    PUSHBUTTON "Cancel",IDCANCEL,524,328,50,15
 END

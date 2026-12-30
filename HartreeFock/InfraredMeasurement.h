@@ -8,8 +8,8 @@ namespace HartreeFock {
     // Include thermal and isotopic populations in the integrated strengths.
     struct InfraredLine {
         double wavenumberCm, strengthKmPerMol, massU;
-        // Negative sentinel selects the common width. A positive transfer
-        // gives -W(i,i-1)=-W(i-1,i) in symmetrized line space.
+        // Negative width selects the common value. The transfer is signed,
+        // equal to -W(i,i-1)=-W(i-1,i) in symmetrized line space.
         double selfHwhmCmPerAtm=-1., transferFromPrevious=0.;
     };
 

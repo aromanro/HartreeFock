@@ -69,7 +69,7 @@ For a linear rotor, `rotationalCm` stores (0, B, B). A parallel singlet Σ band 
 
 For nonlinear rotors the calculation diagonalizes each J block in a symmetric-top basis and transforms the three body-axis transition moments between the lower and upper eigenbases. The principal axes are assumed to coincide. [Asymmetric-rotor line strengths](https://ora.ox.ac.uk/objects/uuid%3A81958380-6230-454d-bb44-bfb57d887749/files/mb794656ff389b6e3851ddf12dc10777b#page=68)
 
-Populations include 2J+1 once per lower sublevel. Supply **Spin weights (+, -)** in the dialog or set `evenSpinWeight` and `oddSpinWeight` on `PropertyDisplay`. The two values default to unity. They also follow the cancellation argument of `RotationalBands` and `RadialInfrared`. Supply statistical weights appropriate to the electronic and vibrational state. The code does not infer nuclear spins from isotope masses.
+Populations include 2J+1 once per lower sublevel. For harmonic and diatomic radial IR, supply **Spin weights (+, -)** in the dialog or set `evenSpinWeight` and `oddSpinWeight` on `PropertyDisplay`. The two values default to unity. They also follow the cancellation argument of `RotationalBands` and `RadialInfrared`. Supply statistical weights appropriate to the electronic and vibrational state. The specialized H₂O and CO₂ VCI rotors apply their own exchange rules.
 
 - Linear rotors and diatomic DVR use even and odd lower J. For an odd-only species, include at least J = 1.
 - For an asymmetric top the program looks for a unique principal-axis half-turn that swaps exactly one pair of nuclei with equal Z and masses while leaving the others fixed. `NormalModes::exchangeAxis` is 0, 1 or 2 for a, b or c. The rotor Hamiltonian is solved separately in even and odd K about that axis. Use the symmetric weight first and the antisymmetric weight second. For H₂O in its symmetric electronic and vibrational ground state use `1, 3`. Replacing one H by D breaks this exchange. Use equal weights for HDO.
@@ -119,18 +119,36 @@ H -1.4 1.1 0
 
 The [force field](HartreeFock/AnharmonicField.cpp) uses fixed equilibrium mass-weighted modes and dimensionless displacements qᵢ = √ωᵢ Qᵢ in atomic units. Every mode must be stable at the optimized minimum. The dialog takes one-based harmonic mode numbers, for example `1, 3`. The [C++ interface](HartreeFock/Anharmonic.h) takes zero-based indices. A subset freezes the other coordinates and drops all couplings to them. Keep coupled modes and degenerate partners together. The reported anharmonic zero-point energy refers to the active model.
 
-The field includes all cubic and quartic potential derivatives and all three Cartesian dipole components through third order. The report lists each symmetric tensor entry once, before the factorials of the Taylor expansion. By default RHF and UHF use central differences of projected analytical Hessians and dipole Jacobians at 2n² displaced geometries for n active modes. **Use energy and dipole differences** selects direct finite differences. This route runs automatically for correlated and scalar-corrected energies. It can require many more points, especially for finite-field dipoles. **Also use half step** in the force-field settings uses Richardson extrapolation and reports the largest changes. Check several steps for numerical noise and truncation error. This step is separate from the Cartesian step in bohr and the electric field step.
+The general field includes all cubic and quartic potential derivatives and all three Cartesian dipole components through third order. The report lists each symmetric tensor entry once, before the factorials of the Taylor expansion. By default RHF and UHF use central differences of projected analytical Hessians and dipole Jacobians at 2n² displaced geometries for n active modes. **Use energy and dipole differences** selects direct finite differences. This route runs automatically for correlated and scalar-corrected energies. It can require many more points, especially for finite-field dipoles. **Also use half step** in the force-field settings uses Richardson extrapolation and reports the largest changes. Check several steps for numerical noise and truncation error. This step is separate from the Cartesian step in bohr and the electric field step.
 
-The [two solvers](HartreeFock/Anharmonic.cpp) use the same local potential, dipole expansion and harmonic product states.
+The [two solvers](HartreeFock/Anharmonic.cpp) share the harmonic product basis and cubic dipole expansion. Both use the potential through fourth degree. VCI also includes fifth- and sixth-degree terms when the field supplies them.
 
 - **VPT2** uses second-order vibrational perturbation theory. A contact transformation includes the cubic potential through second order and the quartic potential through first order. The same transformation acts on the dipole before squaring the transition moments. The solver retains near-degenerate couplings within the harmonic energy window in the matrix it diagonalizes. These include Fermi and Darling–Dennison resonances. Exact degeneracies remain protected at a zero window. Check large coupling-to-detuning ratios by varying the window and comparing with VCI. Increase the basis if a resonant partner falls outside it. See the [GVPT2 benchmark](https://www.frontiersin.org/journals/astronomy-and-space-sciences/articles/10.3389/fspas.2021.665232/full) and [resonance treatment](https://pubs.acs.org/doi/10.1021/acs.jpca.2c06460) for background.
-- **VCI** diagonalizes the quartic model directly in the truncated basis. It can describe stronger mixing, provided the expansion remains valid over the sampled amplitudes. Check the weight of the last shell and repeat at larger cutoffs. A local quartic expansion can become unphysical far from the minimum. Neither solver models large-amplitude internal rotation, dissociation or tunnelling between separate minima.
+- **VCI** diagonalizes the local model directly in the truncated basis. It can describe stronger mixing, provided the expansion remains valid over the sampled amplitudes. Check the weight of the last shell and repeat at larger cutoffs. A local polynomial can become unphysical far from the minimum. Neither solver models large-amplitude internal rotation, dissociation or tunnelling between separate minima.
 
-Both use vibrational energies at J = 0 with the equilibrium rotational constants multiplying the squared vibrational angular momenta. Nonlinear molecules include the constant Watson shift −(A+B+C)/4. Linear molecules use the two finite perpendicular constants. The default output lists unresolved band positions. CO₂ VCI also supports the rotational calculation below.
+Both use vibrational energies at J = 0 with the equilibrium rotational constants multiplying the squared vibrational angular momenta. Nonlinear molecules include the constant Watson shift −(A+B+C)/4. Linear molecules use the two finite perpendicular constants. The default output lists unresolved band positions. VCI can resolve rotation for [water](#water-rovibrational-ir) and [carbon dioxide](#carbon-dioxide-rovibrational-ir).
 
-The VPT2 basis warning follows chains of resonant partners from every requested state. For example, a fundamental can mix with a two-quantum state that also couples to a four-quantum state. Increasing **Final** changes the states to report. Increase **Basis** to include the missing partners. When supplying tensors directly to the C++ solver, fill all permutations of the derivative indices with matching values.
+The VPT2 basis warning follows chains of resonant partners from every requested state. For example, a fundamental can mix with a two-quantum state that also couples to a four-quantum state. Increasing **Final** changes the states to report. Increase **Basis** to include the missing partners. When supplying derivative tensors directly to the C++ solver, fill all permutations of the indices with matching values. For `AnharmonicField::higherPotential`, supply each fifth- or sixth-degree monomial once, with sorted mode indices and its Taylor factorials already included in the coefficient in cm⁻¹.
 
 All three cutoffs refer to total harmonic quanta. Use `0 ≤ Populated < Final ≤ Basis ≤ 16` and up to eight active modes. The default cutoffs are 1, 2 and 4 respectively. The solver applies the lower and upper cutoffs to the dominant components after mixing. For gap ΔE and transition dipole μ in atomic units, a line has relative weight 2 ΔE |μ|² pᵢ [1 − exp(−ΔE/kT)]. The probabilities pᵢ are normalized over retained lower states. At 0 K only the ground state contributes and the stimulated-emission factor is one. The harmonic km/mol conversion applies to these integrated weights as well.
+
+### Water rovibrational IR
+
+1. In **Computation → Structure and spectroscopy**, choose **H2O preset**. This selects neutral ¹⁶O–¹H–¹H in bohr, spherical MP2/aug-cc-pVTZ, a CCSD(T)−MP2/aug-cc-pVDZ correction and all three vibrational modes. It sets **VCI**, **Basis** 10, **Final** 5, **Populated** 2 and **Resolve rotation**.
+2. In **IR options**, verify that **Use saved fields** is checked and that both `mp2.field` and `delta.field` from [the water example](examples/h2o/README.md) are selected. Choose **Calculate** for the bending region. Removing the correction requires **Calculate** again. The saved MP2 field can still be reused.
+3. Use **Replot** to change the [gas-cell conditions or collision model](#gas-cell-spectra) or the spectral window. To inspect the stretches as an ordinary IR spectrum, clear **Measure a gas spectrum**, set **T** and change the window to `3200, 3900` cm⁻¹. To compare VPT2 with VCI, leave the gas measurement off, turn off **Resolve rotation** and replot each solver's band origins.
+
+For a fresh calculation clear **Use saved fields**. The [water grid](HartreeFock/WaterField.cpp) requires bent O, H, H in that order with equal O–H lengths, reference isotope masses, spherical functions and closed-shell MP2 without a scalar correction or external field. Leave **Masses** blank. Choose a correction basis supporting H and O or select **MP2 only**. Large bases can require several GB per job. Set **Jobs** to 1 to run serially.
+
+The grid optimizes the two independent geometry parameters at MP2. It samples energies and relaxed MP2 dipoles, optionally adds the CCSD(T)−MP2 energy and finite-field dipole corrections, and recenters the combined potential at its minimum. The Richardson extrapolation uses displacements of 0.015 and 0.030 bohr through fourth degree and 0.030 and 0.060 bohr for fifth and sixth degree. VCI uses the sixth-degree potential with the cubic dipole surface. VPT2 uses the potential through fourth degree.
+
+The [water rotor](HartreeFock/WaterRotation.h) also works with the general three-mode VCI calculation above. It separates the two proton exchange symmetries and applies spin weights of 1 and 3 to symmetric and antisymmetric rovibrational states. For an odd number of antisymmetric stretch quanta the weights on the rotational states reverse. The harmonic rotor overrides do not apply.
+
+On the symmetric H₂O grid, **IR options → Coupled H2O rotation** changes optical line positions and strengths. The **H2O preset** enables it. Use **Replot** to switch, with or without the gas cell. The [coupled calculation](examples/h2o/coupled.md) mixes up to 40 of the lowest available VCI states for transitions from the ground state to the first four excited levels. Coriolis and centrifugal mixing let the permanent dipole redistribute strength between branches. The zero-rotation vibrational strengths in the report can therefore differ from sums of rotational lines. The collision rates still use independent rotor labels.
+
+The [coupled lower-J limit](examples/h2o/coupled.md#hot-water-and-the-rotational-cutoff) grows with temperature. At the corrected water geometry it is 20 at 294.2 K and 35 at 1000 K. All branches from a given lower J use one model for both ends of the transition. The report shows the limit used. Above it the two levels use independent rotors with diagonal inertia averages at the selected expansion order.
+
+With that option off, or for bands outside the lowest four, the calculation averages the inverse Eckart inertia through second order in normal coordinates over each VCI state. Different lower and upper rotational constants shift the P, Q and R components. Weak bands totaling at most 10⁻⁸ of the VCI area use the equilibrium constants. Independent rotors retain each band's VCI intensity. For a rigid comparison in C++, omit both the equilibrium coordinates and the coupling option from `WaterRovibrationalBands`.
 
 ### Carbon dioxide rovibrational IR
 
@@ -150,7 +168,7 @@ The **Jobs** selector in **Structure and spectroscopy** and **Polarizability** d
 
 The progress bar shows the current stage, its completed tasks when known and elapsed time. It restarts at a new stage. A calculation with an unknown task count shows activity until a count is available. The chart and report stay on the last completed result until the new one succeeds. Cancel asks the workers to stop and preserves the previous result. A long individual solver step can delay cancellation.
 
-Concurrent work includes independent CO₂ grid points, finite differences, electric-field dipoles, anharmonic displacements, independent radial geometries, isotope spectra, relaxation blocks, detector samples and polarizability frequencies. Optimizer iterations and state tracking that needs the preceding geometry stay in order. The library takes a stage callback on `CalculateProperties` and `PresentProperties`. Set `PropertyJob::jobs` for electronic work or `PropertyDisplay::jobs` for spectra. The callback receives the stage name and completed and total counts. A zero total means the count is unknown.
+Concurrent work includes independent H₂O and CO₂ grid points, finite differences, electric-field dipoles, anharmonic displacements, independent radial geometries, isotope spectra, relaxation blocks, detector samples and polarizability frequencies. Optimizer iterations and state tracking that needs the preceding geometry stay in order. The library takes a stage callback on `CalculateProperties` and `PresentProperties`. Set `PropertyJob::jobs` for electronic work or `PropertyDisplay::jobs` for spectra. The callback receives the stage name and completed and total counts. A zero total means the count is unknown.
 
 ### Gas-cell spectra
 
@@ -160,9 +178,49 @@ Independent lines have Voigt profiles. Give a Lorentz half-width in cm⁻¹/atm 
 
 The gas cell has its own temperature and spectral profile. To return to the ordinary plot, clear **Measure a gas spectrum** and choose **Replot**. Your ordinary axis, intensity units, profile, width, stick settings and temperature are preserved when you reopen the result.
 
+### Molecular collisions
+
+For a calculation using the selected molecule and basis, choose harmonic IR, diatomic radial IR or anharmonic IR. Open **IR options**, enable **Measure a gas spectrum** and check **Calculate molecular widths**. This switches off the specialized widths. You can keep a symmetric CO₂ or H₂O grid, including its saved fields and rotation-resolved optical lines.
+
+Choose **Moments** for both the absorber and the optional buffer gas.
+
+| Selection | Permanent dipole and quadrupole |
+|---|---|
+| **Auto** | Relaxed MP2. If the optical grid includes a CCSD(T) correction, add the CCSD(T) − MP2 difference in that correction basis. |
+| **RHF** | Original Hartree–Fock moments. |
+| **MP2** | Relaxed MP2 without the additional correction, even on a corrected grid. |
+| **MP2 + [CCSD(T) - MP2]** | Add the correction using **CC basis**, independently of the optical method. |
+
+With **Use saved fields**, the main basis and angular selectors control the new collision calculation. Auto reads the correction basis from the saved header. If that basis is unavailable, choose an explicit method and, for the composite calculation, an available correction basis. Optical coefficients alone cannot supply the full collision tensors. Each change of moment method or electronic basis requires **Calculate**.
+
+To reproduce the new pure-gas comparisons, load **CO2 preset** or **H2O preset**, keep the saved fields, choose **Calculate molecular widths**, **Auto**, **State-dependent widths** and **Line mixing**. Keep spherical aug-cc-pVTZ without extra diffuse layers. The supplied correction selects aug-cc-pVDZ. **Calculate** runs the electronic response and signed correction fields even with saved optical data. The report lists the method, basis, dipoles and quadrupoles. See [CO₂](examples/co2/correlated.md) and [water](examples/h2o/correlated.md).
+
+1. For a pure absorber, enter mole fraction `1` and leave **Buffer gas XYZ** blank. For a mixture, enter the absorber's mole fraction, the **total** pressure and one neutral partner in XYZ format. The partner coordinates are always in angstrom, independent of the absorber's unit selector. To calculate hydrogen fluoride diluted in H₂, use hydrogen fluoride as the main molecule and enter the following in **Buffer gas XYZ**.
+
+   ```text
+   2
+   Hydrogen
+   H 0 0 0
+   H 0 0 0.74
+   ```
+
+2. Leave **State-dependent widths** clear for a common capture width. Select it for rotational-state widths at 100–1000 K. Harmonic and anharmonic IR require **Resolve rotation** for state widths. For ordinary VCI select all modes and use the calculated equilibrium rotor without custom constants. The symmetric grids retain their own vibration-dependent optical rotation and spin weights. Radial IR includes rotation and uses the lowest-energy sampled geometry for collision properties.
+3. Optionally select **Line mixing** with state-dependent widths. The main **Spin weights** apply to the absorber, including self collisions. The pair below **Buffer gas XYZ** applies to the partner. These are relative statistical weights for even and odd J of a linear rotor, or symmetric and antisymmetric states for a detected C₂ exchange. The default is equal weights. If the relevant permanent dipole and quadrupole moments vanish, only capture contributes.
+4. Choose **Calculate** to compute the electronic response and spectrum. Check the report for the TDHF results, dispersion coefficient C₆ and any partner data. With those data saved, change temperature, pressure, absorber fraction, state widths or mixing and choose **Replot**. Adding a partner or editing either geometry requires **Calculate**.
+
+Both species must be neutral and closed shell, with no external field. The fixed partner geometry uses the absorber's basis, angular convention and diffuse settings. The response calculation requires a converged restricted HF solution, a stable singlet TDHF response and dipole-active virtual orbitals. This checks the singlet response only. See [the molecular collision model](MOLECULAR_COLLISIONS.md) for approximations and checks.
+
+### Water and carbon dioxide cell presets
+
+**H2O cell preset** loads the [water vapor comparison](examples/h2o/README.md) conditions. The [collision study](examples/h2o/collisions.md) compares calculated widths and spectra with experiment. With the symmetric H₂O grid selected, the preset enables **Calculated H2O widths**, **State-dependent widths** and **Line mixing**. State-dependent widths use the equilibrium dipole of the selected grid and require pure water vapor (mole fraction 1), 100–1000 K, all three modes, **VCI** and **Resolve rotation**. Saved fields and fresh grids both work. To compare the models, change **IR options** and choose **Replot** after each change.
+
+1. Clear **Line mixing** to keep individual rotational line widths while treating the lines independently.
+2. Clear **State-dependent widths** to use a single temperature-dependent capture width for pure water. This calculation uses the example's composite dipole, even when you choose a different electronic basis. It also works without the symmetric grid.
+3. Clear **Calculated H2O widths** to enter a manual Lorentz half-width for the gas mixture. Enter zero for Doppler broadening alone.
+
 For rotation-resolved CO₂ anharmonic VCI, check **Calculated CO2 widths** and **J-dependent widths**. This adds rotational transfer from the calculated quadrupole interaction. The collision model accepts temperatures up to 5000 K. Also check **Line mixing** to couple lines in the same isotope, vibrational transition, parity and branch through J changes of two. Both additions are off by default. **Replot** applies them without a new electronic solve. The [collision model and results](examples/co2/collisions.md) describe the approximation, numerical checks and remaining discrepancies.
 
-For [CO₂ in nitrogen](examples/co2/bend-cell.md), enable **N2 balance gas** under J-dependent widths, set the CO₂ mole fraction between zero and one and use total pressure. The program combines the CO₂ and N₂ contributions to widths and mixing using their partial pressures. The absorber column uses the CO₂ partial pressure alone. Pressure shifts are omitted. For other bath gases enter a manual effective width.
+For [CO₂ in nitrogen](examples/co2/bend-cell.md), enable **N2 balance gas** under J-dependent widths, set the CO₂ mole fraction between zero and one and use total pressure. The program combines the CO₂ and N₂ contributions to widths and mixing using their partial pressures. The absorber column uses the CO₂ partial pressure alone. Pressure shifts are omitted. For another bath gas you can enter a manual effective width on the grid, or switch to the [general calculation](#molecular-collisions) with a new electronic solve.
 
 **CO2 preset** fills the form with ¹⁶O–¹²C–¹⁶O, spherical MP2/aug-cc-pVTZ, the aug-cc-pVDZ CCSD(T) minus MP2 correction, VCI and rotational structure. It uses saved fields when installed. Check the status before pressing **Calculate**. The gas preset assumes 296.75 K, 1.02 bar, pure CO₂, 30.28 mm and a 1 cm⁻¹ sinc² first zero. Set a window around 560–740 cm⁻¹ to inspect the bend outside the published gas-cell range.
 
