@@ -3396,7 +3396,7 @@ void runRotorModelTests();
 void RunLinearRovibrationalTests();
 void RunInfraredMeasurementTests();
 void RunCO2CollisionTests();
-void RunSphericalTests();
+void RunSphericalTests(const std::filesystem::path& directory);
 void RunSphericalDerivativeTests();
 void RunSurfaceParallelTests();
 void RunIsotopicFieldTests();
@@ -3464,7 +3464,7 @@ int main(int argc, char** argv)
 		if (argc == 3 && std::string(argv[2]) == "--polarizability") { runDipoleResponseTests(sto); return 0; }
 		if (argc == 3 && std::string(argv[2]) == "--gaussian") { runGaussianTests(sto); return 0; }
 		if (argc == 3 && std::string(argv[2]) == "--spherical") {
-			RunSphericalTests();
+			RunSphericalTests(sto.parent_path());
 			RunSphericalDerivativeTests();
 			return 0;
 		}

@@ -73,7 +73,7 @@ These are first-order one-electron terms. Mass–velocity uses −α²/8 times t
 
 ## Regression checks
 
-Run `ctest --test-dir obj/build-ci -C Release -R "hartreefock_(soc|response|emission|phosphorescence)" --output-on-failure`. The external fixtures were generated with PySCF 2.15.1, Cartesian functions and the bundled basis. To regenerate them in a Python environment with PySCF and NumPy, run `tests/relativity_reference.py` (local) and `tests/derivative_reference.py` (local). The C++ tests use saved numbers and run independently of Python.
+Run `ctest --test-dir obj/build-ci -C Release -R "hartreefock_(soc|response|emission|phosphorescence)" --output-on-failure`. The relativity fixtures use PySCF 2.15.1 and Cartesian functions. Run [relativity_reference.py](tests/relativity_reference.py) with PySCF and NumPy to regenerate them. The shared helpers in [derivative_reference.py](tests/derivative_reference.py) also support a separate H–F energy check in both angular conventions. The C++ tests use saved numbers and run independently of Python.
 
 | Independent check | Reference or measured maximum absolute difference |
 | --- | --- |

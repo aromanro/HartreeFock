@@ -4,6 +4,7 @@
 #include "SpinOrbitalCCSD.h"
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <sstream>
 #include <stdexcept>
 
@@ -124,6 +125,34 @@ namespace {
         return {rhf.GetTotalEnergy(),rhf.CalculateMp2Energy(),energy};
     }
 
+    // Independent PySCF references from tests/derivative_reference.py,
+    // using the repository's aug-cc-pVDZ basis and a 1.75 bohr H-F bond.
+    void hydrogenFluoride(const std::filesystem::path& directory) {
+        Chemistry::Basis basis;
+        basis.Load((directory / "aug-cc-pvdz.1.nw").string());
+        require(basis.spherical && basis.Supports(1,9),"Expected spherical aug-cc-pVDZ for H and F");
+        Molecule m;
+        m.atoms={*basis.FindAtomByZ(1),*basis.FindAtomByZ(9)};
+        m.atoms[1].SetPosition({0.,0.,1.75});
+        m.alphaElectrons=m.betaElectrons=5;
+        auto check=[&](bool spherical,int count,double energy,double correlation) {
+            m.spherical=spherical;
+            m.Init();
+            require(m.CountNumberOfContractedGaussians()==count,"H-F aug-cc-pVDZ AO count");
+            RestrictedHartreeFock hf;
+            hf.UseDIIS=true;
+            hf.normalIterAfterDIIS=0;
+            hf.Init(&m);
+            hf.Calculate();
+            require(hf.converged && std::abs(hf.GetTotalEnergy()-energy)<1.e-8,
+                    "H-F RHF energy differs from PySCF");
+            require(std::abs(hf.CalculateMp2Energy()-correlation)<1.e-7,
+                    "H-F MP2 correlation differs from PySCF");
+        };
+        check(basis.spherical,32,-100.03300532114476,-.22508702880901);
+        check(false,34,-100.03394784565378,-.23181724604018);
+    }
+
     void rotations() {
         auto m=pair();
         m.spherical=true;
@@ -146,8 +175,9 @@ namespace {
     }
 }
 
-void RunSphericalTests() {
+void RunSphericalTests(const std::filesystem::path& directory) {
     shells();
     integrals();
     rotations();
+    hydrogenFluoride(directory);
 }

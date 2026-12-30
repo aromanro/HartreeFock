@@ -6,8 +6,6 @@
 .vs/HartreeFock/v16/.suo
 *.dat
 *.aps
-HartreeFock/Tests.h
-HartreeFock/Tests.cpp
 *.bak
 HartreeFock/tests.txt
 *.obj
@@ -33,8 +31,24 @@ HartreeFock/x64/Debug/HartreeFock.vcxproj.FileListAbsolute.txt
 /lib/
 /HartreeFock/x64/
 
-# Local benchmarks, reference calculations and comparison data
-/tests/
+# Keep test sources and recorded calibration tables. Omit local runs and reports.
+/tests/x64/
+/tests/Win32/
+/tests/Debug/
+/tests/Release/
+/tests/dl_benchmark/results/*
+!/tests/dl_benchmark/results/auto_check.csv
+!/tests/dl_benchmark/results/comparison.csv
+!/tests/dl_benchmark/results/crossover.csv
+!/tests/dl_benchmark/results/electronic_scale.csv
+!/tests/dl_benchmark/results/eom_scale.csv
+!/tests/dl_benchmark/results/vibrational_scale.csv
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# Earlier local spectrum comparisons
 /spectrum_comparison/
 
 # Local review notes and reference guides

@@ -10,12 +10,11 @@ Combining older object files with the new layouts can crash the application.
 
 ## CMake and CTest
 
-All 16 CTest groups build from the sources in `HartreeFock/`. A clean checkout
-has everything needed for these tests. The optional benchmark sources, Python
-scripts and external comparison data under `tests/` and `spectrum_comparison/`
-are local files. CMake adds each benchmark target only when its source is
-present. Commands using those scripts assume a local copy. Visual Studio
-creates `tests/x64/` for the console executable during a native build.
+The 18 CTest groups build from `HartreeFock/` and run with the bundled
+basis files. The [test guide](tests/README.md) covers the optional Windows
+dialog tests, Python reference calculations, OpenMolcas inputs and solver
+benchmarks. Visual Studio writes the native console executable under
+`tests/x64/`. Git ignores those build products.
 
 Run these commands from the repository root. The example uses CMake 4.2.3
 and Visual Studio 2026. Use `cmake --help` to see the available generators.
@@ -36,11 +35,11 @@ Other CMake projects can add the `HartreeFock` source subdirectory and link
 `HartreeFock::Numerics`. The sibling DMRG project uses this target. The
 standalone build has no dependency on the DMRG project.
 
-The full CTest run includes 16 groups. The structure tests rotate N₂, check a
-spin instability in stretched H₂ and exercise a warm start for LiH. The CI
-tests include 6-31G water, dissociated N₂ and a C₂ bond scan. The response
-and spectrum tests include open-shell atoms and energy-only EOM cutoffs.
-Use the `phase5` label to rerun nine of the [structure, relativity and spectroscopy tests](#structure-relativity-and-spectroscopy-tests).
+The structure tests rotate N₂, check a spin instability in stretched H₂
+and exercise a warm start for LiH. The CI tests include 6-31G water,
+dissociated N₂ and a C₂ bond scan. The response and spectrum tests include
+open-shell atoms and energy-only EOM cutoffs.
+Use the `phase5` label to rerun eleven of the [structure, relativity and spectroscopy tests](#structure-relativity-and-spectroscopy-tests).
 Use an anchored name to run a single group.
 
 ```powershell
@@ -61,7 +60,7 @@ types, and keep the [Eigen ABI settings](LIBRARY_ABI.md) consistent.
 msbuild .\HartreeFock.sln /t:HartreeFockNumericsTests /p:Configuration=Release /p:Platform=x64 /p:EigenIncludeDir=C:\LIBs\eigen
 if ($LASTEXITCODE -ne 0) { throw "Numerical build failed" }
 $test = "./tests/x64/Release/HartreeFockNumericsTests.exe"
-foreach ($group in 'gaussian','response','polarizability','structure','soc','vibrations','anharmonic','emission','properties','phosphorescence') {
+foreach ($group in 'gaussian','spherical','response','polarizability','structure','large-basis','soc','vibrations','anharmonic','emission','properties','phosphorescence') {
     & $test ./HartreeFock/sto3g.txt "--$group"
     if ($LASTEXITCODE -ne 0) { throw "Failed test group $group" }
 }
@@ -71,19 +70,20 @@ The CMake executable `build-cmake/HartreeFock/Release/hartreefock_boundary_tests
 accepts the same switches. Pass the repository's `sto3g.txt` as the first
 argument and one switch per invocation. Without a switch the executable runs
 the boundary regression. The other existing CTest groups use `--ci`, `--mrpt2`,
-`--eom-chplus` and `--noci-water`.
+`--eom-chplus`, `--noci-water` and `--hydrogen-et`.
 
 ## Structure, relativity and spectroscopy tests
 
 | CTest group | Console switch | Main checks |
 |---|---|---|
-| `hartreefock_spherical` | `--spherical` | Pure D–H shells, SP and Cartesian counts, all four ERI indices, rotations, charges, CCSD(T), CIS tracking, derivatives, MP2 dipoles and relativistic operators |
+| `hartreefock_spherical` | `--spherical` | Spherical and Cartesian H–F RHF and MP2 energies against PySCF, pure D–H shells, SP and Cartesian counts, all four ERI indices, rotations, charges, CCSD(T), CIS tracking, derivatives, MP2 dipoles and relativistic operators |
 | `hartreefock_gaussian` | `--gaussian` | Gaussian center derivatives through second order, shifted powers, Coulomb centers, ERI permutations and Boys table growth |
 | `hartreefock_response` | `--response` | RHF and UHF response, Cartesian gradients, Hessians and permanent dipole Jacobians |
 | `hartreefock_polarizability` | `--polarizability` | Static and damped tensors, absolute cross sections, direct TDHF vs full state sum, finite fields, boron zero modes, hydrogen isotropy, resonance handling and CSV |
 | `hartreefock_structure` | `--structure` | Cartesian derivatives, relaxed MP2 vs finite fields, CCSD vs FCI dipoles and Jacobians, projected BFGS, trial rollback, corrected totals and two-surface LiH relaxation |
+| `hartreefock_large-basis` | `--large-basis` | Tilted CO with Cartesian aug-cc-pVTZ, tight and diffuse integral products and packed vs direct RHF contractions |
 | `hartreefock_soc` | `--soc` | Spin–orbit signs, singlet and triplet CIS parent solvers, unstable triplets, multiplet cutoffs, workspace limits, mixed strengths, Na splitting and scalar mass–velocity and Darwin terms |
-| `hartreefock_vibrations` | `--vibrations` | Normal modes, IR units, spin weights, [effective rotor and Coriolis tests](HartreeFock/RotorModelTests.cpp), dense and iterative [DVR fits](HartreeFock/RadialFitTests.cpp), a 16,386-point oscillator, double-well parity, energy rescaling, radial cutoffs and Franck–Condon overlaps |
+| `hartreefock_vibrations` | `--vibrations` | Normal modes, IR units, spin weights, [CO₂ collision widths and line mixing](HartreeFock/CO2CollisionTests.cpp), [effective rotor and Coriolis tests](HartreeFock/RotorModelTests.cpp), dense and iterative [DVR fits](HartreeFock/RadialFitTests.cpp), a 16,386-point oscillator, double-well parity, energy rescaling, radial cutoffs and Franck–Condon overlaps |
 | `hartreefock_anharmonic` | `--anharmonic` | [VPT2, VCI, resonances and hot bands](HartreeFock/AnharmonicTests.cpp), [force fields](HartreeFock/AnharmonicFieldTests.cpp) for water, HD⁺ and MP2 HeH⁺ |
 | `hartreefock_emission` | `--emission` | CIS phase and root following, excited totals and analytical gradients against numerical and independent references |
 | `hartreefock_properties` | `--properties` | Job dispatch, MP2 IR, unit changes, water IR and vibronic bands, hydrogen fluoride cutoffs and fitted line positions, LiH band maxima, mass changes and cancellation |
@@ -93,20 +93,37 @@ the boundary regression. The other existing CTest groups use `--ci`, `--mrpt2`,
 For examples see [structure and derivatives](STRUCTURE.md), [relativistic
 corrections](RELATIVITY.md) and [vibrations and emission](VIBRATIONS.md).
 
-### Optional local benchmarks
+### Optional Windows benchmarks
 
-If you maintain local sources in `tests/dl_benchmark/`, build
-`hartreefock_dl_benchmark` explicitly to compare elapsed time and peak
-memory for matched dense and Davidson–Liu roots. The larger sweeps use
-`hartreefock_electronic_scale` and `hartreefock_eom_scale` to measure
-the [electronic solver crossovers](HartreeFock/ElectronicSolverPolicy.h).
-The [VCI and radial DVR solver choices](HartreeFock/VibrationalSolverPolicy.h)
-use the original `hartreefock_dl_benchmark` target for calibration. Run
-`python -B tests/dl_benchmark/vibrational_scale.py --check --verify-solves`
-to check the stored choices against the compiled policy and compare the
-Automatic spectra with fresh dense results.
+The [Davidson–Liu benchmarks](tests/dl_benchmark/README.md) compare timings,
+memory and energies for dense and iterative solvers. Build the three targets
+explicitly in a Windows x64 configuration with `BUILD_TESTING=ON`. Check
+the saved tables against the current solver policies with these commands.
 
-### Exercise the Windows dialogs with local scripts
+```powershell
+cmake --build build-cmake --config Release --target hartreefock_dl_benchmark hartreefock_electronic_scale hartreefock_eom_scale
+$bin = "build-cmake/HartreeFock/Release"
+python -B tests/dl_benchmark/summarize_scale.py --exe "$bin/hartreefock_electronic_scale.exe" --check
+python -B tests/dl_benchmark/vibrational_scale.py --exe "$bin/hartreefock_dl_benchmark.exe" --check
+```
+
+Append `--verify-solves` to either check for fresh dense and Automatic
+calculations. The electronic calibration uses Cartesian functions. For
+spherical comparisons, run `run.py --suite electronic --spherical` as
+described in the [benchmark guide](tests/dl_benchmark/README.md#reproduce).
+
+### Exercise the Windows dialogs
+
+After building the native x64 Release application, run the [six dialog
+tests](tests/README.md#windows-dialogs) one at a time in an interactive Windows
+session. They share a private test profile. Keep Python assertions enabled.
+
+Run `python -B tests/spherical_ir_smoke.py` to check basis-file defaults,
+Cartesian and spherical overrides, orbital counts and the CO₂ preset. The
+test uses the packaged fields to replot gas-cell spectra with changes to
+temperature, pressure, composition, broadening and line mixing. It also
+starts a fresh calculation and checks progress, cancellation and retention
+of the previous chart.
 
 Run `python -B tests/scan_smoke.py` to check recovery from a failed scan point, neutral NO with automatic populations, cancellation during a large integral calculation and replotting a saved Structure result afterwards. As with the other Windows smoke tests, you may pass the application path as the first argument.
 
@@ -114,11 +131,11 @@ Run `python -B tests/polarizability_smoke.py` to exercise **Computation > Dipole
 
 Run `python -B tests/cis_spectrum_smoke.py` after building the x64 Release application to check the solver controls for CIS, CIS(D), UCIS, UCIS(D), TDHF, UTDHF, guided ΔSCF, NOCI and EOM seeds. It checks saved preferences, full-spectrum fallback and replot. The water cases check the signed warnings for both EOM methods and verify that the neighboring bright line remains on the chart. Run the GUI tests one at a time because they share a test profile. The numerical `hartreefock_boundary` and `hartreefock_ci` groups check dense and Davidson results, selection limits, stability, zero modes, cancellation and corrected state ordering. For a larger water calculation, run `./tests/x64/Release/HartreeFockNumericsTests.exe ./HartreeFock/sto3g.txt --diffuse-water`.
 
-The native GUI build copies [hydrogen-et.nw](HartreeFock/hydrogen-et.nw) alongside the executable with the other basis files. Keep this file when distributing the application. To exercise the [hydrogen Lyman preset](README.md#hydrogen-lyman-series), run `python tests/hydrogen_spectrum_smoke.py` from the repository root in an interactive Windows session after building the x64 Release application. Pass a different executable path as the first argument if needed.
+The native GUI build copies [hydrogen-et.nw](HartreeFock/hydrogen-et.nw) alongside the executable with the other basis files. Keep this file when distributing the application. To exercise the [hydrogen Lyman preset](README.md#hydrogen-lyman-series), run `python -B tests/hydrogen_spectrum_smoke.py` from the repository root in an interactive Windows session after building the x64 Release application. Pass a different executable path as the first argument if needed.
 
 The hydrogen test sets `HARTREEFOCK_TEST_PROFILE` for its child process to keep the test settings separate from your normal profile. It starts with O and F selected and four extra diffuse layers. It checks the isolated H orbital count, five stick positions, a two-line replot and preservation of the molecule settings.
 
-After building the native x64 Release solution, run `python tests/property_dialog_smoke.py` from the repository root in an interactive Windows session. The test launches a separate copy of the application in the GUI test profile with zero extra diffuse layers. It checks derivative sensitivity, radial scan recovery, spin weights, cutoff replots, main charts, export, cancellation and retention of results. It uses Python's standard library. Pass a different executable path as the first argument if needed. Run the property and hydrogen smoke tests sequentially because they share the test profile.
+After building the native x64 Release solution, run `python -B tests/property_dialog_smoke.py` from the repository root in an interactive Windows session. The test launches a separate copy of the application in the GUI test profile with zero extra diffuse layers. It checks derivative sensitivity, radial scan recovery, spin weights, cutoff replots, main charts, export, cancellation and retention of results. It uses Python's standard library. Pass a different executable path as the first argument if needed. Run the property and hydrogen smoke tests sequentially because they share the test profile.
 
 The Windows smoke test exercises the CIS surface and spin–orbit parent solvers, correlated dipole choices, field step, harmonic intensity units, rotor parameters and mode overrides, DVR fit comparison, **Show in main chart**, **Replot main spectrum**, and restoring the previous chart. It switches DVR solvers on saved radial IR and emission curves. It also checks recovery from an oversized anharmonic basis, VPT2 and VCI replots, partial VCI warnings, water hot bands, saved settings and changes that require a new force field. It uses Windows `PrintWindow` to render its own document view off screen and checks for the plotted series in bright, dark and restored views. No desktop screenshot is needed.
 
@@ -134,8 +151,11 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 python tests/derivative_reference.py
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 python tests/relativity_reference.py
 ```
 
-The derivative script uses the repository
-STO-3G coefficients, Cartesian functions and bohr. It prints HF energies,
+The [derivative script](tests/derivative_reference.py) checks H–F at 1.75 bohr
+using the bundled aug-cc-pVDZ basis. It reports 32 spherical and 34 Cartesian
+functions, the RHF total and the all-electron MP2 correlation energy for each.
+The remaining derivative cases use the repository STO-3G coefficients,
+Cartesian functions and bohr. It prints HF energies,
 gradients and upper-triangular Hessians for H₂, water and its cation, then
 first-singlet CIS totals and gradients for LiH and water. Preserve the atom
 order in each fixture. The HF and CIS water geometries differ.
@@ -201,7 +221,7 @@ the system, convergence, build and machine load.
 
 ### Regenerating the independent references
 
-Python is optional. `tests/ci_reference.py` (local) uses PySCF
+Python is optional. [tests/ci_reference.py](tests/ci_reference.py) uses PySCF
 and NumPy to print the small-system references, including oscillator strengths
 and occupations, and to check three sets of orbital derivatives by finite
 differences. It uses Cartesian functions, bohr and hartree. These commands were
@@ -298,9 +318,9 @@ orbital rotations, the LiH variance and determinant counts, open-shell Li,
 two spin projections of triplet H₄, separated fragments, frozen cores, rank loss,
 denominator sweeps, cancellation, memory rejection and both backend paths.
 The adapter tests cover settings, corrected line order, dark states, scans
-and state tracking. Local reference calculations use
-`tests/mrpt2_reference.py`, `tests/mrpt2_scan_reference.py` and the jobs in
-`tests/openmolcas/`. Only regeneration requires Python and OpenMolcas.
+and state tracking. To regenerate the independent targets, run
+[the PySCF scripts](tests/README.md#independent-references) or the
+[OpenMolcas jobs](tests/openmolcas/README.md). CTest uses fixed values.
 
 The explicit reference uses full-basis CI links and transformed integrals.
 The streamed calculation generates signed substitutions by charged active

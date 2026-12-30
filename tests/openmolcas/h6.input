@@ -1,0 +1,41 @@
+* H6, C1, bohr. Explicit STO-3G coefficients from HartreeFock/sto3g.txt.
+&GATEWAY
+  Basis Set
+  H..... / inline
+  1.0 0
+  3 1
+  3.42525091
+  0.62391373
+  0.16885540
+  0.15432897
+  0.53532814
+  0.44463454
+  H1 0 0 0
+  H2 0 0 1.8
+  H3 0 0 3.6
+  H4 0 0 5.4
+  H5 0 0 7.2
+  H6 0 0 9.0
+  End Of Basis
+  NoCD
+&SEWARD
+&SCF
+  Charge = 0
+  Spin = 1
+  Thresholds = 1.0d-11 1.0d-9 1.0d-9 1.0d-9
+&RASSCF
+  CIonly
+  Spin = 1
+  Symmetry = 1
+  Inactive = 2
+  NActEl = 2 0 0
+  Ras2 = 2
+  CIRoot = 1 1 1
+  Thrs = 1.0d-11 1.0d-8 1.0d-8
+&CASPT2
+  Multistate = 1 1
+  IPEAshift = 0.0
+  Frozen = 0
+  Deleted = 0
+  MaxIter = 100
+  Convergence = 1.0d-10

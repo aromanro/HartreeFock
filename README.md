@@ -326,6 +326,8 @@ auto triples = eom.spectrum({5, 0.}, true);
 
 In both spectra, `transitions` retains every selected root in final energy order. Use `line.hasNegativeEOMStrength()` to identify warnings and `line.getSignedDipoleStrength()` or `line.getSignedOscillatorStrength()` to inspect the raw result. The ordinary strength and rate getters return zero for negative products. Both transition moments remain available. `upperState` is the displayed state number and `eomParentRoot` is the original one-based EOM root.
 
+The [test guide](tests/README.md) covers CTest, Windows dialog checks, independent references and optional solver benchmarks. The spherical regression checks both angular conventions against PySCF for H–F with aug-cc-pVDZ.
+
 The numerical boundary tests cover H₂⁺, H₂, Li and water. The CTest case `hartreefock_eom_chplus` compares bright and dark CH⁺ transitions against [CCpy's all-electron Olsen-basis reference](https://github.com/piecuch-group/ccpy/blob/1acfa2c97/tests/chplus/test_eomccsdtastar_chplus.py). To run that case directly, pass `sto3g.txt --eom-chplus` to the numerical test executable. The CH⁺ test supplies its own basis.
 
 #### FCI, CASCI and CASSCF

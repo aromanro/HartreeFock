@@ -116,8 +116,8 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
 endif()
 
 if(BUILD_TESTING)
-  # Performance benchmarks are local extras. The regression suite below
-  # is self-contained and available in a clean checkout.
+  # Benchmarks are opt-in. Consumers can also copy the numerical library
+  # without the sibling tests directory.
   set(benchmark_dir "${CMAKE_CURRENT_SOURCE_DIR}/../tests/dl_benchmark")
   if(EXISTS "${benchmark_dir}/benchmark.cpp")
     add_executable(hartreefock_dl_benchmark EXCLUDE_FROM_ALL "${benchmark_dir}/benchmark.cpp")

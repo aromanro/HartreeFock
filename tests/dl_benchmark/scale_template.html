@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Electronic solver crossovers</title>
+<style>
+:root{color-scheme:light dark;--dense:light-dark(#255489,#9ccbff);--dl:light-dark(#00715c,#6ce0bf);
+  --rule:color-mix(in srgb,CanvasText 18%,Canvas);--soft:color-mix(in srgb,CanvasText 4%,Canvas)}
+body{margin:0;color:CanvasText;background:Canvas;font:15px/1.5 system-ui,sans-serif}
+main{max-width:1020px;margin:auto;padding:28px 20px}
+h1{font-size:clamp(25px,4vw,36px);line-height:1.15;letter-spacing:-.03em;margin:8px 0}
+nav{display:flex;align-items:end;flex-wrap:wrap;gap:12px 20px;margin:22px 0 16px}
+label{display:grid;gap:4px;font-weight:600}
+select{font:inherit;padding:7px;border-radius:6px;border:1px solid var(--rule)}
+output{align-self:center;max-width:34ch;font-variant-numeric:tabular-nums}
+.wrap{overflow:auto}
+table{width:100%;border-spacing:0;font-size:14px;font-variant-numeric:tabular-nums;white-space:nowrap}
+td,th{padding:8px 10px;text-align:right;border-bottom:1px solid var(--rule)}
+td:first-child,th:first-child{text-align:left}
+thead,tr:hover{background:var(--soft)}
+.bar{min-width:180px;width:30%}
+.axis{display:flex;justify-content:space-between}
+.dense{color:var(--dense)}.dl{color:var(--dl)}
+.track{height:12px;background:linear-gradient(to right,transparent calc(50% - .5px),CanvasText 50%,transparent calc(50% + .5px))}
+.track span{display:block;background:currentColor;height:100%}
+.switch td{border-top:2px dashed var(--dl)}
+footer{font-size:13px;margin-top:18px;max-width:96ch}a{color:var(--dense)}
+</style>
+<main>
+<a href="crossover.csv">Median timings (CSV)</a>
+<h1>Electronic solver crossovers</h1>
+<nav aria-label="Benchmark selection">
+  <label>Electronic block<select id="op"></select></label>
+  <label>Roots<select id="roots"></select></label>
+  <output id="choice" aria-live="polite"></output>
+</nav>
+<div class="wrap"><table>
+<thead><tr><th>System</th><th>Dimension</th><th>Dense (ms)</th><th>DL (ms)</th>
+<th class="bar"><div class="axis"><span class="dense">← Dense faster</span><span class="dl">DL faster →</span></div></th>
+<th>Speedup</th><th>Automatic</th><th>Trials</th></tr></thead>
+<tbody id="data"></tbody>
+</table></div>
+<footer>
+<p>DL means Davidson–Liu. Speedup compares the faster median with the slower one.
+Each doubling adds the same length to a bar. A dashed line marks the first sampled
+dimension where Automatic starts with DL.</p>
+<p>H₂ and HF labels count units in a chain. Open-shell chains include one extra H atom.
+EOM timings cover the initial CIS vectors. Timings exclude SCF and failed searches.
+Some cases ran concurrently on different logical processors. Single trials and close results
+are sensitive to system load.</p>
+</footer>
+</main>
+<script>
+const {thresholds,rows} = /*DATA*/;
+const op = document.getElementById("op"), roots = document.getElementById("roots");
+const data = document.getElementById("data"), choice = document.getElementById("choice");
+const methods = {cis:"Singlet CIS",triplet:"Triplet CIS",ucis:"UCIS",tdhf:"TDHF",utdhf:"UTDHF",
+                 RHF:"Restricted EOM seeds",UHF_cation:"Unrestricted EOM seeds"};
+const number = n => Number(n).toLocaleString("en-US",{maximumSignificantDigits:5});
+function draw() {
+  const threshold = thresholds[op.value][roots.value];
+  choice.textContent = threshold ? "Automatic starts Davidson–Liu at dimension " + number(threshold) + "." :
+                                   "Automatic uses dense diagonalization.";
+  data.replaceChildren();
+  let switched = false;
+  for (const r of rows) {
+    if (r.operator !== op.value || r.roots !== roots.value) continue;
+    const tr = data.insertRow(), ratio = Number(r.dense_over_dl);
+    const dl = ratio >= 1, speed = dl ? ratio : 1/ratio;
+    const cell = text => { const td = tr.insertCell(); td.textContent = text; return td; };
+    cell(r.fixture.replace(/^h2-/,"H₂ × ").replace(/^hf-/,"HF × ").replaceAll("_"," "));
+    cell(number(r.dimension));
+    cell(number(r.dense_ms));
+    cell(number(r.dl_ms));
+    const bar = document.createElement("span");
+    const track = document.createElement("div");
+    const width = Math.min(50,12.5 * Math.log2(speed));
+    bar.style.width = width + "%";
+    bar.style.marginLeft = (dl ? 50 : 50 - width) + "%";
+    track.className = "track " + (dl ? "dl" : "dense");
+    track.append(bar);
+    cell("").append(track);
+    cell((dl ? "DL " : "Dense ") + speed.toFixed(2) + "×").className = dl ? "dl" : "dense";
+    const auto = r.automatic_start === "Davidson";
+    if (auto && !switched) tr.className = "switch";
+    switched = auto;
+    cell(auto ? "DL" : "Dense");
+    cell(r.repeats);
+  }
+}
+function setRoots(k) {
+  const counts = Object.keys(thresholds[op.value]);
+  roots.replaceChildren(...counts.map(n => new Option(n,n)));
+  roots.value = counts.includes(k) ? k : counts[0];
+  draw();
+}
+for (const [key,label] of Object.entries(methods))
+  if (thresholds[key]) op.add(new Option(label,key));
+op.onchange = () => setRoots(roots.value);
+roots.onchange = draw;
+setRoots("5");
+</script>
+</html>
