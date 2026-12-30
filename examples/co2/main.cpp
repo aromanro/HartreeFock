@@ -32,7 +32,8 @@ std::string basisLabel(const std::string& path) {
 }
 
 const char* usage =
-    "Append --spherical for pure shells or --cartesian (default), --probe-step Q for the CC grid.\n"
+    "Electronic jobs default to --cartesian. Append --spherical for pure shells, --probe-step Q for the CC grid.\n"
+    "Saved spectra use the fields' convention. An angular flag checks it without converting the fields.\n"
     "hartreefock_co2 optimize basis.nw output.csv [jobs]\n"
     "hartreefock_co2 quadrupole basis.nw minimum.field output.csv --spherical\n"
     "hartreefock_co2 bend mp2.field delta.field output-prefix\n"
@@ -307,6 +308,7 @@ void fullField(const std::string& path,const Grid& base,const std::string& prefi
 // Collect energies only. The smaller-basis field supplies higher derivatives
 // in the same mass-weighted displacements about its own minimum.
 void harmonic(const std::string& path,const Grid& base,const std::string& prefix,int jobs) {
+    base.requireConvention(spherical);
     Chemistry::Basis basis;
     basis.Load(path);
     CO2 model(basis,spherical);
@@ -734,6 +736,7 @@ void simulate(const Grid& base,const Grid* delta,const std::string& prefix,const
 int main(int argc,char** argv) try {
     std::cerr<<std::setprecision(12);
     if(argc<4) throw std::invalid_argument(usage);
+    std::optional<bool> requested;
     while (argc>3) {
         const std::string_view flag=argv[argc-1];
         if (flag=="--j-widths" || flag=="--mixing") {
@@ -741,7 +744,9 @@ int main(int argc,char** argv) try {
             mixing|=flag=="--mixing";
             --argc;
         } else if (flag=="--spherical" || flag=="--cartesian") {
-            spherical=flag=="--spherical";
+            if(requested && *requested!=(flag=="--spherical"))
+                throw std::invalid_argument("Choose only one of --spherical and --cartesian.");
+            requested=flag=="--spherical";
             --argc;
         } else if (std::string_view(argv[argc-2])=="--probe-step") {
             correctionStep=number(argv[argc-1]);
@@ -750,15 +755,28 @@ int main(int argc,char** argv) try {
         } else break;
     }
     if(argc<4) throw std::invalid_argument(usage);
+    spherical=requested.value_or(false);
+    const auto archive=[&](const char* path) {
+        auto base=loadGrid(path,false);
+        if(requested) base.requireConvention(*requested);
+        return base;
+    };
+    const auto savedCorrection=[](const Grid& base,const char* path) -> std::optional<Grid> {
+        if(!path || std::string_view(path)=="-") return std::nullopt;
+        auto delta=loadGrid(path,true);
+        delta.requireConvention(base.spherical());
+        return delta;
+    };
     const std::string command=argv[1];
     if(jWidths && command!="spectrum" && command!="preset") throw std::invalid_argument(usage);
     if(command=="bend") {
         if(argc!=5) throw std::invalid_argument(usage);
-        co2::bendDecomposition(argv[2],argv[3],argv[4]);
+        co2::bendDecomposition(archive(argv[2]),loadGrid(argv[3],true),argv[4]);
         return 0;
     }
     if(command=="preset") {
         if(argc!=6 && argc!=8) throw std::invalid_argument(usage);
+        spherical=archive(argv[3]).spherical();
         preset(argv[2],argv[3],argv[4],argv[5],argc==8 ? number(argv[6]) : 1900.,argc==8 ? number(argv[7]) : 6600.);
         return 0;
     }
@@ -785,6 +803,7 @@ int main(int argc,char** argv) try {
         calculate(command,argv[2],argv[3],int(jobs));
     } else if(command=="spherical-point") {
         if(argc!=8) throw std::invalid_argument(usage);
+        if(requested && !*requested) throw std::invalid_argument("spherical-point always uses pure shells.");
         Chemistry::Basis basis;
         basis.Load(argv[2]);
         CO2 model(basis); // Independent Cartesian-subspace control.
@@ -840,9 +859,8 @@ int main(int argc,char** argv) try {
         dispersion(argv[2],minimum(argv[3]),argv[4]);
     } else if(command=="diagnose" || command=="origins") {
         if(argc>(command=="diagnose"?5:6)) throw std::invalid_argument(usage);
-        const auto base=loadGrid(argv[2],false);
-        std::optional<Grid> delta;
-        if(argc>=5 && std::string(argv[4])!="-") delta=loadGrid(argv[4],true);
+        const auto base=archive(argv[2]);
+        const auto delta=savedCorrection(base,argc>=5 ? argv[4] : nullptr);
         if(command=="diagnose") diagnose(base,delta ? &*delta : nullptr,argv[3]);
         else {
             const double n=argc==6 ? number(argv[5]) : 8.;
@@ -899,9 +917,8 @@ int main(int argc,char** argv) try {
             } else throw std::invalid_argument(usage);
         }
         const auto grid=detectorGrid(gridPath);
-        const auto base=loadGrid(argv[2],false);
-        std::optional<Grid> delta;
-        if(end>=5 && std::string(argv[4])!="-") delta=loadGrid(argv[4],true);
+        const auto base=archive(argv[2]);
+        const auto delta=savedCorrection(base,end>=5 ? argv[4] : nullptr);
         simulate(base,delta ? &*delta : nullptr,argv[3],p,grid,thin,nitrogen,xN2,branches);
     } else throw std::invalid_argument(usage);
     return 0;

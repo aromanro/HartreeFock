@@ -9,11 +9,9 @@
 namespace co2 {
 // Same force fields, isotopes, thermal cutoffs and linear instrument model
 // as the spherical NIST comparison. No measured frequencies enter assignments.
-inline void bendDecomposition(const std::string& basePath,const std::string& deltaPath,
+inline void bendDecomposition(const Grid& base,const Grid& delta,
                               const std::string& outputPrefix) {
-    const auto base=loadGrid(basePath,false),delta=loadGrid(deltaPath,true);
-    if(base.basis.starts_with("spherical ")!=delta.basis.starts_with("spherical "))
-        throw std::invalid_argument("Inconsistent angular basis labels.");
+    delta.requireConvention(base.spherical());
     CO2 model;
     model.radius=base.radius;
     const auto field=model.field(model.combine(base.t,delta.radius,delta.t));

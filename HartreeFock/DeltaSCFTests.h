@@ -385,7 +385,7 @@ inline void checkDeltaSCFRelaxation(const Chemistry::Basis& basis)
 }
 
 // d-aug-cc-pVDZ, rOH = 0.95784 angstrom, angle = 104.508 degrees.
-// Reference seeds came from symmetry-resolved CIS and an independent SVD.
+// Cartesian reference seeds came from symmetry-resolved CIS and an independent SVD.
 // For both bright bands the largest canonical particle contribution is
 // less than 25%, so a single canonical promotion cannot stand in for the NTO.
 inline void checkGuidedDeltaSCFWater(Systems::Molecule& water, bool orthonormal)
@@ -400,7 +400,7 @@ inline void checkGuidedDeltaSCFWater(Systems::Molecule& water, bool orthonormal)
     parent.enforceAtomicSymmetry = true; // Must stay inactive for water.
     parent.Init(&water);
     parent.Calculate();
-    if (!parent.converged || parent.numberOfOrbitals != 61)
+    if (!parent.converged || parent.numberOfOrbitals != (water.spherical ? 58 : 61))
         throw std::runtime_error("CIS-guided water RHF failed");
     const auto C = parent.C;
     const double energy = parent.GetTotalEnergy();
@@ -429,14 +429,24 @@ inline void checkGuidedDeltaSCFWater(Systems::Molecule& water, bool orthonormal)
         if (!(std::abs(pure.singletEnergyHartree.value() * Hartree - singletEV) < 1.e-6 &&
               std::abs(strength - projectedF) < (f > 0. ? 1.e-7 : 1.e-12)))
             throw std::runtime_error("Spin-adapted water regression at root " + std::to_string(root));
-        std::cout << "Water " << (orthonormal ? "orthonormal" : "AO") << " root " << root
-                  << "  f = " << line.getOscillatorStrength() << "  spin-adapted f = " << strength
+        std::cout << "Water " << (orthonormal ? "orthonormal" : "AO") << " root " << root;
+        if (water.spherical)
+            std::cout << "  determinant = " << line.getEnergyEV() << " eV  singlet = "
+                      << result.singletEnergyHartree.value() * Hartree << " eV";
+        std::cout << "  f = " << line.getOscillatorStrength() << "  spin-adapted f = " << strength
                   << "  singlet weight = " << pure.spinProjection->targetWeight << '\n';
     };
     // B1, dark A2, A1 in increasing CIS energy.
-    check(1, 4, 16, 8.65074318, .999474325, 6.17373077, 6.37358938, 5.97387217, .0155946231, .0312700);
-    check(2, 4, 10, 10.33126710, .999730754, 7.91622330, 7.99191757, 7.84052902, 0., 0.);
-    check(3, 3, 16, 10.89207463, .739033541, 8.69359771, 9.02953002, 8.35766540, .0489099351, .0974097);
+    if (water.spherical) {
+        // Native spherical results, reproduced in both AO and orthonormal SCF.
+        check(1, 4, 17, 8.66139675, .999470621, 6.18537373, 6.38451561, 5.98623184, .0155584968, .0311972762);
+        check(2, 4, 10, 10.33710879, .999729948, 7.92612068, 8.00173467, 7.85050669, 0., 0.);
+        check(3, 3, 9, 10.90094580, .736907976, 8.70830528, 9.04505812, 8.37155244, .0489256573, .0974353307);
+    } else {
+        check(1, 4, 16, 8.65074318, .999474325, 6.17373077, 6.37358938, 5.97387217, .0155946231, .0312700);
+        check(2, 4, 10, 10.33126710, .999730754, 7.91622330, 7.99191757, 7.84052902, 0., 0.);
+        check(3, 3, 16, 10.89207463, .739033541, 8.69359771, 9.02953002, 8.35766540, .0489099351, .0974097);
+    }
     if (!parent.converged || parent.C != C || parent.GetTotalEnergy() != energy)
         throw std::runtime_error("CIS-guided water calculations modified the parent");
 }

@@ -1,0 +1,106 @@
+# Hydrogen fluoride infrared lines and the hydrogen Lyman series
+
+The [numerical client](compare.cpp) predicts line positions and strengths without measured frequencies, scale factors or empirical offsets. The [comparison script](check.py) reads observations separately. Signed errors are calculated minus observed, and each line receives equal weight when computing averages.
+
+The original figures use Cartesian orbitals. The new calculations below repeat each comparison with spherical orbitals. **Basis file** follows the bundled file's header. [6-31+G\*\*](../../HartreeFock/6-31+g_st__st_.1.nw) leaves the convention unspecified, so it uses Cartesian orbitals. [d-aug-cc-pVTZ](../../HartreeFock/d-aug-cc-pvtz.0.nw) specifies spherical orbitals. Both choices are available in the application and on the command line.
+
+For the CO₂ gas cell and comparison with measured transmission, see the [CO₂ example](../co2/README.md).
+
+## Hydrogen fluoride gas
+
+![Measured and calculated HF fundamental lines with the Cartesian CCSD calculation above the measured wavenumbers.](hf.png)
+
+The Cartesian CCSD calculation places all 21 observed transitions too high. The error falls from +14.41 cm⁻¹ at P(10) to +2.65 cm⁻¹ at R(10). A uniform frequency shift would leave errors in the rotational spacings. Using spherical functions in the same 6-31+G\*\* basis reduces the mean absolute position error from **8.05 to 6.12 cm⁻¹**.
+
+The strongest line is R(2) in the measurements and both calculations. Its measured center is 4075.29 cm⁻¹. Cartesian and spherical CCSD predict 4081.57 and 4079.90 cm⁻¹. After scaling each set of strengths to its own maximum for display, the mean absolute errors across the 14 measured strengths are 2.04 and 2.02 percentage points. R(1) has the largest Cartesian discrepancy, at 87.5% measured and 94.6% calculated.
+
+The upper panel uses the 14 measured integrated strengths and a common Gaussian full width at half maximum of 4 cm⁻¹ to make the positions and relative strengths visible. This width is illustrative. The lower panel includes all 21 line centers matched by branch and lower rotational quantum number J. P denotes ΔJ = −1 and R denotes ΔJ = +1. Blank strengths in the [original line table](hf-lines.csv) indicate missing observations.
+
+- [Herget et al., Tables I and II](https://opg.optica.org/josa/abstract.cfm?uri=josa-52-10-1113) give observed centers and a fitted band origin of 3961.43 cm⁻¹. The latter is a separate reference for the calculated J = 0 vibrational spacing. It is excluded from the line errors.
+- [Lovell and Herget, Table I](https://opg.optica.org/josa/abstract.cfm?uri=josa-52-12-1374) give strengths at 100 °C (373.15 K). The index m is −J for P and J + 1 for R. See also [NASA's discussion in section 3.2](https://ntrs.nasa.gov/api/citations/19820014949/downloads/19820014949.pdf?attachment=true#page=14).
+
+### Electronic method and angular convention
+
+Each calculation uses ¹H¹⁹F, 31 equally spaced points from 1 to 2.9 bohr, and 6-31+G\*\* with 24 Cartesian or 23 spherical orbitals. All entries are in cm⁻¹. MAE means mean absolute error across the 21 measured positions.
+
+| Method | Cartesian origin | Cartesian MAE | Spherical origin | Spherical MAE |
+|---|---:|---:|---:|---:|
+| RHF | 4300.77 | 341.70 | 4301.37 | 341.93 |
+| MP2 | 3944.90 | 16.28 | 3942.82 | 18.68 |
+| CCSD | 3969.53 | 8.05 | 3967.90 | 6.12 |
+| CCSD(T) | 3942.51 | 19.46 | 3941.26 | 21.03 |
+
+The original figure used the combination with the smallest line error **after** comparing [18 Cartesian method and basis combinations](hf-models.csv). With 6-311++G\*\*, Cartesian CCSD gave an MAE of 81.03 cm⁻¹. Error cancellation can affect this ranking. The spherical column repeats the comparison at fixed basis and geometry grid.
+
+The solver uses the electronic potential for radial vibrational and rotational states. All correlated runs use approximate **parent RHF dipoles** for strengths. Scalar relativistic corrections are off. Increasing the CCSD grid from 31 to 61 points changed each of the 27 lines by less than 0.000002 cm⁻¹ for either angular convention. That checks the spacing of this grid only. The [original Cartesian curve](hf-ccsd-curve.csv) and [new spherical curve](hf-ccsd-spherical-curve.csv) store the electronic energy and dipole at each separation.
+
+## Atomic hydrogen
+
+![Five observed Lyman wavelengths compared with Cartesian UCIS for d-aug-cc-pVTZ plus four diffuse layers and the even-tempered hydrogen basis.](hydrogen.png)
+
+Both basis sets in this historical figure now ship with the application. **Bundled basis** denotes d-aug-cc-pVTZ with four added diffuse layers in the Cartesian convention. **Custom basis** denotes the even-tempered hydrogen basis. Its uncontracted exponents are 2ᵏ, with k from 14 to −4 for s and 5 to −14 for p. The [basis file](../../HartreeFock/hydrogen-et.nw) contains only s and p functions, so the two angular choices give the same result.
+
+| UCIS basis | Functions | Mean absolute error | Largest absolute error |
+|---|---:|---:|---:|
+| d-aug-cc-pVTZ + 4 layers, Cartesian | 75 | 0.416 nm | 0.927 nm |
+| d-aug-cc-pVTZ + 4 layers, spherical | 68 | 0.413 nm | 0.925 nm |
+| Even-tempered 19s, 20p | 79 | 0.056 nm | 0.065 nm |
+
+The observed hydrogen wavenumbers come from the σ_obs column in [Kramida, Table 11](https://tsapps.nist.gov/publication/get_pdf.cfm?pub_id=842564#page=56). The vacuum wavelength in nm equals 10⁷ divided by the wavenumber in cm⁻¹. Equal-height sticks in this figure compare positions only. The [original data](hydrogen-lines.csv) include reported uncertainties and computed oscillator strengths. The [new spherical calculation](hydrogen-spherical.csv) includes all bright groups, including the discretized continuum.
+
+Starting from one alpha electron in unrestricted Hartree–Fock, the calculation combines three degenerate components of each dipole-allowed group. The comparison uses the first five bound groups in energy order, 1s → 2p through 1s → 6p. The UCIS treatment holds the nucleus fixed and omits recoil and fine structure. All five even-tempered wavelengths remain slightly short. Atomic hydrogen has only one electron, so this test cannot assess electron correlation.
+
+## Repeat in the application
+
+Under **Computation → Options**, set the SCF mixing parameter to 0.5 and Guess to 0. Enable DIIS, use 1000 maximum DIIS iterations and zero iterations after DIIS. Disable the orthonormal SCF basis and added asymmetry. Enable field-free atomic symmetry. The client uses 300 maximum iterations for the molecule and 3000 for the atom.
+
+### HF infrared band
+
+1. Turn **Auto diffuse** off under **Options → Molecule**. Open **Computation → Structure and spectroscopy**, load [hf-bohr.xyz](hf-bohr.xyz), select **Bohr**, and set Alpha and Beta to 5 each. Choose **RHF**, **6-31+G\*\*** (one plus sign) and **Basis file** or **Cartesian** for the figure. Select **Spherical** for the second calculation.
+2. Choose **Diatomic radial IR**, **CCSD** and **Parent HF dipole (approx.)**. Keep **Scalar MV + Darwin** off, leave isotope masses blank and select **Exact DVR**.
+3. Use radial grid `1, 2.9, 31`, **Levels, populated, max J** `2, 1, 13`, spin weights `1, 1` and **T (K)** `373.15`. Leave gas-cell transmission disabled. Choose **IR (relative)** and cm⁻¹. Use sticks to inspect positions or a Gaussian FWHM of 4 cm⁻¹ for the plotted width.
+4. Click **Calculate** and **Show in main chart**. The complete result has 27 lines including weak outer lines. Use **Replot** to change the display or temperature and **Calculate** after changing the basis. The original scan carried occupied orbitals between geometries. The current client and dialog use independent starting guesses with adjacent-state overlap checks.
+
+### Hydrogen Lyman series
+
+For the even-tempered series, open **Computation → Absorption spectrum**, choose **H (even-tempered)**, click **Lyman preset** and then **Calculate**. The target uses neutral H with 79 functions regardless of the selected molecule and extra diffuse layers. The [Windows smoke test](../../tests/hydrogen_spectrum_smoke.py) exercises the preset and replot.
+
+The preset selects **CIS / UCIS**, zero for both calculation limits, and **Sticks** over **93.5–124 nm**. The main chart uses summed oscillator strengths.
+
+![Main chart showing the five computed Lyman lines with their calculated oscillator strengths.](hydrogen-main.png)
+
+| Line | Transition | Calculated wavelength (nm) | Oscillator strength |
+|---|---|---:|---:|
+| Lyman α | 1s → 2p | 121.5024 | 0.41444 |
+| Lyman β | 1s → 3p | 102.5176 | 0.08031 |
+| Lyman γ | 1s → 4p | 97.2017 | 0.02943 |
+| Lyman δ | 1s → 5p | 94.9222 | 0.01419 |
+| Lyman ε | 1s → 6p | 93.7228 | 0.00814 |
+
+Use **Replot last** to extend the lower bound to 92 nm and reveal three more lines. For d-aug-cc-pVTZ, select H as Atom 1 and O as Atom 2 under **Computation → Options → Molecule**, choose that basis and **4** auto diffuse layers. Select **Cartesian** for the figure or **Basis file** for spherical orbitals. In **Absorption spectrum**, select **Atom 1**, choose **CIS / UCIS** with both limits set to zero, use sticks over **92–124 nm** and click **Calculate**. This range includes the fifth line at 92.854 nm (Cartesian) or 92.856 nm (spherical).
+
+## Build and run the numerical client
+
+From the repository root in PowerShell, follow the [build requirements](../../BUILDING.md#cmake-and-ctest) for x64 MSVC, MFC and Eigen 5. Adjust the Eigen path for your machine.
+
+```powershell
+cmake -S . -B obj/build-ci -A x64 -DEIGEN3_INCLUDE_DIR=C:/LIBs/eigen
+cmake --build obj/build-ci --config Release --target hartreefock_hydrogen
+$exe = "./obj/build-ci/examples/hydrogen/Release/hartreefock_hydrogen.exe"
+$basis = "HartreeFock/6-31+g_st__st_.1.nw"
+& $exe HF $basis CCSD 31 373.15 --cartesian --jobs 4 --save-curve obj/ccsd.csv
+& $exe HF $basis CCSD 31 373.15 --spherical --jobs 4
+& $exe HF $basis saved examples/hydrogen/hf-ccsd-curve.csv 373.15
+& $exe HF $basis saved examples/hydrogen/hf-ccsd-spherical-curve.csv 373.15
+& $exe H HartreeFock/d-aug-cc-pvtz.0.nw 4 --spherical
+& $exe H HartreeFock/d-aug-cc-pvtz.0.nw 4 --cartesian
+& $exe H HartreeFock/hydrogen-et.nw 0
+```
+
+Fresh runs use the basis file unless you pass `--cartesian` or `--spherical`. Each command writes computed lines as CSV on standard output and diagnostics on standard error. Use `RHF`, `MP2`, `CCSD` or `'CCSD(T)'` with 31 or 61 radial points. The optional HF job limit defaults to 1, with 0 for automatic scheduling. The `saved` commands skip the electronic calculation, using the supplied basis to construct H and F for their isotope masses. The saved potential and dipole already fix the angular convention.
+
+To compare the fresh CCSD calculations against both saved curves, check hydrogen wavelengths and oscillator strengths, and report errors against the published observations, use Python 3 with the standard library.
+
+```powershell
+python -B examples/hydrogen/check.py $exe --jobs 4
+```

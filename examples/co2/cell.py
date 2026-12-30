@@ -1,4 +1,4 @@
-"""Absolute transmission of Dammann et al. (2024), condition 1.
+"""Cartesian aug-cc-pVDZ transmission for Dammann et al. (2024), condition 1.
 
 Run with the Release hartreefock_co2 binary, the publisher's supplementary
 ZIP and a work directory. Requires NumPy and gnuplot. No measured strengths,
@@ -82,7 +82,7 @@ def compute(exe, dest, jobs):
     base = HERE / MODELS['mp2'][0]
     dispersion = dest / 'cell-dispersion.csv'
     subprocess.run([exe, 'dispersion', HERE.parent.parent / 'HartreeFock' / 'aug-cc-pvdz.1.nw',
-                    base, dispersion], check=True)
+                    base, dispersion, '--cartesian'], check=True)
     with dispersion.open() as fp:
         c6 = float(next(csv.DictReader(fp))['c6_au'])
     width = collision_width(c6)

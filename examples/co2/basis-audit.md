@@ -8,7 +8,7 @@
 
 ## Is there a bug?
 
-There was a mismatch in basis handling. Both [aug-cc-pVDZ](../../HartreeFock/aug-cc-pvdz.1.nw) and [aug-cc-pVTZ](../../HartreeFock/aug-cc-pvtz.1.nw) specify `SPHERICAL`. The original [Basis.cpp](../../HartreeFock/Basis.cpp) skipped the basis header, and [PrimitiveShell.cpp](../../HartreeFock/PrimitiveShell.cpp) generated all Cartesian monomials. The original CO₂ calculations used 75 and 165 functions. The spherical bases have 69 and 138.
+There was a mismatch in basis handling. Both [aug-cc-pVDZ](../../HartreeFock/aug-cc-pvdz.1.nw) and [aug-cc-pVTZ](../../HartreeFock/aug-cc-pvtz.1.nw) specify `SPHERICAL`. The original loader skipped the header and the calculations used all 75 and 165 Cartesian functions. [Basis.cpp](../../HartreeFock/Basis.cpp) now records the header convention. The spherical bases have 69 and 138 functions.
 
 I found no corresponding arithmetic error in the original energies. Independent all-electron PySCF 2.15.1 calculations using the same basis files, masses, geometries and Cartesian convention reproduce seven archived triple-zeta energies within 2.9 × 10⁻¹¹ hartree. They reproduce both original harmonic bends within 0.001 cm⁻¹. A new [project-native spherical RHF/MP2 diagnostic](SphericalCheck.h) agrees with independent spherical calculations within 4.4 × 10⁻¹¹ hartree across 32 double-zeta and 23 triple-zeta points. See the [energy checks](audit/electronic-checks.csv).
 
@@ -69,22 +69,17 @@ The midpoint error drops from +32.75 to −1.08 cm⁻¹. The separation error ch
 ### Scope and numerical checks
 
 * [Saved positions](audit/positions.csv) include a 12-quanta check. For the spherical composite the change is below 0.001 cm⁻¹ for the two fundamentals and below 0.10 cm⁻¹ for the combinations. [Individual error terms](audit/combination-errors.csv) use unrounded levels.
-* The original Cartesian MP2 and correction are the project's own calculations. For the spherical valence rows the project recomputed all MP2 energies at geometries specified by an independent PySCF bond search. The spherical CCSD(T) energy correction and the extra frozen-core and core–valence controls use PySCF 2.15.1 with the project's basis files. The label `t_native_cc` denotes the native MP2 grid plus the independent spherical correction. The program does not yet support general spherical CCSD(T).
+* The original Cartesian MP2 and correction are the project's own calculations. For the spherical valence rows the project recomputed all MP2 energies at geometries specified by an independent PySCF bond search. The spherical CCSD(T) energy correction and the extra frozen-core and core–valence controls use PySCF 2.15.1 with the project's basis files. The label `t_native_cc` denotes the native MP2 grid plus the independent spherical correction. The [later native spherical calculation](spherical.md) uses the project's own MP2 and CCSD(T) solvers for both energies and dipoles.
 * Solving an independent polynomial interpolation problem gives the force constants. The main spherical MP2 grids use displacements of 3 and 6 in mass-weighted atomic units. At double-zeta, smaller steps of 1.5 and 3 amplify cancellation in fourth differences. The maximum difference between native and PySCF double-zeta combination origins falls from 0.273 to 0.003 cm⁻¹ or less with the wider steps. The correction grids use 1.5 and 3. The original Cartesian comparison is unchanged.
 * This investigation is about band positions. The energy-only controls reuse earlier MP2 dipoles solely to select the fundamentals. Dipoles do not enter the vibrational Hamiltonian. No new intensities or transmission curves are claimed. Pressure, optical path and detector resolution cannot cause the changes in these calculated energy levels.
 
-## What general spherical support would require
+## How the spherical diagnostic differs from the current solver
 
 No new primitive Gaussian integral formulas are needed. For a shell let the columns of **T** express real spherical functions in the existing normalized Cartesian basis. A d shell uses a 6 × 5 matrix and an f shell a 10 × 7 matrix. The example constructs the harmonic subspace as the null space of the polynomial Laplacian. This is a linear combination of Cartesian components. Simply dropping one d monomial would give orientation-dependent results.
 
 For the energy diagnostic, [SphericalCheck.h](SphericalCheck.h) projects the overlap and Fock matrices, diagonalizes in the reduced space and uses rectangular orbital coefficients for MP2. It handles separate s, p, d and f shells in closed-shell CO₂. It checks convergence and the final projector but does not perform the main solver's general orbital-stability search. The standard GUI and library used their original Cartesian convention at the time of this audit.
 
-For the full application, transform the operators at the integral boundary so the existing post-HF solvers can keep square coefficient matrices.
-
-1. Preserve the requested angular convention when loading and saving basis sets. Support explicit Cartesian reproduction of older runs. Track both the Cartesian functions for integral evaluation and the active orbitals for matrix dimensions and indexing.
-2. Use fixed, normalized real harmonics with a documented ordering and phase. Transform one-electron integrals as Tᵀ A T and apply a shell transformation to each of the four electron-repulsion indices before packing. This avoids keeping two full integral tables. The RHF, MP2 and coupled-cluster correlation equations stay the same.
-3. Transform cross-geometry overlaps on each side. For orbital plots and Cartesian derivative contractions, lift orbitals and densities with T C and T D Tᵀ. The angular transform is independent of the nuclear positions in fixed axes. The usual overlap derivative and orbital response terms still apply.
-4. Check equal s/p results, pure d/f ranks, atom ordering and rigid rotations, independent energies, dipoles against finite-field derivatives, and analytical forces against displaced energies. Include the convention in caches and saved results.
+The current library preserves the angular preference in the basis file and lets the caller override it. [Molecule.cpp](../../HartreeFock/Molecule.cpp) constructs the real spherical transformation **T** and counts the active orbitals separately from the Cartesian functions. One-electron operators become Tᵀ A T. [IntegralsRepository.cpp](../../HartreeFock/IntegralsRepository.cpp) transforms all four electron-repulsion indices by shell before packing, avoiding a second full integral table. This keeps the usual square orbital matrices for RHF, MP2 and coupled cluster. The [spherical tests](../../HartreeFock/SphericalTests.cpp) and [derivative tests](../../HartreeFock/SphericalDerivativeTests.cpp) cover the general implementation.
 
 ## Reproduction
 
@@ -97,7 +92,7 @@ python -B examples/co2/audit_results.py $exe obj/audit-results
 python -B examples/co2/audit_plot.py obj/audit-results obj/audit-results
 ```
 
-To recompute the 55 spherical MP2 energies with the project, the next command uses the archived geometries and checks energies only after each solve. Each worker needs several GB of memory. For one point, arguments after the filename are radius in bohr and the bend, symmetric and antisymmetric displacements in mass-weighted atomic units.
+To recompute the 55 spherical MP2 energies with the project, the next command uses the archived geometries and checks energies only after each solve. Each worker needs several GB of memory. The dedicated `spherical-point` diagnostic always projects into the spherical subspace. It needs no angular flag. For one point, arguments after the filename are radius in bohr and the bend, symmetric and antisymmetric displacements in mass-weighted atomic units.
 
 ```powershell
 python -B examples/co2/native_audit.py $exe examples/co2/audit obj/native-bend --jobs 3

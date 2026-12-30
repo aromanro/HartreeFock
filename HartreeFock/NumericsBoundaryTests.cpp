@@ -971,12 +971,13 @@ namespace {
 		return water;
 	}
 
-	Systems::Molecule diffuseWater(const std::filesystem::path& directory, int extraLayers)
+	Systems::Molecule diffuseWater(const std::filesystem::path& directory, int extraLayers, bool spherical = false)
 	{
 		Chemistry::Basis basis;
 		basis.Load((directory / "d-aug-cc-pvdz.0.nw").string());
 		const auto h = neutralAtom(basis, 1).atoms.front();
 		Systems::Molecule water;
+		water.spherical = spherical;
 		water.atoms = { h, neutralAtom(basis, 8).atoms.front(), h };
 		for (auto& atom : water.atoms)
 			Chemistry::Basis::AddDiffuseLayers(atom, extraLayers);
@@ -3491,17 +3492,23 @@ int main(int argc, char** argv)
 			std::cout << "Diffuse water RHF, CIS, TDHF and CIS(D) passed\n";
 			return 0;
 		}
-		if (argc == 3 && std::string(argv[2]) == "--noci-water") {
-			auto water = diffuseWater(sto.parent_path(), 0);
-			NOCITests::water(water);
-			std::cout << "Water spin-projected NOCI, mixed and fixed ground tests passed\n";
-			return 0;
-		}
-		if (argc == 3 && std::string(argv[2]) == "--delta-cis-water") {
-			auto water = diffuseWater(sto.parent_path(), 0);
-			checkGuidedDeltaSCFWater(water, false);
-			checkGuidedDeltaSCFWater(water, true);
-			std::cout << "Water Delta-SCF, spin-adapted dipoles and matched singlet estimates passed in both SCF bases\n";
+		if (argc >= 3 && (std::string(argv[2]) == "--noci-water" || std::string(argv[2]) == "--delta-cis-water")) {
+			const std::string angular = argc >= 4 ? argv[3] : "--cartesian";
+			if (argc > 4 || (angular != "--spherical" && angular != "--cartesian"))
+				throw std::invalid_argument("Water examples accept --spherical or --cartesian.");
+			auto water = diffuseWater(sto.parent_path(), 0, angular == "--spherical");
+			if (water.spherical) {
+				std::cout.precision(13);
+				std::cout << "Spherical d-aug-cc-pVDZ water, " << water.CountNumberOfContractedGaussians() << " AOs\n";
+			}
+			if (std::string(argv[2]) == "--noci-water") {
+				NOCITests::water(water);
+				std::cout << "Water spin-projected NOCI, mixed and fixed ground tests passed\n";
+			} else {
+				checkGuidedDeltaSCFWater(water, false);
+				checkGuidedDeltaSCFWater(water, true);
+				std::cout << "Water Delta-SCF, spin-adapted dipoles and matched singlet estimates passed in both SCF bases\n";
+			}
 			return 0;
 		}
 

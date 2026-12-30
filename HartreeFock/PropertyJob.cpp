@@ -747,8 +747,7 @@ PropertyResult CalculateProperties(const PropertyJob& j,Stop cancel,
             auto t=base.t;
             if(!grid.correctionPath.empty()) {
                 const auto delta=load(grid.correctionPath,true);
-                if(base.basis.starts_with("spherical ")!=delta.basis.starts_with("spherical "))
-                    throw std::invalid_argument("Choose saved MP2 and correction fields with the same angular convention.");
+                delta.requireConvention(base.spherical());
                 result.archiveDescription+=std::string("Saved CCSD(T) - MP2 ")+
                     (kind=="CO2-delta-mu-v1"?"energy and dipole":"energy")+
                     " correction ("+delta.basis+")   "+grid.correctionPath+"\n";

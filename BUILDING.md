@@ -10,7 +10,7 @@ Combining older object files with the new layouts can crash the application.
 
 ## CMake and CTest
 
-The 18 CTest groups build from `HartreeFock/` and run with the bundled
+The 19 CTest groups build from `HartreeFock/` and run with the bundled
 basis files. The [test guide](tests/README.md) covers the optional Windows
 dialog tests, Python reference calculations, OpenMolcas inputs and solver
 benchmarks. Visual Studio writes the native console executable under
@@ -70,7 +70,7 @@ The CMake executable `build-cmake/HartreeFock/Release/hartreefock_boundary_tests
 accepts the same switches. Pass the repository's `sto3g.txt` as the first
 argument and one switch per invocation. Without a switch the executable runs
 the boundary regression. The other existing CTest groups use `--ci`, `--mrpt2`,
-`--eom-chplus`, `--noci-water` and `--hydrogen-et`.
+`--eom-chplus`, `--noci-water`, `--noci-water --spherical` and `--hydrogen-et`.
 
 ## Structure, relativity and spectroscopy tests
 
@@ -363,7 +363,7 @@ OpenMolcas within 10⁻⁷ hartree.
 ## Diffuse water regression
 
 After the Release build, the following optional test exercises the 97-function
-water case with two additional diffuse layers on d-aug-cc-pVDZ. It checks RHF
+Cartesian water case with two additional diffuse layers on d-aug-cc-pVDZ. It checks RHF
 convergence and the first two bright bands in CIS, TDHF and CIS(D). It also
 compares the lowest five triplet CIS energies with a dense solve of all 460
 spatial excitations. Allow a few minutes for the two-electron integrals.
@@ -372,6 +372,23 @@ spatial excitations. Allow a few minutes for the two-electron integrals.
 ./build-cmake/HartreeFock/Release/hartreefock_boundary_tests.exe ./HartreeFock/sto3g.txt --diffuse-water
 ```
 
-The native `HartreeFockNumericsTests.exe` accepts the same arguments. Use
-`--delta-cis-water` for the separate 61-orbital water check of guided ΔSCF
-roots, spin-adapted dipoles and singlet estimates in both SCF bases.
+The separate [guided ΔSCF](HartreeFock/DeltaSCFTests.h) and
+[NOCI](HartreeFock/NOCITests.h) checks use d-aug-cc-pVDZ with no extra layers.
+The file specifies 58 spherical functions for water. Both commands retain the
+61-function Cartesian default for compatibility. To compare the conventions
+explicitly, run the following from the repository root.
+
+```powershell
+$test = "./build-cmake/HartreeFock/Release/hartreefock_boundary_tests.exe"
+foreach ($mode in '--spherical','--cartesian') {
+    foreach ($case in '--delta-cis-water','--noci-water') {
+        & $test ./HartreeFock/sto3g.txt $case $mode
+        if ($LASTEXITCODE -ne 0) { throw "Failed $case $mode" }
+    }
+}
+```
+
+The native `HartreeFockNumericsTests.exe` accepts the same arguments.
+CTest runs both NOCI variants. The longer ΔSCF checks are optional and
+compare the original and orthonormalized SCF representations for each
+angular convention.

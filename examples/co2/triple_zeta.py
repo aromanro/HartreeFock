@@ -86,7 +86,7 @@ def contributions(exe, work, jobs):
             for bit, index in enumerate(inputs.values()):
                 if mask & (1 << bit):
                     v[index] = tz[index]
-            np.savetxt(field, v, fmt='%.17g', header='CO2-hybrid-v1 "diagnostic only"', comments='')
+            np.savetxt(field, v, fmt='%.17g', header='CO2-hybrid-v1 "cartesian diagnostic only"', comments='')
             subprocess.run([exe, 'diagnose', field, prefix], check=True, stderr=subprocess.DEVNULL)
         values = {r['band']: float(r['vci_cm']) for r in rows(work / (prefix.name+'-bend.csv'))}
         return np.array([values[k] for k in labels])

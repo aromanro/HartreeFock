@@ -1,5 +1,7 @@
 # CO₂ transmission through the DTU gas cell
 
+This study uses Cartesian aug-cc-pVDZ for the MP2 field and the TDHF collision estimate. [The spherical comparison](spherical.md) repeats the measurement with spherical aug-cc-pVTZ and a larger correction basis.
+
 **With an assumed 30.28 mm gas path, MP2 reproduces the integrated absorption of the asymmetric stretch to within 3%.** The two combination bands absorb too little overall and appear at lower frequencies than observed. The small-basis CCSD(T) corrections increase the transmission errors in both regions.
 
 ![Measured fraction of light absorbed in pure carbon dioxide and two calculations on the same absolute scale](cell-comparison.png)
@@ -90,7 +92,7 @@ The term-value table uses 2349.14 cm⁻¹ for the asymmetric stretch, 0.02 cm⁻
 
 ## Calculation and checks
 
-1. The [CO₂ executable](main.cpp) uses the [saved electronic fields](README.md#what-the-simulation-computes), thermal VCI transitions, rotational branches, four isotopologues and isotope-specific Doppler widths. The gas column is the mole fraction times pressure times path length divided by RT, converted from mol/m² to mol/cm².
+1. The [CO₂ executable](main.cpp) uses the [saved electronic fields](cartesian-mp2.md#what-the-simulation-computes), thermal VCI transitions, rotational branches, four isotopologues and isotope-specific Doppler widths. The gas column is the mole fraction times pressure times path length divided by RT, converted from mol/m² to mol/cm².
 2. The collision estimate uses our own TDHF polarizability at the MP2 geometry. Integrating the squared isotropic polarizability at imaginary frequencies by the [Casimir–Polder formula](https://arxiv.org/abs/cond-mat/9805352) gives C₆ = 141.497 Eₕ a₀⁶. Independent summation over all 704 singlet excitations agrees to better than one part in 10¹⁰. The oscillator strengths sum to 16.91 for 22 electrons, indicating remaining basis incompleteness.
 3. This is a **simplified self-broadening model**. For a −C₆/r⁶ attraction we take the classical capture cross section at relative kinetic energy E to be 3π(C₆/4E)¹ᐟ³. See [classical capture theory, Table I](https://www.acmm.nl/molsim/han/2008/coldchemistry.pdf#page=7). We assume independent encounters and complete phase loss per capture. The half-width in cm⁻¹ is the number density times the thermal average of relative speed times cross section, divided by 2πc with c in cm/s. This gives **0.05602 cm⁻¹/atm** or **0.05639 cm⁻¹ in the cell**, shared by all lines. A ground-state dispersion coefficient alone cannot determine a state-resolved spectroscopic width. Orientation, quadrupole interactions and short-range dynamics are omitted.
 4. Predefined checks at half and twice the estimated width give MP2 stretch errors of 10.32 and 6.72 percentage points, respectively, and combination errors of 27.46 and 28.92. The combination equivalent width changes substantially, from 48.96 to 75.04 cm⁻¹. The primary prediction always uses the unmodified estimate. The checks are sensitivity tests, with no width selected by its agreement with experiment.

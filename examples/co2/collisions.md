@@ -61,5 +61,5 @@ cmake --build obj/co2-build --config Release --target hartreefock_co2 hartreefoc
 ctest --test-dir obj/co2-build -C Release --output-on-failure
 $exe = './obj/co2-build/examples/co2/Release/hartreefock_co2.exe'
 & $exe quadrupole HartreeFock/aug-cc-pvtz.1.nw examples/co2/spherical/optimization.csv.minimum obj/quadrupole.csv --spherical
-python -B examples/co2/collision_comparison.py $exe obj/jqsrt-co2.zip obj/co2-collisions --jcamp obj/co2-nist.jdx
+python -B examples/co2/collision_comparison.py $exe obj/jqsrt-co2.zip obj/co2-collisions --dest obj/co2-collisions/results --jcamp obj/co2-nist.jdx
 ```

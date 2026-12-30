@@ -107,7 +107,7 @@ def diagnostics(exe, dest):
 
     def save(name, t, kind='mp2'):
         path = work / (name+'.field')
-        np.savetxt(path, [radius, *t], header=f'CO2-{kind}-v1 "grid check"', fmt='%.17g', comments='')
+        np.savetxt(path, [radius, *t], header=f'CO2-{kind}-v1 "cartesian grid check"', fmt='%.17g', comments='')
         return path
 
     fine_grid = save('half-step', fine)

@@ -13,7 +13,7 @@ The [follow-up collision study](collisions.md) keeps this electronic model and a
 3. **IR options** changes pressure, temperature, absorber fraction, path, pressure width, instrument and signal. **Replot** reuses the electronic fields. The [gas-cell controls](../../VIBRATIONS.md#gas-cell-spectra) also work on other molecules with an appropriate broadening coefficient.
 4. To recompute from scratch, clear **Use saved fields**, select MP2/aug-cc-pVTZ and the aug-cc-pVDZ correction, and choose **Spherical** or **Cartesian**. **Calculate** starts a substantial electronic calculation. The grid uses independent SCF solves, a fixed finite-difference protocol and all four modes. Each correction worker can use several GB of RAM. To compare with MP2 alone, clear the correction or omit its saved file.
 
-The saved fields are [MP2](spherical/mp2.field) and [CCSD(T) minus MP2](spherical/delta.field). The previous Cartesian files are [MP2](mp2-avtz-full.field) and [its correction](ccsd-t-minus-mp2-avdz.field). An archived field fixes its own electronic model. Changing the electronic basis requires a fresh calculation or a different archive.
+The saved fields are [MP2](spherical/mp2.field) and [CCSD(T) minus MP2](spherical/delta.field). The previous Cartesian files are [MP2](mp2-avtz-full.field) and [its correction](ccsd-t-minus-mp2-avdz.field). An archived field fixes its own electronic model. The `spectrum`, `origins`, `diagnose` and `bend` commands read that convention from the field headers. Pair each MP2 field with a correction in the same convention. To change the electronic basis, choose another archive or recompute the fields.
 
 ## Positions and strengths
 
@@ -74,7 +74,7 @@ $exe = './obj/co2-build/examples/co2/Release/hartreefock_co2.exe'
 python -B examples/co2/spherical_comparison.py $exe obj/jqsrt-co2.zip obj/co2-nist.jdx obj/spherical-compare --jobs 3
 ```
 
-For a fresh calculation use an empty folder. The worker counts below are examples. Reduce them to one for lower peak memory. The example uses its own 6 GiB CC workspace estimate per worker. The CLI defaults to Cartesian for compatibility. Pass the same angular convention and displacement step during probe generation and assembly.
+For a fresh calculation use an empty folder. The worker counts below are examples. Reduce them to one for lower peak memory. The example uses its own 6 GiB CC workspace estimate per worker. The CO₂ CLI retains its Cartesian default even for a basis file marked `SPHERICAL`. Pass `--spherical` for every electronic step, including the geometry search. The probe runner supplies `--spherical --probe-step 3` for both generation and assembly.
 
 ```powershell
 $d = 'obj/spherical-new'

@@ -73,15 +73,15 @@ The bend's origin moves closer to experiment relative to MP2 alone, but the bend
 
 ## Reproduce the comparison
 
-Follow the [build and plotting commands](README.md#reproduce-from-the-saved-calculations). The comparison script reads the saved electronic fields, calculates all curves and band positions, then opens the experimental trace for scoring. To regenerate the two new fields independently, use the same Release executable from the repository root.
+Follow the [build and plotting commands](README.md#reproduce-from-the-saved-calculations). The comparison script reads the saved electronic fields, calculates all curves and band positions, then opens the experimental trace for scoring. The original MP2 field uses Cartesian functions. To regenerate its two corrections in the same convention, use the Release executable from the repository root.
 
 ```powershell
 $exe = './obj/co2-build/examples/co2/Release/hartreefock_co2.exe'
-& $exe delta 'HartreeFock/6-31+g_st_.1.nw' obj/diffuse.field 4
-& $exe dipole 'HartreeFock/6-31+g_st_.1.nw' obj/diffuse.field 4
+& $exe delta 'HartreeFock/6-31+g_st_.1.nw' obj/diffuse.field 4 --cartesian
+& $exe dipole 'HartreeFock/6-31+g_st_.1.nw' obj/diffuse.field 4 --cartesian
 & $exe spectrum examples/co2/mp2-avdz.field obj/diffuse obj/diffuse.field
-& $exe delta 'HartreeFock/6-311g_st_.0.nw' obj/valence.field 4
+& $exe delta 'HartreeFock/6-311g_st_.0.nw' obj/valence.field 4 --cartesian
 & $exe spectrum examples/co2/mp2-avdz.field obj/valence obj/valence.field
 ```
 
-The final argument in the electronic steps controls concurrent calculations. The CO₂ client allows an estimated 3 GiB of CC workspace per solve on x64, plus the memory needed for the reference and integrals. The application and default API keep their existing limits. The `dipole` step updates its input file. For the valence run use the band positions only, since the dipole correction was omitted.
+The `4` before `--cartesian` sets the requested concurrency. The CO₂ client allows an estimated 6 GiB of CC workspace per solve on x64, plus the memory needed for the reference and integrals. The `dipole` step updates its input file. For the valence run use the band positions only, since the dipole correction was omitted.

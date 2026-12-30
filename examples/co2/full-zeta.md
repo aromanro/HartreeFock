@@ -75,12 +75,12 @@ python -B examples/co2/check_full.py $exe obj/full-study
 python -B examples/co2/full_zeta.py $exe obj/jqsrt-co2.zip obj/full-study --nist obj/co2-nist.jdx --jobs 3
 ```
 
-To regenerate the electronic calculations independently, use the following commands. Each job requires several GB of available memory. Omitting the final job count runs one point at a time. The saved files in this directory stay unchanged.
+To regenerate these Cartesian fields, use the same Cartesian MP2 minimum for all three electronic calculations. Each job requires several GB of available memory. Omit the `4` before `--cartesian` to run one point at a time. The saved files in this directory stay unchanged. For the spherical model, [optimize its geometry first](spherical.md#checks-and-reproducibility).
 
 ```powershell
 $minimum = 'examples/co2/mp2-avtz.field'
-& $exe full HartreeFock/aug-cc-pvtz.1.nw $minimum obj/mp2-avtz-full 4
-& $exe check-field HartreeFock/aug-cc-pvtz.1.nw $minimum obj/mp2-avtz-field-check.csv 4
-& $exe correction 'HartreeFock/6-31+g_st_.1.nw' $minimum obj/ccsd-t-minus-mp2-631plus-avtz 4
+& $exe full HartreeFock/aug-cc-pvtz.1.nw $minimum obj/mp2-avtz-full 4 --cartesian
+& $exe check-field HartreeFock/aug-cc-pvtz.1.nw $minimum obj/mp2-avtz-field-check.csv 4 --cartesian
+& $exe correction 'HartreeFock/6-31+g_st_.1.nw' $minimum obj/ccsd-t-minus-mp2-631plus-avtz 4 --cartesian
 & $exe origins obj/mp2-avtz-full.field obj/vci12.csv obj/ccsd-t-minus-mp2-631plus-avtz.field 12
 ```

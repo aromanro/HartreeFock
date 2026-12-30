@@ -191,8 +191,6 @@ namespace NOCITests {
 
     inline void water(Systems::Molecule& molecule)
     {
-        // Independent NumPy pilot in the complete RHF MO basis, using
-        // packed pair products and five-point quadrature for verification.
         RestrictedHartreeFock hf(180);
         hf.integralsRepository.SetUseLotsOfMemory(false);
         hf.alpha = .3;
@@ -201,28 +199,47 @@ namespace NOCITests {
         hf.useOrthonormalBasis = true;
         hf.Init(&molecule);
         hf.Calculate();
-        if (!hf.converged || hf.numberOfOrbitals != 61)
+        if (!hf.converged || hf.numberOfOrbitals != (molecule.spherical ? 58 : 61))
             throw std::runtime_error("NOCI d-aug-cc-pVDZ water reference failed");
         const auto mixed = CalculateNOCI(hf, NOCIOptions{ {1, 2, 3, 4, 5} });
         verify(mixed, 6, 0, 0., true);
-        const double gaps[] = {6.287897669, 7.925554313, 8.448407140, 8.512744527, 9.187321505};
-        const double f[] = {.051947851, 0., .011158075, .031232507, .084722161};
+        struct WaterReference
+        {
+            double gaps[5], f[5], fixedGaps[2], fixedF[2], shift;
+        };
+        // Cartesian values come from the independent NumPy pilot with packed
+        // pair products and five-point quadrature. Spherical values are native
+        // regression results, also checked by the residual and dipole tests above.
+        constexpr WaterReference cartesian{
+            {6.287897669, 7.925554313, 8.448407140, 8.512744527, 9.187321505},
+            {.051947851, 0., .011158075, .031232507, .084722161},
+            {8.469452280, 9.110928772}, {.027762295, .073546039}, -.03989499332
+        };
+        constexpr WaterReference spherical{
+            {6.299296075, 7.935679376, 8.461333591, 8.525001192, 9.202020806},
+            {.051910029, 0., .011208785, .030935418, .085142339},
+            {8.481755492, 9.125751395}, {.027484481, .073867335}, -.03983837013
+        };
+        const auto& expected = molecule.spherical ? spherical : cartesian;
         auto compare = [](const Spectral::ElectronicTransition& line, double energy, double strength) {
             std::cout << "NOCI water " << line.getEnergyEV() << " eV, f = " << line.getOscillatorStrength() << '\n';
             if (!(std::abs(line.getEnergyEV() - energy) < 2.e-6 &&
                   std::abs(line.getOscillatorStrength() - strength) < (strength == 0. ? 1.e-12 : 2.e-7)))
-                throw std::runtime_error("NOCI water disagrees with the independent projected CI calculation");
+                throw std::runtime_error("NOCI water regression in energy or oscillator strength");
         };
+        if (molecule.spherical)
+            std::cout << "Mixed ground, CIS roots 1-5, shift = " << mixed.groundShiftHartree * Hartree << " eV\n";
         for (int k = 0; k < 5; ++k)
-            compare(mixed.spectrum.transitions.at(k), gaps[k], f[k]);
+            compare(mixed.spectrum.transitions.at(k), expected.gaps[k], expected.f[k]);
 
         NOCIOptions options{ {3, 5} };
         options.mixGround = false;
         const auto fixed = CalculateNOCI(hf, options);
         verify(fixed, 3, 0, 0., false);
-        compare(fixed.spectrum.transitions.at(0), 8.469452280, .027762295);
-        compare(fixed.spectrum.transitions.at(1), 9.110928772, .073546039);
-        if (!(std::abs(mixed.groundShiftHartree * Hartree + .03989499332) < 1.e-6 &&
+        if (molecule.spherical) std::cout << "Fixed ground, CIS roots 3 and 5\n";
+        for (int k = 0; k < 2; ++k)
+            compare(fixed.spectrum.transitions.at(k), expected.fixedGaps[k], expected.fixedF[k]);
+        if (!(std::abs(mixed.groundShiftHartree * Hartree - expected.shift) < 1.e-6 &&
               std::abs(fixed.groundShiftHartree * Hartree) < 1.e-6))
             throw std::runtime_error("Incorrect NOCI water ground energy");
     }

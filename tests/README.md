@@ -1,6 +1,6 @@
 # Tests and independent references
 
-Run commands from the repository root. Start with the [CMake and CTest instructions](../BUILDING.md#cmake-and-ctest). The 18 numerical test groups live in [HartreeFock](../HartreeFock/) and use the bundled basis files and fixed reference values. The scripts and benchmarks here are optional.
+Run commands from the repository root. Start with the [CMake and CTest instructions](../BUILDING.md#cmake-and-ctest). The 19 numerical test groups live in [HartreeFock](../HartreeFock/) and use the bundled basis files and fixed reference values. The scripts and benchmarks here are optional.
 
 ## Spherical and Cartesian functions
 
@@ -51,4 +51,4 @@ The [OpenMolcas guide](openmolcas/README.md) describes the standalone input deck
 
 The [Davidson–Liu guide](dl_benchmark/README.md) covers the optional Windows benchmark targets, paired solver checks and report generation. Use `--suite electronic --spherical` for a spherical run. Store new runs under `obj/` to keep the six reference CSV tables intact.
 
-Git excludes native test build directories, Python caches, generated reports and raw runs in `dl_benchmark/results/`. The HTML template is source code and is tracked. The older `spectrum_comparison/` workspace is separate from the tests. See [the CO₂ example](../examples/co2/README.md) for the spherical calculation and its inputs.
+Git excludes native test build directories, Python caches, generated reports and raw runs in `dl_benchmark/results/`. The HTML template is source code and is tracked. The [spectroscopy examples](../examples/README.md) include CO₂, H and HF. They run independently of the original local `spectrum_comparison/` directory.

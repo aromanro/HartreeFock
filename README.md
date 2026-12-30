@@ -30,7 +30,7 @@ Eigen 5 is also used. It worked with an older version as well, but I recommend u
 * **Use an orthonormal SCF basis** is off by default. Try it for convergence problems with diffuse functions. For each geometry, the solver factors the overlap as S = LLᵀ and uses X = L⁻ᵀ to transform the core and all four indices of the electron repulsion integrals. It iterates the densities, occupation tracking and DIIS in this basis. All basis functions are retained. The solver rejects a numerically dependent basis or a failed metric check. The transformation takes O(N⁵) work and requires a second packed integral table plus temporary storage per worker. For large scans, reduce the thread count if memory is tight.
 * **Enforce symmetry during DIIS for field-free atoms** is on by default. It sets Fock couplings between different x, y or z reflection parities to zero for a single atom in zero electric field. Each UHF spin has its own Fock matrix. Molecules and atoms in an applied field skip the projection. The final convergence check always uses the full physical Fock build with DIIS off. Clear the setting to allow solutions that break reflection symmetry.
 
-With atomic symmetry active, CIS-guided ΔSCF resolves a bright, isotropic group of three degenerate P components into x, y and z in root order before forming the initial orbitals. This keeps equivalent directions distinct. The parent CIS spectrum is unchanged. For example, with **aug-cc-pCVTZ**, two automatic diffuse layers, both options on, **Alpha** 0.3, **Iterations after DIIS** 0 and **IMOM**, try Li roots 1, 5, 14 or Na roots 1, 10, 19. These are the first components of the first three bright groups.
+With atomic symmetry active, CIS-guided ΔSCF resolves a bright, isotropic group of three degenerate P components into x, y and z in root order before forming the initial orbitals. This keeps equivalent directions distinct. The parent CIS spectrum is unchanged. For example, with **aug-cc-pCVTZ**, **Cartesian** functions, two automatic diffuse layers, both options on, **Alpha** 0.3, **Iterations after DIIS** 0 and **IMOM**, try Li roots 1, 5, 14 or Na roots 1, 10, 19. These are the first components of the first three bright groups.
 
 Numerical library callers can set `useOrthonormalBasis` and `enforceAtomicSymmetry` before `Init`. Both default to false in the library. For ΔSCF set `normalIterAfterDIIS = 0` to match the application default. A target shares the reference's transformed integrals. Public orbitals, densities, overlap, core and integral repository remain in the original atomic orbital basis, including after `Step`. Supply occupied columns to `StartFromOccupied` in that same basis.
 
@@ -217,7 +217,7 @@ Use **Replot last** to change the axis unit, range, line shape or width while re
 2. Click **Lyman preset**. This selects **CIS / UCIS**, clears both calculation limits to zero and sets **Sticks** over **93.5–124 nm** in vacuum wavelength.
 3. Click **Calculate**. The main chart shows five lines, from Lyman α at **121.502 nm** to Lyman ε at **93.723 nm**. The weaker lines are shorter because stick heights show calculated oscillator strengths.
 
-To inspect the four shorter-wavelength lines, change the range to **93.5–104 nm** and click **Replot last**. The `hartreefock_hydrogen_et` CTest group checks all five calculated positions.
+To inspect the four shorter-wavelength lines, change the range to **93.5–104 nm** and click **Replot last**. The `hartreefock_hydrogen_et` CTest group checks all five calculated positions. The [hydrogen example](examples/hydrogen/README.md#atomic-hydrogen) compares those lines with observations and with spherical and Cartesian d-aug-cc-pVTZ calculations.
 
 #### Vertical ΔSCF
 
@@ -240,7 +240,18 @@ For a closed-shell RHF parent, **Estimate singlet energy** also optimizes the co
 
 To try it, use H₂, STO-3G, RHF, **0.7408480948 Å**, Alpha, both offsets zero and IMOM. The determinant transition is **20.84840 eV** with **f = 0.44274**. Enabling **Spin-adapted dipole** gives **f = 0.88548** at the same energy. The optional singlet estimate is **25.78068 eV**. These are small-basis regression values.
 
-For a guided example, use RHF water with **d-aug-cc-pVDZ**, **0.95784 Å**, **104.508°**, **Auto**, **IMOM** and the singlet estimate. Roots **1** and **3** give determinant gaps of 6.17373 and 8.69360 eV and singlet estimates of 6.37359 and 9.02953 eV. Spin adaptation changes the oscillator strengths from **0.01559 to 0.03127** for root 1 and **0.04891 to 0.09741** for root 3. Root **2** stays dark. To check all three, run `tests\x64\Release\HartreeFockNumericsTests.exe HartreeFock\sto3g.txt --delta-cis-water` from the repository root after building Release x64.
+For CIS-guided ΔSCF, use RHF water with **d-aug-cc-pVDZ**, no extra diffuse layers, **0.95784 Å**, **104.508°**, **Auto**, **IMOM** and the singlet estimate. Choose **Basis file** or **Spherical** for the 58-function calculation. Choose **Cartesian** to reproduce the original 61-function example.
+
+| Angular basis | CIS root | Determinant gap (eV) | Singlet estimate (eV) | Oscillator strength | Spin-adapted strength |
+|---|---:|---:|---:|---:|---:|
+| Spherical | 1 | 6.18537 | 6.38452 | 0.01556 | 0.03120 |
+| Spherical | 2 | 7.92612 | 8.00173 | 0 | 0 |
+| Spherical | 3 | 8.70831 | 9.04506 | 0.04893 | 0.09744 |
+| Cartesian | 1 | 6.17373 | 6.37359 | 0.01559 | 0.03127 |
+| Cartesian | 2 | 7.91622 | 7.99192 | 0 | 0 |
+| Cartesian | 3 | 8.69360 | 9.02953 | 0.04891 | 0.09741 |
+
+Root 2 stays dark in both calculations. The [water regression commands](BUILDING.md#diffuse-water-regression) check these results in both the original and orthonormalized SCF representations.
 
 If a target fails to converge, try the other tracking method or adjust SCF mixing. The solver rejects collapse onto the ground state, negative gaps and loss of the requested orbital character. A gap within 10⁻¹⁰ hartree of zero is unresolved at SCF precision. Spin adaptation also rejects inconsistent mirror solutions and collapse after projection. Manual tracking checks the total weight of a degenerate shell. Guided tracking checks the selected NTO directions. A single pair can be a poor description of a strongly mixed state. Nearly degenerate roots can rotate into one another, and different roots can relax to the same determinant.
 
@@ -289,7 +300,14 @@ const auto& lines = result.spectrum.transitions;
 
 Use `CalculateNOCIFromTargets` with a vector of `DeltaSCFOptions` to combine manual and guided promotions or choose spins per target. The result retains the occupied orbitals, projected matrices and total energies. The columns of `coefficients` obey CᵀSC = I. Their squared entries alone cannot be interpreted as probabilities in a nonorthogonal basis. The overlap cutoff defaults to `1e-8` times the larger of 1 and the largest eigenvalue of the normalized, active overlap matrix.
 
-The CTest case `hartreefock_noci_water` checks water at 0.95784 Å and 104.508° with d-aug-cc-pVDZ. The five-root calculation with ground-state mixing gives a first line at 6.28790 eV with oscillator strength 0.05195. The test compares energies and strengths against an independent numerical calculation for both ground-state options. To run it directly, pass `HartreeFock/sto3g.txt --noci-water` to the numerical test executable from the repository root.
+For water at 0.95784 Å and 104.508° with d-aug-cc-pVDZ, the five-root calculation with ground-state mixing gives the following first lines.
+
+| Angular basis | First line (eV) | Oscillator strength | CTest group |
+|---|---:|---:|---|
+| Spherical | 6.29930 | 0.05191 | `hartreefock_noci_water_spherical` |
+| Cartesian | 6.28790 | 0.05195 | `hartreefock_noci_water` |
+
+The tests check both ground-state options. The original Cartesian values use an independent projected CI calculation. The spherical values record the project's own calculation for regression testing. See the [direct commands](BUILDING.md#diffuse-water-regression).
 
 #### Coupled-cluster spectra
 
@@ -376,68 +394,53 @@ See the [CI regression tests and benchmark commands](BUILDING.md#configuration-i
 
 Set the range in **Computation > Options > Molecule**. The minimum may be zero and the maximum must be greater than the minimum. The chart always starts at zero. Calculations include both endpoints except at zero separation, where the nuclei coincide. For example, 80 intervals from 0 to 2 angstroms give 80 calculated distances from 0.025 to 2 angstroms. A positive minimum includes the starting point and gives 81 distances.
 
-### HOW TO COMPUTE
+### Using a basis file in C++
 
-Here are some things about usage:
+Run this example from the repository root with the [numerical library](BUILDING.md#cmake-and-ctest). `Basis::Load` reads the angular preference from the NWChem header. Assign it to each molecule before `Init()`. Set `spherical` to `false` for the historical Cartesian calculation or `true` to force pure shells.
 
-Using the classes should be easy. Here is how to grab some atoms from the 'basis':
+```cpp
+#include "Basis.h"
+#include "RestrictedHartreeFock.h"
+#include <iostream>
+#include <stdexcept>
 
-```c++
-	Systems::AtomWithShells H1, H2, O, N, C, He, Li, Ne, Ar;
+int main() {
+    Chemistry::Basis basis;
+    basis.Load("HartreeFock/aug-cc-pvdz.1.nw");
+    if (!basis.Supports(1, 8))
+        throw std::runtime_error("Missing hydrogen or oxygen basis");
 
-	for (auto &atom : basis.atoms)
-	{
-		if (atom.Z == 1) H1 = H2 = atom;
-		else if (atom.Z == 2) He = atom;
-		else if (atom.Z == 3) Li = atom;
-		else if (atom.Z == 8) O = atom;
-		else if (atom.Z == 6) C = atom;
-		else if (atom.Z == 7) N = atom;
-		else if (atom.Z == 10) Ne = atom;
-		else if (atom.Z == 18) Ar = atom;
-	}
+    // Water coordinates in bohr, from the Mathematica Journal example.
+    Systems::Molecule water;
+    water.spherical = basis.spherical;
+    const auto h = *basis.FindAtomByZ(1);
+    water.atoms = {h, h, *basis.FindAtomByZ(8)};
+    water.atoms[0].SetPosition({0.,  1.43233673, -0.96104039});
+    water.atoms[1].SetPosition({0., -1.43233673, -0.96104039});
+    water.atoms[2].SetPosition({0.,  0.,          0.24026010});
+    water.Init();
+
+    HartreeFock::RestrictedHartreeFock hf;
+    hf.UseDIIS = true;
+    hf.Init(&water);
+    hf.CalculateStable();
+    if (!hf.converged) throw std::runtime_error("RHF did not converge");
+    std::cout << water.CountNumberOfContractedGaussians() << " functions, "
+              << hf.GetTotalEnergy() << " hartree\n";
+}
 ```
 
-Here is how to set the H2O molecule with the coordinates from the 'Mathematica Journal' (referenced in the code):
+With the supplied file, water has 41 spherical functions. Setting `water.spherical = false` gives 43 Cartesian functions.
 
-```c++
-	H1.position.X = H2.position.X = O.position.X = 0;
+For an isolated atom, replace the water setup with a one-atom molecule. Use `hf.Init(&helium)` and `helium.CountNumberOfContractedGaussians()` in the calculation above.
 
-	H1.position.Y = 1.43233673;
-	H1.position.Z = -0.96104039;
-	H2.position.Y = -1.43233673;
-	H2.position.Z = -0.96104039;
-
-	O.position.Y = 0;
-	O.position.Z = 0.24026010;
-
-	Systems::Molecule H2O;
-
-	H2O.atoms.push_back(H1);
-	H2O.atoms.push_back(H2);
-	H2O.atoms.push_back(O);
-
-	H2O.Init();
-  ```
-  
-  And here is how you calculate:
-  
-  ```c++
-  
-  HartreeFock::RestrictedHartreeFock HartreeFockAlgorithm;
-  HartreeFockAlgorithm.alpha = 0.5;
-  HartreeFockAlgorithm.initGuess = 0;
-  
-  HartreeFockAlgorithm.Init(&H2O);
-  double result = HartreeFockAlgorithm.Calculate();
-  ```
-  
-You can do computation for a single atom, too, for now by putting it into a dummy molecule with a single atom in it. For example for He:
-
-```c++
-  Systems::Molecule Heatom;
-  Heatom.atoms.push_back(He);
-  Heatom.Init();
+```cpp
+const auto* he = basis.FindAtomByZ(2);
+if (!he) throw std::runtime_error("Missing helium basis");
+Systems::Molecule helium;
+helium.spherical = basis.spherical;
+helium.atoms.push_back(*he);
+helium.Init();
 ```
 
 ### LATEST ADDITIONS
@@ -451,29 +454,29 @@ Basis sets added:
 - Besides 'split valence', polarization on heavy atoms: 6-31G*
 - 'Split valence', polarization on heavy atoms and hydrogen and diffusion functions on heavy atoms: 6-31+G**
 
-Under **Computation > Options > Molecule**, choose the atoms first. Both atom lists include all elements available in the loaded files. **Basis set** shows only sets that cover both selected elements. For example, choose Li and Na to make all three of the newer augmented sets available. The preview shows element coverage and the number of functions in the selected angular convention. The counts in the tables below are Cartesian.
+Under **Computation > Options > Molecule**, choose the atoms first. Both atom lists include all elements available in the loaded files. **Basis set** shows only sets that cover both selected elements. For example, choose Li and Na to make all four of the augmented sets in the first table available. The preview shows element coverage and the number of functions in the selected angular convention. The tables give **spherical / Cartesian** function counts with **Auto diffuse** off. All eight files below specify spherical functions.
 
-**H even-tempered (19s, 20p)** contains only hydrogen, with 79 Cartesian functions per atom. It appears on this page when both atoms are H and is also available for hydrogen geometries in **Structure and spectroscopy**. The [isolated hydrogen target](#hydrogen-lyman-series) works with any pair of atoms selected in Options.
+**H even-tempered (19s, 20p)** contains only hydrogen, with 79 functions per atom in either angular convention. It appears on this page when both atoms are H and is also available for hydrogen geometries in **Structure and spectroscopy**. The [isolated hydrogen target](#hydrogen-lyman-series) works with any pair of atoms selected in Options.
 
 Changing an atom keeps the current basis when possible. If a core–valence or doubly augmented set becomes incompatible, the dialog first tries the corresponding aug-cc-pVDZ or aug-cc-pVTZ. Otherwise it prefers STO-6G and then the first compatible set. If none covers the pair, change an atom before applying. **Apply** or **OK** saves the selection for bond scans and new spectrum calculations. **Replot last** keeps the original calculation.
 
 The augmented basis sets come from the [Basis Set Exchange](https://www.basissetexchange.org/). The core–valence sets start at lithium, so they are unavailable for molecules containing hydrogen.
 
-| Basis set | Elements | Cartesian functions per Li | Per Na | H2O total |
+| Basis set | Elements | Li | Na | H₂O |
 | --- | --- | ---: | ---: | ---: |
-| [aug-cc-pVDZ, version 1](https://www.basissetexchange.org/api/basis/aug-cc-pvdz/format/nwchem/?version=1) | H–Ar, Sc–Kr | 25 | 29 | 43 |
-| [aug-cc-pVTZ, version 1](https://www.basissetexchange.org/api/basis/aug-cc-pvtz/format/nwchem/?version=1) | H–Ar, Sc–Kr | 55 | 59 | 105 |
-| [aug-cc-pCVDZ, version 0](https://www.basissetexchange.org/api/basis/aug-cc-pcvdz/format/nwchem/?version=0) | Li–Ar | 29 | 39 | — |
-| [aug-cc-pCVTZ, version 0](https://www.basissetexchange.org/api/basis/aug-cc-pcvtz/format/nwchem/?version=0) | Li–Ar | 69 | 89 | — |
+| [aug-cc-pVDZ, version 1](https://www.basissetexchange.org/api/basis/aug-cc-pvdz/format/nwchem/?version=1) | H–Ar, Sc–Kr | 23 / 25 | 27 / 29 | 41 / 43 |
+| [aug-cc-pVTZ, version 1](https://www.basissetexchange.org/api/basis/aug-cc-pvtz/format/nwchem/?version=1) | H–Ar, Sc–Kr | 46 / 55 | 50 / 59 | 92 / 105 |
+| [aug-cc-pCVDZ, version 0](https://www.basissetexchange.org/api/basis/aug-cc-pcvdz/format/nwchem/?version=0) | Li–Ar | 27 / 29 | 36 / 39 | — |
+| [aug-cc-pCVTZ, version 0](https://www.basissetexchange.org/api/basis/aug-cc-pcvtz/format/nwchem/?version=0) | Li–Ar | 59 / 69 | 75 / 89 | — |
 
 The following choices cover H, He and B through Ne.
 
-| Basis set | Cartesian functions per H or He | Per B through Ne | H2O total |
+| Basis set | H or He | B through Ne | H₂O |
 | --- | ---: | ---: | ---: |
-| [d-aug-cc-pVDZ, version 0](https://www.basissetexchange.org/api/basis/d-aug-cc-pvdz/format/nwchem/?version=0) | 13 | 35 | 61 |
-| d-aug-cc-pVDZ + 1 diffuse layer | 17 | 45 | 79 |
-| d-aug-cc-pVDZ + 2 diffuse layers | 21 | 55 | 97 |
-| [d-aug-cc-pVTZ, version 0](https://www.basissetexchange.org/api/basis/d-aug-cc-pvtz/format/nwchem/?version=0) | 35 | 75 | 145 |
+| [d-aug-cc-pVDZ, version 0](https://www.basissetexchange.org/api/basis/d-aug-cc-pvdz/format/nwchem/?version=0) | 13 / 13 | 32 / 35 | 58 / 61 |
+| d-aug-cc-pVDZ + 1 diffuse layer | 17 / 17 | 41 / 45 | 75 / 79 |
+| d-aug-cc-pVDZ + 2 diffuse layers | 21 / 21 | 50 / 55 | 92 / 97 |
+| [d-aug-cc-pVTZ, version 0](https://www.basissetexchange.org/api/basis/d-aug-cc-pvtz/format/nwchem/?version=0) | 32 / 35 | 62 / 75 | 126 / 145 |
 
 The two extra-layer choices extend d-aug-cc-pVDZ for spatially diffuse excited states. They were generated with the [Basis Set Exchange Python API](https://molssi-bse.github.io/basis_set_exchange/developer_api.html) v0.12 using `get_basis("d-aug-cc-pVDZ", version=0, fmt="nwchem", augment_diffuse=n)` with `n=1` or `2`. Each layer adds one shell per angular momentum already present. The files are included with the application.
 
@@ -488,6 +491,8 @@ Start with small systems when using d-aug-cc-pVTZ. The integral transformation u
 For additional orbital bases, choose **NWChem** at the Basis Set Exchange and select the elements you need. `Chemistry::Basis::Load` reads general contractions directly. Each coefficient column in an S through H shell defines a separate contraction over the shared exponents. In an SP shell the two columns describe the S and P functions. Leave **Uncontract General** off.
 
 Choose **Basis file**, **Spherical** or **Cartesian** in the Molecule options or in **Structure and spectroscopy**. New profiles follow the NWChem header. An unspecified header means Cartesian. Existing profiles keep the old Cartesian setting until you change it. Spherical d, f, g and h shells contain 5, 7, 9 and 11 functions, compared with 6, 10, 15 and 21 Cartesian functions. S, P and SP shells retain their full size. The choice applies to the electronic wavefunction, including excited states, correlation, response and derivatives. It leaves nuclear displacement coordinates in Cartesian space.
+
+See the [spectroscopy examples](examples/README.md) for the CO₂, hydrogen fluoride and atomic hydrogen comparisons.
 
 **CO₂ example.** Use **Computation → Structure and spectroscopy → CO2 preset → Calculate** for [spherical MP2/aug-cc-pVTZ with a CCSD(T)−MP2/aug-cc-pVDZ correction](examples/co2/spherical.md). **IR options** selects gas conditions, instrument response, isotope mixture, correction and saved fields. Enable **J-dependent widths** and optionally **Line mixing** to reproduce the [CO₂ collision comparison](examples/co2/collisions.md). **Replot** reuses the calculated field. **Jobs** defaults to **Auto** for independent work. The [progress and infrared guide](VIBRATIONS.md#progress-and-parallel-calculations) covers the time display, worker limits and broadening controls.
 

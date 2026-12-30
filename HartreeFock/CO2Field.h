@@ -21,6 +21,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace co2 {
@@ -120,7 +121,8 @@ struct CO2 {
         SurfaceSpec spec=s;
         spec.jobs=1;
         spec.progress={};
-        if(dipole && (bend || asym)) spec.dipoleMethod=DipoleMethod::RelaxedMP2;
+        if(dipole && (bend || asym) && spec.method==PostHFMethod::MP2)
+            spec.dipoleMethod=DipoleMethod::RelaxedMP2;
         for(int retry=0;;++retry) {
             try {
                 spec.seedFromAnchor=center.has_value() && !retry;
@@ -172,7 +174,7 @@ struct CO2 {
         const double h=1.5;
         for(int it=0;it<10;++it) {
             double e[5];
-            run(5,"Optimizing CO2 at MP2, step "+std::to_string(it+1),false,
+            run(5,(s.method ? "Optimizing CO2 at MP2, step " : "Optimizing CO2 at RHF, step ")+std::to_string(it+1),false,
                 [&](std::size_t i,const std::atomic_bool* stop) {
                     e[i]=eval(0,h*(int(i)-2),0,false,stop)[0];
                 });
@@ -295,7 +297,7 @@ struct CO2 {
     Coeff sample(double h) const {
         if(!(h>0.) || !std::isfinite(h)) throw std::invalid_argument("Check grid settings.");
         std::array<Sample,14> p;
-        run(p.size(),"CO2 MP2 energies and relaxed dipoles",false,
+        run(p.size(),s.method ? "CO2 MP2 energies and relaxed dipoles" : "CO2 RHF energies and dipoles",false,
             [&](std::size_t i,const std::atomic_bool* stop) {
                 p[i]=eval(h*grid[i][0],h*grid[i][1],h*grid[i][2],true,stop);
             });
@@ -461,6 +463,22 @@ struct Grid {
     double radius; // bohr
     CO2::Coeff t;
     std::string basis;
+
+    // V1 fields predate the angular switch. A plain basis name denotes
+    // Cartesian shells even when the corresponding .nw file says SPHERICAL.
+    static bool sphericalLabel(std::string_view label) {
+        constexpr std::string_view harmonic="harmonic ";
+        while(label.starts_with(harmonic)) label.remove_prefix(harmonic.size());
+        return label.starts_with("spherical ");
+    }
+
+    bool spherical() const { return sphericalLabel(basis); }
+
+    void requireConvention(bool expected) const {
+        if(spherical()!=expected)
+            throw std::invalid_argument("Incompatible CO2 angular convention. Expected "+
+                std::string(expected ? "spherical" : "Cartesian")+" functions for "+basis+".");
+    }
 };
 
 inline Grid loadGrid(const std::filesystem::path& file,bool correction,std::string* kind=nullptr) {
@@ -475,6 +493,17 @@ inline Grid loadGrid(const std::filesystem::path& file,bool correction,std::stri
                      (type!="CO2-mp2-v1" && type!="CO2-hybrid-v1")) ||
        !(g.radius>0.) || !std::isfinite(g.radius))
         throw std::invalid_argument("Missing or incorrect field header in "+path);
+    if(type=="CO2-hybrid-v1") {
+        // A hybrid can change the basis size, but both sets of derivatives
+        // must describe the same angular convention.
+        constexpr std::string_view separator=" / higher orders and dipole ";
+        std::string_view label=g.basis;
+        for(auto pos=label.find(separator); pos!=std::string_view::npos; pos=label.find(separator)) {
+            label.remove_prefix(pos+separator.size());
+            if(Grid::sphericalLabel(label)!=g.spherical())
+                throw std::invalid_argument("Mixed angular conventions in hybrid CO2 field "+path);
+        }
+    }
     for(auto& x:g.t)
         if(!(in>>x) || !std::isfinite(x)) throw std::invalid_argument("Invalid coefficient in "+path);
     if(in>>extra) throw std::invalid_argument("Unexpected data in "+path);

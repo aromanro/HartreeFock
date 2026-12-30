@@ -110,7 +110,7 @@ def convergence(exe, work, dest):
 
     def save(name, field, kind):
         path = work / (name+'.field')
-        np.savetxt(path, [radius, *field], header=f'CO2-{kind}-v1 "grid check"', fmt='%.17g', comments='')
+        np.savetxt(path, [radius, *field], header=f'CO2-{kind}-v1 "cartesian grid check"', fmt='%.17g', comments='')
         return path
 
     mp = save('half-step', fine, 'mp2')

@@ -119,12 +119,16 @@ def calculate(exe,source,work):
         out = csv.writer(fp,lineterminator='\n')
         out.writerow(['model','cutoff','r_A','harm_b','harm_s','harm_a',*BANDS])
         for case in (*CASES,'d_native','t_native','d_native_fine','d_pure_fine'):
+            # Label the convention of the energy surface. The dipoles used
+            # only to identify the modes remain the original Cartesian ones.
+            convention = 'cartesian' if '_cart' in case else 'spherical'
             if case in ('d_cart','t_cart'):
                 base = MP2[case[0]]
             else:
                 r,t = surfaces(source,case.removesuffix('_fine'),small_step=case.endswith('_fine'))
                 base = work/(case+'.field')
-                np.savetxt(base,[r,*t],fmt='%.17g',header='CO2-mp2-v1 "energy audit only"',comments='')
+                np.savetxt(base,[r,*t],fmt='%.17g',
+                           header=f'CO2-mp2-v1 "{convention} {case} energy audit only"',comments='')
             options = [('-',case)]
             if case.startswith('t'):
                 if case=='t_cart':
@@ -135,7 +139,8 @@ def calculate(exe,source,work):
                     rd,dt = surfaces(source,label,True)
                     if abs(r-rd)>1.e-12:
                         raise ValueError('Delta center differs from MP2')
-                    np.savetxt(delta,[rd,*dt],fmt='%.17g',header='CO2-delta-v1 "energy audit only"',comments='')
+                    np.savetxt(delta,[rd,*dt],fmt='%.17g',
+                               header=f'CO2-delta-v1 "{convention} {label} energy audit only"',comments='')
                 options.append((delta,case+'_cc'))
             for delta,label in options:
                 prefix = work/label

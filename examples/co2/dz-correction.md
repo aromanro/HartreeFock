@@ -97,20 +97,20 @@ python -B examples/co2/dz_correction.py $exe obj/jqsrt-co2.zip obj/dzcc-study --
 python -B examples/co2/path_check.py obj/dzcc-study/dzcc-work obj/jqsrt-co2.zip obj/dzcc-study
 ```
 
-To rebuild the correction directly, use the commands below. Each simultaneous energy calculation needs several GB of memory. The example allows a 6144 MiB estimated workspace per solve, leaving library defaults unchanged. The job count below is optional and defaults to one. The MP2 base can be [regenerated separately](full-zeta.md).
+To rebuild the Cartesian correction, pair it with the [Cartesian MP2 field](full-zeta.md). The [spherical calculation](spherical.md#checks-and-reproducibility) uses a different minimum and probe spacing. Each simultaneous energy calculation needs several GB of memory. The example allows a 6144 MiB estimated workspace per solve, leaving library defaults unchanged. The job count below is optional and defaults to one.
 
 ```powershell
 $basis = 'HartreeFock/aug-cc-pvdz.1.nw'
 $mp = 'examples/co2/mp2-avtz-full.field'
-& $exe correction $basis $mp obj/avdz 4
-& $exe origins $mp obj/avdz-12.csv obj/avdz.field 12
+& $exe correction $basis $mp obj/delta-avdz 4 --cartesian
+& $exe origins $mp obj/delta-avdz-12.csv obj/delta-avdz.field 12
 ```
 
-For long runs the example also accepts individual zero-based probe indices. Use `& $exe probe $basis $mp obj/point23.csv 23` for one point. Indices 0–22 are field-free and 23–58 include an electric field. To combine separate jobs, concatenate the 59 data rows in index order under a single header in `obj/avdz-probes.csv`. Use a consistent basis for all points. The CSV format records the geometry, fields and energy but does not encode the basis. The following also works with the supplied probes, without any electronic solve.
+For long runs the example also accepts individual zero-based probe indices. Use `& $exe probe $basis $mp obj/point23.csv 23 --cartesian` for one point. Indices 0–22 are field-free and 23–58 include an electric field. To combine separate jobs, concatenate the 59 rows in index order under a single header in `obj/delta-avdz-probes.csv`, then run `& $exe assemble $basis $mp obj/delta-avdz --cartesian`. Keep the same basis for all points. The CSV header distinguishes Cartesian and spherical probes but omits the basis filename. To replay the supplied Cartesian probes without any electronic solve, run the following commands.
 
 ```powershell
 Copy-Item examples/co2/ccsd-t-minus-mp2-avdz-probes.csv obj/replay-probes.csv
-& $exe assemble $basis $mp obj/replay
+& $exe assemble $basis $mp obj/replay --cartesian
 Get-FileHash obj/replay.field, examples/co2/ccsd-t-minus-mp2-avdz.field
 ```
 

@@ -68,7 +68,7 @@ The gas cell does not cover the bend. The [NIST/EPA gas spectrum](https://webboo
 
 ## Numerical checks and reproduction
 
-The project's all-electron restricted MP2 calculation uses **165 Cartesian basis functions** for aug-cc-pVTZ, including six d and ten f components per shell. A spherical-harmonic calculation would span a different space. The MP2/aug-cc-pVDZ base has 75 Cartesian functions. For linear O–C–O, symmetry fixes all four mass-weighted displacement directions. The search therefore optimizes one bond length and differentiates the energy along three independent directions. Both bends use the same second derivative.
+This all-electron restricted MP2 calculation uses **165 Cartesian basis functions** for aug-cc-pVTZ, including six d and ten f components per shell. The [spherical calculation](spherical.md) uses 138 functions. The MP2/aug-cc-pVDZ base here has 75 Cartesian functions. For linear O–C–O, symmetry fixes all four mass-weighted displacement directions. The search therefore optimizes one bond length and differentiates the energy along three independent directions. Both bends use the same second derivative.
 
 The [27 MP2 energies](mp2-avtz-points.csv) include two Newton updates and a final grid at the stationary geometry. The final extrapolated gradient per oxygen is −2.52 × 10⁻⁸ hartree/bohr. For the quadratic coefficients I used centered differences at mass-weighted displacements of 3, 6 and 12 atomic units. In the bend and asymmetric stretch the negative displacements are equivalent by symmetry. Repeating the calculation at 1.5, 3 and 6 changes every harmonic frequency by less than 0.002 cm⁻¹ and every reported TZ band origin by less than 0.003 cm⁻¹. Increasing the VCI cutoff from seven to eight quanta changes the TZ origins by at most 0.10 cm⁻¹. These are numerical checks, separate from the accuracy of the electronic model.
 
@@ -86,10 +86,10 @@ python -B examples/co2/test_cell.py
 python -B examples/co2/triple_zeta.py $exe obj/jqsrt-co2.zip obj/tz-study --nist obj/co2-nist.jdx --jobs 3
 ```
 
-To repeat the electronic calculation independently, use the following commands. The last argument of `harmonic` sets the number of simultaneous energies, from 1 to 8. Each job requires several GB of available memory. Omitting that argument runs one job at a time.
+The `--cartesian` option keeps the new harmonic terms in the same convention as the archived double-zeta field. The `4` before it requests four simultaneous energies. Choose 1 to 8 jobs or omit the count to run serially. Each job requires several GB of available memory.
 
 ```powershell
-& $exe harmonic HartreeFock/aug-cc-pvtz.1.nw examples/co2/mp2-avdz.field obj/mp2-avtz 4
+& $exe harmonic HartreeFock/aug-cc-pvtz.1.nw examples/co2/mp2-avdz.field obj/mp2-avtz 4 --cartesian
 & $exe diagnose obj/mp2-avtz.field obj/tz
 & $exe diagnose obj/mp2-avtz-fine.field obj/tz-fine
 & $exe diagnose obj/mp2-avtz.field obj/tz-cc examples/co2/ccsd-t-minus-mp2-631plus.field

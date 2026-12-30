@@ -60,13 +60,13 @@ The [comparison program](bend_cell.py) computes every spectrum before reading ex
 
 In the desktop **CO2 preset → IR options**, select **Natural CO2**, **Calculated CO2 widths**, **J-dependent widths**, **N2 balance gas** and **Line mixing**. For spectrum 2 enter 213 K, 0.2002182 bar, 0.01 absorber fraction, 4970 mm and a Gaussian FWHM of 2.67 cm⁻¹. Choose absorbed fraction, 0.25 cm⁻¹ sample spacing and a range of 580–770 cm⁻¹. The desktop Gaussian width is fixed at its approximate value near the bend. The script below implements the laboratory's varying resolution across the full interval.
 
-From a [configured build](README.md#reproduce-from-the-saved-calculations), with NumPy and gnuplot installed, run the following in PowerShell. The N₂ calculation can be skipped when reusing the supplied partner CSV. The archived CO₂ fields can be regenerated via the [electronic calculation](spherical.md#checks-and-reproducibility).
+From a [configured build](README.md#reproduce-from-the-saved-calculations), with NumPy and gnuplot installed, run the following in PowerShell. The dedicated `hartreefock_co2_n2` executable uses spherical functions for both molecules and checks that the saved MP2 field uses the same spherical basis. It needs no angular flag. Skip this step to reuse the supplied partner CSV. The archived CO₂ fields can be regenerated via the [electronic calculation](spherical.md#checks-and-reproducibility).
 
 ```powershell
 cmake --build obj/co2-build --config Release --target hartreefock_co2 hartreefock_co2_n2 hartreefock_boundary_tests
 $bin = './obj/co2-build/examples/co2/Release'
 & "$bin/hartreefock_co2_n2.exe" HartreeFock/aug-cc-pvtz.1.nw examples/co2/spherical/mp2.field examples/co2/bend-cell/n2.csv
-python -B examples/co2/bend_cell.py "$bin/hartreefock_co2.exe" obj/bend-run
+python -B examples/co2/bend_cell.py "$bin/hartreefock_co2.exe" obj/bend-run --dest obj/bend-run/results
 python -B examples/co2/test_cell.py
 ctest --test-dir obj/co2-build -C Release -R 'vibrations|anharmonic|properties' --output-on-failure
 ```
