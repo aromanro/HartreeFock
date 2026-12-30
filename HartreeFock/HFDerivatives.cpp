@@ -351,7 +351,9 @@ namespace {
                         const M density=change.P[0]+change.P[1];
                         for(const auto* axis:{&moments.matrix,&moments.matrixY,&moments.matrixZ})
                             if (!(std::abs(dot(density,*axis))<1.e-8))
-                                throw std::runtime_error("Ambiguous dipole in a degenerate HF state");
+                                throw std::runtime_error("Ambiguous dipole in a degenerate HF state. "
+                                    "The dipole depends on orbital orientation. If using numerical dipole "
+                                    "derivatives, check their dependence on orientation and step size.");
                     }
                 }
                 solution.noalias()=eig.eigenvectors()*components;

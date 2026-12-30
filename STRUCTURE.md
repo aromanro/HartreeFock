@@ -2,7 +2,7 @@
 
 The [surface API](HartreeFock/EnergySurface.h) operates on arbitrary atom lists at zero external field. Link `HartreeFock::Numerics` with the [same Eigen settings](LIBRARY_ABI.md) as the library. All coordinates and displacement steps are in bohr. Energies are in hartree and dipoles in elementary charge times bohr. Cartesian arrays use atom order with x, y and z adjacent. The force is the negative energy gradient.
 
-The molecular SCF screen tests real, spin-conserving orbital rotations with up to 20 Lanczos vectors. RHF stays restricted. Choose UHF to test for spin symmetry breaking. A passed screen does not exclude other minima. CASSCF also optimizes locally and can reach different stationary points from different starting orbitals. Check the active orbital characters as well as the final energy and orbital gradient.
+The molecular SCF screen tests real, spin-conserving orbital rotations with up to 20 Lanczos vectors. UHF diatomics can use up to 40 when the lowest curvature is uncertain. RHF stays restricted. Choose UHF to test for spin symmetry breaking. A passed screen does not exclude other minima. CASSCF also optimizes locally and can reach different stationary points from different starting orbitals. Check the active orbital characters as well as the final energy and orbital gradient.
 
 For an open shell with a degenerate orbital orientation, the analytical response must satisfy the original equations. The dipole derivative must also be independent of that orientation. If it is ambiguous, as can happen for CH, try numerical derivatives and check step and orientation dependence. See the [vibration guide](VIBRATIONS.md).
 
@@ -52,6 +52,8 @@ int main()
 For H₂/STO-3G at 1.4 bohr, expect about −1.116714325 hartree and a second-atom z gradient of +0.028454058 hartree/bohr. The optimized distance is about 1.34591936 bohr. With protium masses the single stretch is near 5481 cm⁻¹ and has zero electric dipole intensity. These are finite-basis checks.
 
 The optimizer uses projected Cartesian BFGS with bounded steps and backtracking. By default the maximum internal gradient must fall below 10⁻⁵ hartree/bohr. After any motion, the last accepted displacement must also be at most 10⁻⁵ bohr per atom or the absolute energy change at most 10⁻¹⁰ hartree. `fit.history` records accepted steps. A failed line search leaves `fit.point` at the last accepted geometry. Reject a minimum assignment when `modes.imaginary` is nonzero and investigate marginal modes. A stationary point can be a saddle.
+
+On an open-shell HF surface, a fresh SCF guess can jump to a different electronic state. If the line search rejects the first trial, it can retry the same geometry from the last accepted occupied orbitals before shortening the step. Subsequent trials in that line search use the same starting orbitals. The trial budget, overlap requirement and energy checks still apply.
 
 ## Choose a derivative method
 

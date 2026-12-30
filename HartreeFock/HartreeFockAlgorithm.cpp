@@ -18,6 +18,120 @@ namespace HartreeFock {
 		};
 	}
 
+	// Reuse nonzero integral terms in long UHF solves. Store each Fock
+	// element's contributions in the original k,l order, so a cache hit
+	// preserves the accumulation order even for a nonsymmetric iterate.
+	struct HartreeFockAlgorithm::FockRows
+	{
+		struct Term { double direct, sameSpin; };
+		std::vector<Term> terms;
+		std::vector<unsigned short> index;
+		std::vector<size_t> rows;
+		std::vector<double> dense;
+
+		static constexpr size_t budget = 32 * 1024 * 1024;
+
+		// A tilt can turn almost all the zero terms into nonzeros. Store
+		// (ij|kl) once per unordered first pair, with contiguous k,l rows.
+		static int pair(int i, int j)
+		{
+			if (i < j) std::swap(i, j);
+			return i * (i + 1) / 2 + j;
+		}
+
+		bool prepareDense(const GaussianIntegrals::IntegralsRepository::SpatialIntegrals& eri,
+			int n, const std::atomic_bool& stop)
+		{
+			*this = {};
+			const size_t count = size_t(n) * n * n * (n + 1) / 2;
+			if (count > budget / sizeof(double)) return false;
+			dense.resize(count);
+			size_t t = 0;
+			for (int i = 0; i < n; ++i) {
+				if (stop) return false;
+				for (int j = 0; j <= i; ++j)
+					for (int k = 0; k < n; ++k)
+						for (int l = 0; l < n; ++l)
+							dense[t++] = eri(i, j, k, l);
+			}
+			return true;
+		}
+
+		void contractDense(const Eigen::MatrixXd& up, const Eigen::MatrixXd& down, Eigen::MatrixXd& f, Eigen::MatrixXd& g) const
+		{
+			const int n = int(f.rows());
+			// (ij|kl) = (kl|ji), (il|kj) = (kj|li). Accumulate a whole
+			// column at once, keeping the original k,l order for each i.
+			std::vector<double> alpha(n), beta(n);
+			for (int j = 0; j < n; ++j) {
+				std::fill(alpha.begin(), alpha.end(), 0.);
+				std::fill(beta.begin(), beta.end(), 0.);
+				for (int k = 0; k < n; ++k) {
+					const auto* exchange = dense.data() + pair(k, j) * n * n;
+					for (int l = 0; l < n; ++l) {
+						const auto* direct = dense.data() + (pair(k, l) * n + j) * n;
+						const double u = up(k, l), d = down(k, l);
+						for (int i = 0; i < n; ++i) {
+							const double sameSpin = direct[i] - exchange[i];
+							alpha[i] += u * sameSpin + d * direct[i];
+							beta[i] += d * sameSpin + u * direct[i];
+						}
+						exchange += n;
+					}
+				}
+				for (int i = 0; i < n; ++i) {
+					f(i, j) += alpha[i];
+					g(i, j) += beta[i];
+				}
+			}
+		}
+
+		bool prepare(const GaussianIntegrals::IntegralsRepository::SpatialIntegrals& eri,
+			int n, const std::atomic_bool& stop)
+		{
+			const size_t square = size_t(n) * n;
+			const size_t limit = (budget - (square + 1) * sizeof(size_t)) / (sizeof(Term) + sizeof(unsigned short));
+			const size_t capacity = (std::min)(limit, square * square);
+			terms.reserve(capacity);
+			index.reserve(capacity);
+			rows.reserve(square + 1);
+			rows.push_back(0);
+			for (int i = 0; i < n; ++i) {
+				if (stop) return false;
+				for (int j = 0; j < n; ++j) {
+					for (int k = 0; k < n; ++k)
+						for (int l = 0; l < n; ++l) {
+							const double a = eri(i, j, k, l), b = eri(i, l, k, j);
+							if (a == 0. && b == 0.) continue;
+							if (terms.size() == limit) return prepareDense(eri, n, stop);
+							terms.push_back({a, a - b});
+							index.push_back(static_cast<unsigned short>(Eigen::MatrixXd::IsRowMajor ? k * n + l : k + n * l));
+						}
+					rows.push_back(terms.size());
+				}
+			}
+			return true;
+		}
+
+		void contract(const Eigen::MatrixXd& up, const Eigen::MatrixXd& down, Eigen::MatrixXd& f, Eigen::MatrixXd& g) const
+		{
+			size_t t = 0, row = 0;
+			for (int i = 0; i < f.rows(); ++i)
+				for (int j = 0; j < f.cols(); ++j) {
+					double a = 0., b = 0.;
+					const auto end = rows[++row];
+					for (; t < end; ++t) {
+						const auto& z = terms[t];
+						const double u = up.data()[index[t]], d = down.data()[index[t]];
+						a += u * z.sameSpin + d * z.direct;
+						b += d * z.sameSpin + u * z.direct;
+					}
+					f(i, j) += a;
+					g(i, j) += b;
+				}
+		}
+	};
+
 	HartreeFockAlgorithm::HartreeFockAlgorithm(int iterations)
 		: totalEnergy(std::numeric_limits<double>::infinity()), mp2Energy(0), nuclearRepulsionEnergy(0), nuclearElectricFieldEnergy(0), numberOfOrbitals(0),  maxIterations(iterations), inited(false), alpha(0.75), initGuess(0.75), terminate(false), converged(false),
 		HOMOEnergy(0), lastErrorEst(0), UseDIIS(true), maxDIISiterations(1000), normalIterAfterDIIS(500), reuseDensity(false)
@@ -37,6 +151,7 @@ namespace HartreeFock {
 		totalEnergy = std::numeric_limits<double>::infinity();
 		HOMOEnergy = mp2Energy = lastErrorEst = 0.;
 		scfBasis.reset();
+		fockRows.reset();
 		scfERI = {};
 		atomicParity.clear();
 		integralsRepository.Reset(molecule);
@@ -197,6 +312,7 @@ namespace HartreeFock {
 		useOrthonormalBasis = reference.useOrthonormalBasis;
 		enforceAtomicSymmetry = reference.enforceAtomicSymmetry;
 		scfBasis = reference.scfBasis;
+		fockRows.reset();
 		scfERI = reference.scfERI;
 		atomicParity = reference.atomicParity;
 		alpha = reference.alpha;
@@ -212,7 +328,7 @@ namespace HartreeFock {
 		return CalculateReference();
 	}
 
-	double HartreeFockAlgorithm::CalculateReference(Stability* stability, bool spinRestart)
+	double HartreeFockAlgorithm::CalculateReference(Stability* stability, bool alternativeGuess)
 	{
 		converged = false;
 		mp2Energy = 0.;
@@ -223,7 +339,7 @@ namespace HartreeFock {
 
 		const bool screen = stability && !TracksOccupations()
 			&& integralsRepository.getMolecule()->atoms.size() > 1;
-		bool warm = screen && !spinRestart && reuseDensity && startFromDensity;
+		bool warm = screen && !alternativeGuess && reuseDensity && startFromDensity;
 		int iter = 0;
 		auto solve = [&]() {
 			do {
@@ -252,6 +368,12 @@ namespace HartreeFock {
 			solve();
 		};
 		solveBelow(std::numeric_limits<double>::infinity());
+		// A slow cold solve can settle on a locally stable charge or
+		// spin distribution that depends on the order of unlike centers.
+		if (screen && !alternativeGuess && !startFromDensity && UseDIIS && iter >= 3 * slowSCF) {
+			const auto& atoms = integralsRepository.getMolecule()->atoms;
+			if (atoms.size() == 2 && atoms[0].Z != atoms[1].Z) stability->compareGuesses = true;
+		}
 
 		if (screen) {
 			for (int retry = 0; converged && !terminate; ++retry) {
@@ -366,6 +488,23 @@ namespace HartreeFock {
 		const bool symmetric = scfBasis || project;
 		fock = core;
 		if (beta) *betaFock = core;
+
+		// Up to 52 AOs even a dense table fits within the 32 MiB budget
+		// using pair symmetry. Prefer the sparse rows for aligned molecules.
+		if (beta && !symmetric && !fockRows && iter == slowSCF && numberOfOrbitals <= 52 &&
+			integralsRepository.getMolecule()->atoms.size() == 2) {
+			try {
+				fockRows = std::make_unique<FockRows>();
+				if (!fockRows->prepare(scfERI, numberOfOrbitals, terminate)) *fockRows = {};
+			} catch (const std::bad_alloc&) {
+				fockRows.reset();
+			}
+		}
+		if (beta && fockRows && (!fockRows->rows.empty() || !fockRows->dense.empty())) {
+			if (fockRows->dense.empty()) fockRows->contract(density, *beta, fock, *betaFock);
+			else fockRows->contractDense(density, *beta, fock, *betaFock);
+			return;
+		}
 		for (int i = 0; i < numberOfOrbitals; ++i)
 			for (int j = 0; j < (symmetric ? i + 1 : numberOfOrbitals); ++j)
 			{

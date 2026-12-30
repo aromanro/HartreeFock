@@ -9,9 +9,11 @@ namespace HartreeFock::EOM {
     Equations::Equations(const Space& space, const Eigen::MatrixXd* oneBody) : s(space)
     {
         const int o = s.o, v = s.v;
-        if (oneBody && (oneBody->rows() != o + v || oneBody->cols() != o + v ||
-            !oneBody->allFinite() || !oneBody->isApprox(oneBody->transpose(), 1.e-10)))
-            throw std::invalid_argument("Expected a finite symmetric spin-orbital operator");
+        if (oneBody && (oneBody->rows() != o + v || oneBody->cols() != o + v || !oneBody->allFinite()))
+            throw std::invalid_argument("Expected a finite spin-orbital operator");
+        const bool antisymmetric = oneBody && !oneBody->isApprox(oneBody->transpose(), 1.e-10);
+        if (antisymmetric && !oneBody->isApprox(-oneBody->transpose(), 1.e-10))
+            throw std::invalid_argument("Expected a symmetric or antisymmetric spin-orbital operator");
         if (!s.size()) {
             value[Energy] = Vector::Zero(1);
             return;
@@ -54,7 +56,7 @@ namespace HartreeFock::EOM {
         }
         value[T1].resize(o * v);
         value[T2].resize(o * o * v * v);
-        build(!oneBody);
+        build(!oneBody, antisymmetric);
         for (int k = T1; k < Count; ++k) work[k].resize(value[k].size());
         value[Energy].setZero();
     }
@@ -70,7 +72,7 @@ namespace HartreeFock::EOM {
     // Stanton et al., JCP 94, 4334 (1991), spin-orbital form. Keep diagonal
     // Fock terms in the residual. Each intermediate is complete before use,
     // so the operations can also be differentiated in reverse order.
-    void Equations::build(bool twoBody)
+    void Equations::build(bool twoBody, bool antisymmetric)
     {
         add(Energy, "", 1, Fov, "ia", T1, "ia");
         if (twoBody) {
@@ -95,7 +97,9 @@ namespace HartreeFock::EOM {
             add(Fmi, "mi", .5, HalfTau, "inef", Oovv, "mnef");
         }
 
-        add(R1, "ia", 1, Fov, "ia");
+        // Only the bare excitation needs F_ai. Contractions with T use
+        // F_ia, which has the opposite sign for a real rotation generator.
+        add(R1, "ia", antisymmetric ? -1 : 1, Fov, "ia");
         add(R1, "ia", 1, T1, "ie", Fae, "ae");
         add(R1, "ia", -1, T1, "ma", Fmi, "mi");
         add(R1, "ia", 1, T2, "imae", Fme, "me");

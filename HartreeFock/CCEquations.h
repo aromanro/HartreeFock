@@ -43,7 +43,7 @@ namespace HartreeFock::EOM {
 
         int extent(char c) const { return c < 'i' ? s.v : s.o; }
         void add(Block out, Label z, double factor, Block left, Label x, Block right = One, Label y = "");
-        void build(bool twoBody);
+        void build(bool twoBody, bool antisymmetric);
         void contract(Vector& dst, Label z, double scale, const Vector& left, Label x,
             const Vector& right, Label y) const;
         Eigen::MatrixXd ladderTile(const Ladder& block, int start, int count) const;

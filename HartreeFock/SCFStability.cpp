@@ -1,4 +1,5 @@
 #include "Constants.h"
+#include "ChemUtils.h"
 #include "RestrictedHartreeFock.h"
 #include "UnrestrictedHartreeFock.h"
 #include <Eigen/Cholesky>
@@ -12,6 +13,49 @@ namespace HartreeFock {
     namespace {
         using Eigen::MatrixXd;
         using Eigen::VectorXd;
+
+        // At long bonds a molecular core guess can give both atoms the
+        // wrong spin even after the SCF energy is stationary. Populate the
+        // two diagonal blocks in a symmetrically orthogonalized AO basis
+        // using neutral ground-state spin counts, if they add up exactly.
+        bool neutralFragments(const Systems::Molecule& mol, int na, int nb,
+                              const MatrixXd& core, const MatrixXd& inverseRoot,
+                              MatrixXd& up, MatrixXd& down)
+        {
+            const auto& atoms = mol.atoms;
+            if (na == nb || atoms[0].Z + atoms[1].Z != unsigned(na + nb)) return false;
+            std::pair<unsigned, unsigned> counts[2];
+            try {
+                for (int i = 0; i < 2; ++i)
+                    counts[i] = Chemistry::ChemUtils::GetGroundStateElectronsForZ(atoms[i].Z);
+            } catch (const std::out_of_range&) {
+                return false; // No tabulated ground-state spin.
+            }
+            if (counts[0].first == counts[0].second || counts[1].first == counts[1].second) return false;
+            // Opposite local spins. Either center may carry the majority spin.
+            if (counts[0].first + counts[1].second == unsigned(na))
+                std::swap(counts[1].first, counts[1].second);
+            else if (counts[0].second + counts[1].first == unsigned(na))
+                std::swap(counts[0].first, counts[0].second);
+            else return false;
+
+            const MatrixXd h = inverseRoot.transpose() * core * inverseRoot;
+            up = MatrixXd::Zero(h.rows(), h.cols());
+            down = up;
+            int first = 0;
+            for (int i = 0; i < 2; ++i) {
+                const int n = atoms[i].CountNumberOfContractedGaussians();
+                const auto [a, b] = counts[i];
+                if (a > unsigned(n) || b > unsigned(n)) return false;
+                Eigen::SelfAdjointEigenSolver<MatrixXd> eig(h.block(first, first, n, n));
+                if (eig.info() != Eigen::Success) return false;
+                const auto ca = eig.eigenvectors().leftCols(a), cb = eig.eigenvectors().leftCols(b);
+                up.block(first, first, n, n).noalias() = ca * ca.transpose();
+                down.block(first, first, n, n).noalias() = cb * cb.transpose();
+                first += n;
+            }
+            return true;
+        }
 
         struct Channel {
             MatrixXd occupied, virtuals;
@@ -66,17 +110,22 @@ namespace HartreeFock {
         if ((converged && !stability.compareGuesses) || terminate || !inited ||
             maxIterations < 2 || TracksOccupations()) return energy;
 
-        auto* u = dynamic_cast<UnrestrictedHartreeFock*>(this);
         const auto& atoms = integralsRepository.getMolecule()->atoms;
-        if (!u || atoms.size() != 2) return energy;
+        if (atoms.size() < 2) return energy;
+        const bool diatomic = atoms.size() == 2;
+        if (auto* r = dynamic_cast<RestrictedHartreeFock*>(this))
+            return !converged ? r->RetryMolecular(stability) : energy;
+        auto* u = dynamic_cast<UnrestrictedHartreeFock*>(this);
+        if (!u) return energy;
         const int na = u->nrOccupiedLevelsPlus, nb = u->nrOccupiedLevelsMinus;
+        if (!diatomic && (converged || na == nb || !UseDIIS)) return energy;
         if (!na || !nb || na == numberOfOrbitals || nb == numberOfOrbitals ||
             u->Cplus.cols() < na || u->Cminus.cols() < nb) return energy;
         const bool haveSolution = converged;
         converged = false;
 
         // An unconverged energy may use an extrapolated or stale Fock matrix.
-        // Rebuild it on the last determinant, not on the damped density.
+        // Rebuild it on the last determinant before comparing solutions.
         auto determinantEnergy = [&]() {
             const MatrixXd a = SCFOccupied(u->Cplus.leftCols(na));
             const MatrixXd b = SCFOccupied(u->Cminus.leftCols(nb));
@@ -93,12 +142,14 @@ namespace HartreeFock {
         // initial guess only. The Mulliken population difference has AO blocks
         // +S11, -S22 and zero interatomic blocks. Opposite signs on the two
         // spins favor local moments without changing the electron counts.
-        const int n = atoms.front().CountNumberOfContractedGaussians();
-        const int m = numberOfOrbitals - n;
         MatrixXd bias = MatrixXd::Zero(numberOfOrbitals, numberOfOrbitals);
-        bias.topLeftCorner(n, n) = overlapMatrix.matrix.topLeftCorner(n, n);
-        bias.bottomRightCorner(m, m) = -overlapMatrix.matrix.bottomRightCorner(m, m);
-        if (scfBasis) bias = (scfBasis->X.transpose() * bias * scfBasis->X).eval();
+        if (diatomic) {
+            const int n = atoms.front().CountNumberOfContractedGaussians();
+            const int m = numberOfOrbitals - n;
+            bias.topLeftCorner(n, n) = overlapMatrix.matrix.topLeftCorner(n, n);
+            bias.bottomRightCorner(m, m) = -overlapMatrix.matrix.bottomRightCorner(m, m);
+            if (scfBasis) bias = (scfBasis->X.transpose() * bias * scfBasis->X).eval();
+        }
         auto seed = [&](const MatrixXd& guess, double shift, int occupied, MatrixXd& ao, MatrixXd& orthogonal) {
             MatrixXd c;
             VectorXd eps;
@@ -123,10 +174,8 @@ namespace HartreeFock {
         // A very shallow saddle can lead to competing stable minima. Include
         // the downhill solution in the comparison if it already converged.
         if (haveSolution) save();
-        auto tryGuess = [&](const MatrixXd& guess, double shift) {
+        auto tryDensity = [&]() {
             if (terminate) return;
-            seed(guess, shift, na, u->DensityMatrixPlus, u->orthogonalDensityPlus);
-            seed(guess, -shift, nb, u->DensityMatrixMinus, u->orthogonalDensityMinus);
             startFromDensity = true;
             const double trial = CalculateReference(&stability, true);
             if (!converged || terminate) return;
@@ -136,12 +185,42 @@ namespace HartreeFock {
                 trial < best.energy - energyConvergenceDIIS && std::abs(physical - trial) <= energyConvergenceDIIS)
                 save();
         };
-        // For a failed solve try both local spin arrangements. For a
-        // competing minimum, or if neither core guess worked, also vary the
-        // starting orbitals and strengthen the bias on the configured guess.
-        tryGuess(SCFCore(), .01);
-        if (!haveSolution) tryGuess(SCFCore(), -.01);
-        if (stability.compareGuesses || !(best.energy < stability.lowestSaddle)) tryGuess(InitialSCFFock(), -.03);
+        auto tryGuess = [&](const MatrixXd& guess, double shift) {
+            if (terminate) return;
+            seed(guess, shift, na, u->DensityMatrixPlus, u->orthogonalDensityPlus);
+            seed(guess, -shift, nb, u->DensityMatrixMinus, u->orthogonalDensityMinus);
+            tryDensity();
+        };
+        if (!diatomic) {
+            // Nearly degenerate open shells can stall on a rounded molecular
+            // axis. A single core-density start enables joint spin DIIS early.
+            tryGuess(SCFCore(), 0.);
+        } else {
+            // Keep the original recovery candidates, including the stronger
+            // bias on the configured guess for competing minima.
+            tryGuess(SCFCore(), .01);
+            if (!haveSolution) tryGuess(SCFCore(), -.01);
+            if (stability.compareGuesses || !(best.energy < stability.lowestSaddle))
+                tryGuess(InitialSCFFock(), -.03);
+
+            MatrixXd up, down;
+            if (!terminate && atoms[0].Z != atoms[1].Z &&
+                neutralFragments(*integralsRepository.getMolecule(), na, nb, h, V, up, down) &&
+                RestoreDensity(up, na, u->DensityMatrixPlus) && RestoreDensity(down, nb, u->DensityMatrixMinus)) {
+                InitSCFDensity(u->DensityMatrixPlus, u->orthogonalDensityPlus);
+                InitSCFDensity(u->DensityMatrixMinus, u->orthogonalDensityMinus);
+                tryDensity();
+            }
+
+            // A persistent minimum on unlike centers can depend on atom order.
+            // Try both spin assignments with the strengths interchanged only
+            // if the standard guesses did not lower the original solution.
+            if (haveSolution && atoms[0].Z != atoms[1].Z && best.energy == energy && !terminate) {
+                const MatrixXd initial = InitialSCFFock();
+                for (double shift : {.01, -.01}) tryGuess(initial, shift);
+                for (double shift : {.03, -.03}) tryGuess(SCFCore(), shift);
+            }
+        }
 
         converged = false;
         if (terminate || !(best.energy < stability.lowestSaddle)) return GetTotalEnergy();

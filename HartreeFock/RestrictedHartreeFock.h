@@ -57,6 +57,7 @@ namespace HartreeFock {
 	protected:
 		bool TracksOccupations() const override { return tracker.active(); }
 
+		double RetryMolecular(Stability& stability);
 		DIIS<Eigen::MatrixXd> diis;
 
 		Eigen::MatrixXd convergedDensity; // the last one, in the orthonormal basis

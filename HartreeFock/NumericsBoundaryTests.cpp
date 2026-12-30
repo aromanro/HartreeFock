@@ -1331,6 +1331,18 @@ END
 			std::abs(eq.action(y, true).dot(x) - jx.dot(y)) < 1.e-10))
 			throw std::runtime_error("CCSD Jacobian, energy derivative or transpose mismatch");
 
+		// The hole-particle block is unchanged between these two operators.
+		// Reversing the particle-hole entry changes only the bare excitation.
+		const auto& single = space.states.front();
+		const int i = single.i, a = space.o + single.a;
+		Eigen::MatrixXd op = Eigen::MatrixXd::Zero(space.o + space.v, space.o + space.v);
+		op(i, a) = op(a, i) = 1.;
+		const auto symmetric = EOM::Equations(space, &op).evaluate(t);
+		op(a, i) = -1.;
+		const auto skew = EOM::Equations(space, &op).evaluate(t);
+		if (!((symmetric - skew - 2. * Eigen::VectorXd::Unit(t.size(), 0)).norm() < 1.e-12))
+			throw std::runtime_error("Incorrect rotation-generator sign in the CCSD residual");
+
 		const EOM::Triples triples(space, t);
 		Eigen::VectorXd dr = Eigen::VectorXd::Zero(t.size()), dl = dr;
 		triples.addAction(dr, x, false);
@@ -1429,19 +1441,134 @@ END
 			throw std::runtime_error("EOM cutoff must precede the final star shift");
 	}
 
+	void checkEOMLinearMolecules(const Chemistry::Basis& basis, const Chemistry::Basis& split)
+	{
+		// C2H2+ on the (1,2,3) axis at four decimal places in angstroms.
+		// The truncated EOM Jacobian places the reference partner near
+		// 1.62e-4 Eh. A resolved bend must keep its low-energy transition.
+		const auto c = neutralAtom(basis, 6).atoms.front();
+		const auto h = neutralAtom(basis, 1).atoms.front();
+		const Vector3D<double> carbon(.1604, .3207, .4811), hydrogen(.4437, .8873, 1.3310);
+		Systems::Molecule mol;
+		mol.atoms = {c, c, h, h};
+		mol.alphaElectrons = 7;
+		mol.betaElectrons = 6;
+		mol.atoms[0].SetPosition(-carbon / Bohr);
+		mol.atoms[1].SetPosition(carbon / Bohr);
+		mol.atoms[2].SetPosition(-hydrogen / Bohr);
+		auto first = [&](bool triples = false) {
+			mol.Init();
+			HartreeFock::UnrestrictedHartreeFock hf;
+			hf.addAsymmetry = false;
+			hf.initGuess = 1.75;
+			hf.alpha = .3;
+			hf.normalIterAfterDIIS = 0;
+			hf.Init(&mol);
+			hf.CalculateStable();
+			return HartreeFock::EOMCCSD(hf).excitationEnergy(1, triples);
+		};
+		mol.atoms[3].SetPosition(hydrogen / Bohr);
+		if (!(std::abs(first() - .21612126396) < 1.e-8))
+			throw std::runtime_error("Rounded linear geometry retained a spurious EOM reference rotation");
+		mol.atoms[3].SetPosition(hydrogen / Bohr + Vector3D<double>(.01, 0., 0.));
+		const double bent = first();
+		if (!(bent > 1.e-4 && bent < 2.e-4))
+			throw std::runtime_error("EOM discarded the first excitation of a bent molecule");
+
+		// A translated, rounded axis can also stall the initial UHF solve.
+		// Coordinates below are in units of 0.0001 angstrom.
+		const Vector3D<double> rounded[] = {
+			{-79, -3980, 1904}, {7064, -10625, 8891},
+			{-6389, 1889, -4268}, {13374, -16494, 15064}
+		};
+		for (int i = 0; i < 4; ++i) mol.atoms[i].SetPosition(rounded[i] / (Bohr * 1.e4));
+		if (!(std::abs(first() - .21612) < 1.e-4))
+			throw std::runtime_error("Translated C2H2+ failed to recover its first physical EOM state");
+
+		// In CO2+ the relaxed parent of the reference partner is above
+		// .01 Eh even though the final star shift nearly cancels it.
+		// In NCO even the plain CCSD partner exceeds .001 Eh.
+		const auto oxygen = neutralAtom(basis, 8).atoms.front();
+		const Vector3D<double> axis(1./3., 2./3., 2./3.);
+		mol.atoms = {c, oxygen, oxygen};
+		mol.alphaElectrons = 11;
+		mol.betaElectrons = 10;
+		mol.atoms[1].SetPosition(axis * 2.2);
+		mol.atoms[2].SetPosition(axis * -2.2);
+		if (!(std::abs(first(true) - .16168328218) < 1.e-8))
+			throw std::runtime_error("EOM retained the triples-relaxed CO2+ reference partner");
+		mol.atoms[1] = neutralAtom(basis, 7).atoms.front();
+		mol.atoms[1].SetPosition(axis * 2.3);
+		if (!(std::abs(first() - .1272074825) < 1.e-8))
+			throw std::runtime_error("EOM retained the NCO reference partner");
+
+		// On stretching CO2+ the bare UHF direction loses much of its
+		// overlap. The triples-relaxed partner at 1.45 A exceeds .02 Eh.
+		mol.atoms[1] = oxygen;
+		mol.atoms[1].SetPosition({0., 0., 1.35 / Bohr});
+		mol.atoms[2].SetPosition({0., 0., -1.35 / Bohr});
+		if (!(std::abs(first() - .10180489694) < 1.e-8))
+			throw std::runtime_error("Stretched CO2+ retained the reference rotation");
+		mol.atoms[1].SetPosition({0., 0., 1.45 / Bohr});
+		mol.atoms[2].SetPosition({0., 0., -1.45 / Bohr});
+		if (!(std::abs(first(true) - .09770526331) < 1.e-8))
+			throw std::runtime_error("Stretched CO2+ retained the relaxed reference rotation");
+
+		// The old singles filter returned .000936 Eh for O2+ in 6-31G.
+		mol = diatomic(split, 8, 8);
+		mol.atoms[1].SetPosition({0., 0., 1.17 / Bohr});
+		mol.alphaElectrons = 8;
+		mol.betaElectrons = 7;
+		if (!(std::abs(first() - .199590752) < 1.e-8))
+			throw std::runtime_error("O2+ scan selected a spurious split-valence root");
+	}
+
+	void checkEOMPhosphorusMonoxide(const Chemistry::Basis& basis)
+	{
+		// Expanding the requested window after removing a reference
+		// rotation must still converge for the z-aligned PO radical.
+		auto po = diatomic(basis, 15, 8);
+		po.atoms[1].SetPosition({0., 0., 2.8});
+		po.alphaElectrons = 12;
+		po.betaElectrons = 11;
+		po.Init();
+		HartreeFock::UnrestrictedHartreeFock hf;
+		hf.addAsymmetry = false;
+		hf.initGuess = 1.75;
+		hf.alpha = .3;
+		hf.normalIterAfterDIIS = 0;
+		hf.Init(&po);
+		hf.CalculateStable();
+		HartreeFock::EOMCCSD solver(hf);
+		const auto plain = solver.spectrum({6});
+		if (plain.transitions.size() != 6 ||
+			!(std::abs(plain.transitions.front().energy - .15648571263) < 1.e-8 &&
+				std::abs(plain.transitions.back().energy - .23477332291) < 1.e-8))
+			throw std::runtime_error("Incorrect PO excitation window");
+		const auto lines = solver.spectrum({5}, true);
+		if (lines.transitions.size() != 5 ||
+			!(std::abs(lines.transitions.front().energy - .15649139275) < 1.e-8 &&
+				std::abs(lines.transitions.back().energy - .19345765344) < 1.e-8))
+			throw std::runtime_error("Incorrect triples-relaxed PO excitation window");
+	}
+
 	void checkEOMOpenShell(const Chemistry::Basis& basis, const std::filesystem::path& directory)
 	{
 		// Regression values from the first non-rotational roots of the
 		// unfiltered Jacobian. In 6-31G the two B partners lie at +5.29e-5
 		// Eh, while the triples shift takes them below zero. In O, OH and
 		// NO the reference rotations are null only in the sum A+B.
-		Chemistry::Basis split;
+		Chemistry::Basis split, polarized;
 		split.Load((directory / "6-31g.1.nw").string());
+		polarized.Load((directory / "6-31g_st_.1.nw").string());
+		checkEOMLinearMolecules(basis, split);
+		checkEOMPhosphorusMonoxide(basis);
 		struct Example {
 			const Chemistry::Basis& basis;
 			unsigned int z, partner;
 			double distance, energy;
 			bool star = false;
+			unsigned int charge = 0;
 		};
 		const Example examples[] = {
 			{basis, 5, 0, 0., .113656007255}, {basis, 6, 0, 0., .109700740534},
@@ -1449,7 +1576,21 @@ END
 			{basis, 13, 0, 0., .1856058498}, {basis, 7, 8, 2.174, .2562954649},
 			{split, 5, 0, 0., .1147178849}, {split, 5, 0, 0., .1142808616, true},
 			{split, 8, 0, 0., .6130848823}, {split, 8, 1, 1.83, .1589718108},
-			{split, 6, 1, 2.12, .00716751579, true}
+			{split, 6, 1, 2.12, .00716751579, true},
+			// Triples-relaxed parents between .001 and .01 Eh can be
+			// reference partners. CH/6-31G above has a real low excitation.
+			{basis, 7, 8, 2.174, .24907632432, true}, {basis, 6, 9, 2.4, .11836166352, true},
+			{polarized, 6, 1, 2.12, .02407799313, true},
+			// Doubles reduce the total overlap in O2+ and NS below 90%.
+			// The singles remain aligned with the verified rotation.
+			{basis, 8, 8, 2.12, .24150511794, false, 1}, {basis, 7, 16, 2.83, .15757097537},
+			// Check both a negative parent and a negative corrected partner,
+			// plus a positive partner that used to consume the first state.
+			{basis, 7, 8, 1.32 / Bohr, .14697211010},
+			{basis, 7, 9, 1.54 / Bohr, .06736074826, true, 1},
+			{basis, 8, 8, 1.28 / Bohr, .14144568734, true, 1},
+			// A genuine low CH excitation lies inside the same window.
+			{basis, 6, 1, 1.10 / Bohr, .00259640646}
 		};
 		for (const auto& test : examples) {
 			auto mol = neutralAtom(test.basis, test.z);
@@ -1457,7 +1598,7 @@ END
 				mol.atoms.push_back(neutralAtom(test.basis, test.partner).atoms.front());
 				const double a = test.distance / 3.;
 				mol.atoms.back().SetPosition({a, 2.*a, 2.*a});
-				mol.betaElectrons = (test.z + test.partner) / 2;
+				mol.betaElectrons = (test.z + test.partner - test.charge) / 2;
 				mol.alphaElectrons = mol.betaElectrons + 1;
 				mol.Init();
 			}
@@ -1487,6 +1628,26 @@ END
 				throw std::runtime_error("EOM returned an unavailable fluorine root");
 			}
 		}
+
+		// Stretched OH has two real low roots and one reference rotation.
+		// A cutoff-only request must keep both physical lines.
+		auto oh = diatomic(basis, 8, 1);
+		oh.atoms[1].SetPosition({0., 0., 2.8 / Bohr});
+		oh.alphaElectrons = 5;
+		oh.betaElectrons = 4;
+		oh.Init();
+		HartreeFock::UnrestrictedHartreeFock radical;
+		radical.addAsymmetry = false;
+		radical.initGuess = 1.75;
+		radical.alpha = .3;
+		radical.normalIterAfterDIIS = 0;
+		radical.Init(&oh);
+		radical.CalculateStable();
+		const auto low = HartreeFock::EOMCCSD(radical).spectrum({0, .05});
+		if (low.transitions.size() != 2 ||
+			!(std::abs(low.transitions.front().energy - .00076330611) < 1.e-8 &&
+				std::abs(low.transitions.back().energy - .00090362078) < 1.e-8))
+			throw std::runtime_error("EOM cutoff lost a physical OH state or retained a reference rotation");
 
 		// H2+ has a genuine small bonding/antibonding splitting. Its
 		// s-only basis has no spatial rotation connecting these states.
@@ -1634,6 +1795,21 @@ END
 		for (int j = 0; j < 2; ++j)
 			expected[j] = 2. - 2. * std::sqrt(.25 * .26) * std::cos(std::acos(-1.) * (j + 1) / 49.);
 		check(diagonalize(right, transpose, a.diagonal(), 2, {}, true), expected);
+
+		// Split a cluster of five roots at the restart boundary. An
+		// orthogonal cosine transform followed by a diagonal similarity
+		// gives a nonsymmetric test matrix with a known spectrum.
+		constexpr int n = 96;
+		MatrixXd q(n, n);
+		VectorXd scale(n), levels = VectorXd::LinSpaced(n, 1., 9.);
+		levels.head(8) << .01, .15, .16, .19, .1901, .1902, .1903, .1904;
+		for (int j = 0; j < n; ++j) {
+			scale[j] = 1. + .5 * std::sin(17. * j);
+			for (int i = 0; i < n; ++i)
+				q(i, j) = std::sqrt((j ? 2. : 1.) / n) * std::cos(std::acos(-1.) * (i + .5) * j / n);
+		}
+		a = scale.asDiagonal() * q * levels.asDiagonal() * q.transpose() * scale.cwiseInverse().asDiagonal();
+		check(diagonalize(right, transpose, a.diagonal(), 5, {}, true), levels.head(5));
 	}
 
 

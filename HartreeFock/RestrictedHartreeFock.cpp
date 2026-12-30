@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "RestrictedHartreeFock.h"
+#include "Constants.h"
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -59,6 +60,117 @@ namespace HartreeFock {
 		converged = false;
 		totalEnergy = std::numeric_limits<double>::infinity();
 		HOMOEnergy = mp2Energy = lastErrorEst = 0.;
+	}
+
+	double RestrictedHartreeFock::RetryMolecular(Stability& stability)
+	{
+		const auto& atoms = integralsRepository.getMolecule()->atoms;
+		const bool diatomic = atoms.size() == 2;
+		const int n = atoms.front().CountNumberOfContractedGaussians();
+		const int m = numberOfOrbitals - n;
+		constexpr double target = .1;
+		const auto cross = overlapMatrix.matrix.topRightCorner(n, m);
+		const double overlap = cross.norm();
+		const bool weak = diatomic && overlap > 0. && overlap < target;
+		const bool neutral = diatomic && atoms[0].Z != atoms[1].Z &&
+			atoms[0].Z + atoms[1].Z == 2 * nrOccupiedLevels &&
+			atoms[0].Z <= 2u * n && atoms[1].Z <= 2u * m && overlap > 0.;
+		if (C.cols() < nrOccupiedLevels || nrOccupiedLevels == numberOfOrbitals) return totalEnergy;
+		if (diatomic && !weak && !neutral) return totalEnergy;
+		if (!diatomic && (!UseDIIS || maxDIISiterations <= 0)) return totalEnergy;
+
+		// Recompute on the last determinant. Its reported energy can still
+		// contain a DIIS extrapolation or use a damped input density.
+		double residual = 0.;
+		auto determinantEnergy = [&]() {
+			const auto occ = SCFOccupied(C.leftCols(nrOccupiedLevels));
+			const Eigen::MatrixXd d = 2. * occ * occ.transpose();
+			Eigen::MatrixXd f;
+			BuildSCFFock(maxDIISiterations, d, f);
+			if (!diatomic) residual = SCFError(d, f).norm();
+			return nuclearRepulsionEnergy + .5 * d.cwiseProduct(f + SCFCore()).sum();
+		};
+		double bound = determinantEnergy();
+		if (!std::isfinite(bound) || terminate) return totalEnergy;
+
+		auto retry = [&]() {
+			InitSCFDensity(DensityMatrix, orthogonalDensity);
+			startFromDensity = true;
+			const double trial = CalculateReference(&stability, true);
+			if (converged) {
+				converged = false;
+				const double physical = determinantEnergy();
+				converged = !terminate && physical <= bound + energyConvergenceDIIS &&
+					physical < stability.lowestSaddle && trial < stability.lowestSaddle &&
+					std::abs(physical - trial) <= energyConvergenceDIIS;
+			}
+			return totalEnergy;
+		};
+
+		if (!diatomic) {
+			// A nearly converged plain iteration can stall after its DIIS
+			// window closes. Refine the last determinant with a fresh history.
+			if (!(residual < 1.e-4)) return totalEnergy;
+			const auto occ = C.leftCols(nrOccupiedLevels);
+			DensityMatrix = 2. * occ * occ.transpose();
+			return retry();
+		}
+
+		if (weak) {
+			// At dissociation the interatomic overlap can be too small to
+			// resolve bonding and antibonding combinations. Boost only the
+			// interatomic block in the initial Huckel matrix.
+			Eigen::MatrixXd guess = overlapMatrix.matrix;
+			guess.topRightCorner(n, m) *= target / overlap;
+			guess.bottomLeftCorner(m, n) = guess.topRightCorner(n, m).transpose();
+			for (int i = 0; i < numberOfOrbitals; ++i)
+				for (int j = 0; j < numberOfOrbitals; ++j)
+					guess(i, j) *= .5 * (h(i, i) + h(j, j));
+			if (scfBasis) guess = (scfBasis->X.transpose() * guess * scfBasis->X).eval();
+
+			Eigen::MatrixXd ao;
+			Eigen::VectorXd levels;
+			DiagonalizeSCF(guess, levels, ao);
+			DensityMatrix = 2. * ao.leftCols(nrOccupiedLevels) * ao.leftCols(nrOccupiedLevels).transpose();
+			retry();
+			if (converged || terminate || !neutral) return totalEnergy;
+			const double last = determinantEnergy();
+			if (!std::isfinite(last) || terminate) return totalEnergy;
+			bound = (std::min)(bound, last);
+		}
+
+		// A heteronuclear guess can keep transferring charge between the
+		// two centers. Start with neutral fragments in the Lowdin basis.
+		// A small directional splitting selects complementary orbitals
+		// along the bond when the atomic shells are nearly degenerate.
+		const Eigen::MatrixXd core = Vt * h * V;
+		const Eigen::MatrixXd coupling = cross / overlap;
+		const double shift = atoms[0].Z < atoms[1].Z ? .01 : -.01;
+		Eigen::MatrixXd d = Eigen::MatrixXd::Zero(numberOfOrbitals, numberOfOrbitals);
+		const bool odd = atoms[0].Z % 2 != 0;
+		auto fragment = [&](int i, int size, int pairs, const Eigen::MatrixXd& split) {
+			const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(core.block(i, i, size, size) + split);
+			if (es.info() != Eigen::Success) throw std::runtime_error("RHF fragment diagonalization failed");
+			const auto occ = es.eigenvectors().leftCols(pairs);
+			auto block = d.block(i, i, size, size);
+			block = 2. * occ * occ.transpose();
+			Eigen::VectorXd single;
+			if (odd) {
+				single = es.eigenvectors().col(pairs);
+				block += single * single.transpose();
+			}
+			return single;
+		};
+		const auto a = fragment(0, n, atoms[0].Z / 2, -shift * coupling * coupling.transpose());
+		const auto b = fragment(n, m, atoms[1].Z / 2, shift * coupling.transpose() * coupling);
+		if (odd) {
+			// Pair the two singly occupied orbitals into one doubly occupied
+			// bonding combination. The guess remains an RHF determinant.
+			d.topRightCorner(n, m) = (a.dot(coupling * b) > 0. ? 1. : -1.) * a * b.transpose();
+			d.bottomLeftCorner(m, n) = d.topRightCorner(n, m).transpose();
+		}
+		DensityMatrix = V * d * Vt;
+		return retry();
 	}
 
 	bool RestrictedHartreeFock::DIISStep(int iter, Eigen::MatrixXd& FockMatrix)

@@ -52,6 +52,8 @@ namespace HartreeFock {
 		std::shared_ptr<const OrthonormalBasis> scfBasis;
 		GaussianIntegrals::IntegralsRepository::SpatialIntegrals scfERI;
 		std::vector<unsigned char> atomicParity;
+		struct FockRows;
+		mutable std::unique_ptr<FockRows> fockRows;
 
 		int maxIterations;
 
@@ -199,7 +201,7 @@ namespace HartreeFock {
 			double lowestSaddle;
 			bool compareGuesses = false;
 		};
-		double CalculateReference(Stability* stability = nullptr, bool spinRestart = false);
+		double CalculateReference(Stability* stability = nullptr, bool alternativeGuess = false);
 		bool RestartUnstableReference(Stability& stability);
 
 		void FirstIterations(int& iter, double& curEnergy, double& prevEnergy);

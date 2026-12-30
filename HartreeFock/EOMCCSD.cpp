@@ -16,6 +16,7 @@
 #include <limits>
 #include <optional>
 #include <stdexcept>
+#include <utility>
 
 namespace HartreeFock {
     CI::Eigenstates EOM::cisGuesses(const Space& s, int roots, Spectral::CISAlgorithm algorithm)
@@ -103,7 +104,7 @@ namespace HartreeFock {
         // The real UHF orbital Hessian is A+B. A spatial rotation that
         // changes the determinant must be a null vector of this sum, even
         // when neither block separately annihilates it.
-        bool nullRotation(const Space& s, const VectorXd& x)
+        bool nullRotation(const Space& s, const VectorXd& x, double deviation)
         {
             VectorXd residual = s.gaps.head(s.singles).cwiseProduct(x);
             for (int p = 0; p < s.singles; ++p) {
@@ -115,13 +116,17 @@ namespace HartreeFock {
                         s.g(s.o + u.a, s.o + v.a, u.i, v.i)) * x[q];
                 }
             }
-            return residual.norm() <= 1.e-8;
+            // Small off-axis displacements mix other directions to first
+            // order. The curvature along the rotation must still be near
+            // zero to second order. Keep the strict residual for an exact axis.
+            return residual.norm() <= 1.e-8 + deviation &&
+                std::abs(x.dot(residual)) <= 1.e-8 + deviation * deviation;
         }
 
         // Act on each normalized Cartesian shell with axis.(r x grad).
         // The radial derivative cancels. For x d/dy the y power is lowered
         // by one and the x power raised by one, with the normalization ratio
-        // sqrt((2 lx + 1)/(2 ly - 1)). All centers lie on the rotation axis.
+        // sqrt((2 lx + 1)/(2 ly - 1)). Treat centers as lying on the fitted axis.
         MatrixXd generator(const Systems::Molecule& mol, const Eigen::Vector3d& axis)
         {
             const auto n = mol.CountNumberOfContractedGaussians();
@@ -144,7 +149,7 @@ namespace HartreeFock {
             return g;
         }
 
-        MatrixXd referenceRotations(const UnrestrictedHartreeFock& hf, const Space& s)
+        std::vector<MatrixXd> referenceRotations(const UnrestrictedHartreeFock& hf, const Space& s)
         {
             const auto& mol = *hf.integralsRepository.getMolecule();
             if (!s.singles || hf.nrOccupiedLevelsPlus == hf.nrOccupiedLevelsMinus ||
@@ -153,17 +158,40 @@ namespace HartreeFock {
             // A bent molecule has no continuous spatial symmetry.
             const bool atom = mol.atoms.size() == 1;
             Eigen::Vector3d axis;
+            double deviation = 0.;
             if (!atom) {
                 auto displacement = [&](size_t i) {
                     const auto v = mol.atoms[i].position - mol.atoms[0].position;
                     return Eigen::Vector3d(v.X, v.Y, v.Z);
                 };
                 axis = displacement(1).normalized();
-                for (size_t i = 2; i < mol.atoms.size(); ++i)
-                    if (axis.cross(displacement(i)).norm() > 1.e-10) return {};
+                if (mol.atoms.size() > 2) {
+                    // Fit the axis to all centers. The first bond alone can
+                    // amplify coordinate rounding at the far end of a chain.
+                    Eigen::Vector3d center = Eigen::Vector3d::Zero();
+                    for (size_t i = 0; i < mol.atoms.size(); ++i) center += displacement(i);
+                    center /= double(mol.atoms.size());
+                    Eigen::Matrix3d scatter = Eigen::Matrix3d::Zero();
+                    for (size_t i = 0; i < mol.atoms.size(); ++i) {
+                        const Eigen::Vector3d r = displacement(i) - center;
+                        scatter.noalias() += r * r.transpose();
+                    }
+                    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eig(scatter);
+                    if (eig.info() != Eigen::Success) return {};
+                    axis = eig.eigenvectors().col(2);
+                    for (size_t i = 0; i < mol.atoms.size(); ++i)
+                        deviation = (std::max)(deviation, axis.cross(displacement(i) - center).norm());
+                    // Four-decimal angstrom coordinates have up to 1.64e-4
+                    // bohr of rounding per center. Exclude resolved bends.
+                    if (deviation > 2.e-4) return {};
+                }
             }
             const SpinOrbitalSpace orbitals(hf);
+            std::vector<MatrixXd> generators;
             MatrixXd z(s.singles, atom ? 3 : 1);
+            const auto mo = [&](int p) {
+                return p < s.o ? orbitals.occupied(p).mo : orbitals.virtualOrbital(p - s.o).mo;
+            };
             int rank = 0;
             for (int i = 0; i < z.cols(); ++i) {
                 if (atom) axis = Eigen::Vector3d::Unit(i);
@@ -173,14 +201,46 @@ namespace HartreeFock {
                 VectorXd x(s.singles);
                 for (int p = 0; p < s.singles; ++p) {
                     const auto& u = s.states[p];
-                    x[p] = (s.alpha(u.i) ? up : down)(orbitals.virtualOrbital(u.a).mo, orbitals.occupied(u.i).mo);
+                    x[p] = (s.alpha(u.i) ? up : down)(mo(s.o + u.a), mo(u.i));
                 }
                 for (int j = 0; j < rank; ++j) x -= z.col(j).dot(x) * z.col(j);
                 if (x.norm() < 1.e-7) continue; // occupied space unchanged
                 x.normalize();
-                if (nullRotation(s,x)) z.col(rank++) = x;
+                if (!nullRotation(s, x, deviation)) continue;
+                z.col(rank++) = x;
+
+                // The Hessian check above uses the actual occupied-to-virtual
+                // displacement. For the CC operator retain every block and
+                // remove any symmetric part introduced by rounded centers.
+                const int n = s.o + s.v;
+                MatrixXd rotation = MatrixXd::Zero(n, n);
+                for (int p = 0; p < n; ++p)
+                    for (int q = 0; q < p; ++q) {
+                        if (s.alpha(p) != s.alpha(q)) continue;
+                        const auto& a = s.alpha(p) ? up : down;
+                        rotation(p, q) = .5 * (a(mo(p), mo(q)) - a(mo(q), mo(p)));
+                        rotation(q, p) = -rotation(p, q);
+                    }
+                generators.push_back(std::move(rotation));
             }
-            return z.leftCols(rank);
+            return generators;
+        }
+
+        // Infinitesimally rotate the correlated reference in EOM coordinates.
+        // Project exp(-T) G exp(T)|0> onto singles and doubles, just as for
+        // a one-body transition moment. The bare occupied-virtual block of
+        // G can lose substantial overlap with this direction at long bonds.
+        MatrixXd correlatedRotations(const Space& s, const VectorXd& t, const std::vector<MatrixXd>& generators)
+        {
+            MatrixXd z(s.size(), generators.size());
+            int rank = 0;
+            for (const auto& g : generators) {
+                VectorXd x = EOM::Equations(s, &g).evaluate(t);
+                for (int j = 0; j < rank; ++j) x -= z.col(j).dot(x) * z.col(j);
+                if (x.norm() > 1.e-7) z.col(rank++) = x.normalized();
+            }
+            z.conservativeResize(Eigen::NoChange, rank);
+            return z;
         }
 
         // UHF uses the entire delta-Ms = 0 space. In RHF, form the singlet
@@ -311,7 +371,7 @@ namespace HartreeFock {
 
     EOMCCSD::EOMCCSD(UnrestrictedHartreeFock& hf)
         : reference(Spectral::ElectronicSpectrum::captureReference(hf)), cc(hf),
-          rotations(referenceRotations(hf,cc.space())) {}
+          generators(referenceRotations(hf, cc.space())) {}
 
     Spectral::ElectronicSpectrum EOMCCSD::spectrum(Spectral::ExcitationLimits limits, bool triples)
     {
@@ -349,6 +409,7 @@ namespace HartreeFock {
             eq.evaluate(correction->corrected);
         }
 
+        const auto rotations = correlatedRotations(s, correction ? correction->corrected : cc.amplitudes(), generators);
         auto apply = [&](const VectorXd& x, bool transpose) {
             const auto full = sector.lift(x);
             auto out = eq.action(full, transpose);
@@ -379,18 +440,17 @@ namespace HartreeFock {
                 cutoff ? std::nextafter(cutoff / Hartree, unlimited) : unlimited);
             int end = int(roots.energies.size());
             while (cutoff && end && roots.energies[end - 1] * Hartree > cutoff) --end;
-            // Truncation splits a degenerate reference and dresses its
-            // rotations with doubles and other singles. Compare both EOM
-            // vectors to independently verified symmetry directions. The
-            // correlated singles alone need not be exact HF null vectors.
+            // Test the relaxed parent before any star shift. Require both
+            // full vectors to align with the verified rotation subspace.
+            constexpr double rotationWindow = .03;
             auto rotation = [&](const auto& x) {
-                return (rotations.transpose() * x.head(s.singles)).norm() > .9 * x.norm();
+                return (rotations.transpose() * x).norm() > .8 * x.norm();
             };
             selected.clear();
             int skipped = 0;
             for (int k = 0; k < end && int(selected.size()) < requested; ++k) {
                 const double w = roots.energies[k];
-                if (skipped < rotations.cols() && std::abs(w) <= 1.e-3 &&
+                if (skipped < rotations.cols() && std::abs(w) <= rotationWindow &&
                     rotation(roots.right.col(k)) && rotation(roots.left.col(k))) {
                     ++skipped;
                     continue;

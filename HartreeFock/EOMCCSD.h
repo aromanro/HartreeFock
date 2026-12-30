@@ -2,6 +2,7 @@
 
 #include "ElectronicSpectrum.h"
 #include "SpinOrbitalCCSD.h"
+#include <vector>
 
 namespace HartreeFock {
 
@@ -21,7 +22,7 @@ namespace HartreeFock {
         Spectral::ElectronicSpectrum evaluate(Spectral::ExcitationLimits limits, bool triples, bool lastEnergyOnly);
         Spectral::SpectrumReference reference;
         SpinOrbitalCCSD cc;
-        Eigen::MatrixXd rotations; // orthonormal UHF symmetry directions in singles coordinates
+        std::vector<Eigen::MatrixXd> generators; // verified rotations in spin-orbital order
     };
 
 }

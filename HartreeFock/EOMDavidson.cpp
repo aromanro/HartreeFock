@@ -188,10 +188,17 @@ namespace HartreeFock::EOM {
 				{
 					// Thick restart. Orthonormalize in the projected coordinates
 					// so the expensive operator products rotate with their vectors.
-					MatrixXd rotation(dim, count);
+					// When the requested roots split a tight cluster, throwing
+					// away its neighbours can stall convergence at every restart.
+					// Keep up to four more Ritz directions without splitting a
+					// conjugate pair or crowding out the residual corrections.
+					const Index room = (std::min)(dim - count, limit - 2 * count);
+					Index target = count + std::clamp(room, Index(0), Index(4));
+					if (target > count && lambda[order[target - 1]].imag() > 0.) --target;
+					MatrixXd rotation(dim, target);
 					Index kept = 0;
-					for (Index j = 0; j < count; ++j)
-						append(rotation, kept, coefficients.col(j));
+					for (Index j = 0; j < target; ++j)
+						append(rotation, kept, solver.pseudoEigenvectors().col(order[j]));
 					basis.leftCols(kept) = (V * rotation.leftCols(kept)).eval();
 					products.leftCols(kept) = (AV * rotation.leftCols(kept)).eval();
 					dim = computed = kept;

@@ -288,7 +288,14 @@ namespace HartreeFock {
             MatrixXd cross;
             if (old) {
                 cross=field ? hf.GetOverlapMatrix().matrix : CICrossOverlap(old->spec.molecule,m,&hf.terminate);
-                if (field || s.seedFromAnchor) hf.seed(*old,cross);
+                // Rebuilding derivatives at an accepted open-shell point
+                // must retain the state recovered by the line search.
+                const bool retained=request.output && !s.restricted && !s.method && !s.scalarCorrection &&
+                    old->alpha.cols()!=old->beta.cols() && old->spec.seedFromAnchor && x==anchor->coordinates;
+                if (field || s.seedFromAnchor || retained) {
+                    hf.seed(*old,cross);
+                    if (retained) next->spec.seedFromAnchor=true;
+                }
             } else if (request.seedAtCenter)
                 hf.seed(*request.seedAtCenter,hf.GetOverlapMatrix().matrix);
             SurfacePoint point;

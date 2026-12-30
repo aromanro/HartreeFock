@@ -220,6 +220,48 @@ namespace {
 
         Chemistry::Basis split;
         split.Load((directory/"6-31g.1.nw").string());
+        // Compare independent cold solves with the minima from short-to-long
+        // scans. A small budget exposes the stalled occupations quickly.
+        auto stretchedRHF=[&](const std::string& xyz,double distance,double expected) {
+            auto dimer=geometry(split,xyz).molecule;
+            const double x=distance/(2.*Bohr);
+            dimer.atoms[0].SetPosition({-x,0,0});
+            dimer.atoms[1].SetPosition({ x,0,0});
+            dimer.Init();
+            for (bool orthogonal : {false,true}) {
+                RestrictedHartreeFock hf(400);
+                hf.useOrthonormalBasis=orthogonal;
+                hf.initGuess=1.75;
+                hf.alpha=.3;
+                hf.normalIterAfterDIIS=0;
+                hf.Init(&dimer);
+                const double e=hf.CalculateStable();
+                require(hf.converged && std::abs(e-expected)<1.e-8,
+                    "Stretched RHF cold start failed to recover the scan minimum.");
+            }
+        };
+        stretchedRHF("2\nF2\nF 0 0 0\nF 1 0 0\n",4.6,-198.325130480581);
+        stretchedRHF("2\nN2\nN 0 0 0\nN 1 0 0\n",6.25,-108.192032578964);
+        stretchedRHF("2\nCO\nC 0 0 0\nO 1 0 0\n",6.25,-112.244137064555);
+        stretchedRHF("2\nHF\nH 0 0 0\nF 1 0 0\n",4.5,-99.567998788578);
+
+        // A slow physical mode remains after the initial DIIS window.
+        auto water=geometry(split,"3\nH2O\nO 0 0 0\nH 1 0 0\nH 0 1 0\n").molecule;
+        const double halfAngle=106.*std::acos(-1.)/360.;
+        const double waterX=.9572*2.2*std::sin(halfAngle)/Bohr;
+        const double waterZ=.9572*2.2*std::cos(halfAngle)/Bohr;
+        water.atoms[1].SetPosition({waterX,0,waterZ});
+        water.atoms[2].SetPosition({-waterX,0,waterZ});
+        water.Init();
+        RestrictedHartreeFock slow;
+        slow.initGuess=1.75;
+        slow.alpha=.3;
+        slow.normalIterAfterDIIS=0;
+        slow.Init(&water);
+        const double refined=slow.CalculateStable();
+        require(slow.converged && std::abs(refined+75.522125229308)<1.e-8,
+            "Stretched water stalled after the initial DIIS window.");
+
         checkTripletOxygen(sto,29,.05,-147.563472932111);
         checkTripletOxygen(split,15,.1,-149.514911209318);
         checkTripletOxygen(split,20,.1,-149.517264993664);
@@ -362,6 +404,105 @@ namespace {
         hf.Init(&lih.molecule);
         hf.CalculateStable();
         require(hf.converged,"Could not restart after cancelling the AO integral calculation.");
+    }
+
+    void checkOpenShellContinuity(const Chemistry::Basis& basis, const std::filesystem::path& directory)
+    {
+        // A slow cold solve used to select a higher local minimum when
+        // oxygen was listed first. Reinitialize the solver to check that
+        // the cached Fock terms always belong to the current geometry.
+        UnrestrictedHartreeFock hf;
+        hf.addAsymmetry=false;
+        hf.initGuess=1.75;
+        hf.alpha=.3;
+        hf.normalIterAfterDIIS=0;
+        auto checkCold=[&](const Chemistry::Basis& b,const char* xyz,double distance,double expected) {
+            auto m=geometry(b,xyz).molecule;
+            const double x=distance/(2.*Bohr);
+            m.atoms[0].SetPosition({-x,0,0});
+            m.atoms[1].SetPosition({ x,0,0});
+            m.alphaElectrons=8;
+            m.betaElectrons=7;
+            m.Init();
+            hf.Init(&m);
+            const double e=hf.CalculateStable();
+            require(hf.converged && std::abs(e-expected)<1.e-8,
+                "Heteronuclear cold start selected the higher UHF state.");
+        };
+        checkCold(basis,"2\nNO\nN 0 0 0\nO 1 0 0\n",1.66,-127.52092101203);
+        checkCold(basis,"2\nON\nO 0 0 0\nN 1 0 0\n",1.66,-127.52092101203);
+        // Keep the solution reached by the original strong-bias retry.
+        checkCold(basis,"2\nCF\nC 0 0 0\nF 1 0 0\n",2.3,-135.18943343208);
+
+        // At long bonds a stationary NO solution can be about .1 Eh above
+        // the one reached by scanning outwards. Check both atom orders.
+        Chemistry::Basis split;
+        split.Load((directory/"6-31g.1.nw").string());
+        checkCold(split,"2\nNO\nN 0 0 0\nO 1 0 0\n",2.,-129.15431616552);
+        checkCold(split,"2\nON\nO 0 0 0\nN 1 0 0\n",2.05,-129.15614725665);
+
+        // A tilted 50-AO molecule overflows the sparse cache. Compare the
+        // pair-symmetric table against a direct build on nonsymmetric inputs.
+        struct TiltedUHF : UnrestrictedHartreeFock {
+            void checkFock() const
+            {
+                const int n=numberOfOrbitals;
+                Eigen::MatrixXd up(n,n),down(n,n),a,b,c,d;
+                for (int i=0;i<n;++i)
+                    for (int j=0;j<n;++j) {
+                        up(i,j)=((i+3*j)%7-3)*.125;
+                        down(i,j)=((2*i-j)%5)*.0625;
+                    }
+                BuildSCFFock(1,up,a,&down,&b);
+                BuildSCFFock(slowSCF,up,c,&down,&d);
+                require((a-c).norm()+(b-d).norm()<1.e-10,"Cached UHF Fock build changed a spin channel.");
+            }
+        } tilted;
+        Chemistry::Basis aug;
+        aug.Load((directory/"aug-cc-pvdz.1.nw").string());
+        auto no=geometry(aug,"2\nNO\nN 0 0 0\nO .6 1 1.4\n").molecule;
+        no.alphaElectrons=8;
+        no.betaElectrons=7;
+        tilted.Init(&no);
+        tilted.checkFock();
+
+        auto cn=geometry(basis,"2\nCN\nC 0 0 0\nN 0 0 2\n");
+        cn.molecule.atoms[1].SetPosition({0,0,1.16/Bohr});
+        cn.restricted=false;
+        cn.mixing=.3;
+        cn.initialGuess=1.75;
+        cn.addAsymmetry=false;
+        // A cold SCF can jump to a higher solution at about 1.21 angstrom.
+        // Re-evaluating the gradient should recover the same stationary point.
+        const auto fit=OptimizeGeometry(cn);
+        require(fit.converged && fit.history.back().maxGradient<1.e-5 &&
+            std::abs(fit.point.totalHartree+91.02639015672)<1.e-8 &&
+            std::abs((fit.point.coordinates.tail<3>()-fit.point.coordinates.head<3>()).norm()*Bohr-1.23455255)<1.e-5,
+            "CN line search lost the lower UHF solution.");
+        const auto repeated=Differentiate(cn,fit.point,{});
+        require((repeated.gradient-fit.gradient).norm()<1.e-7 && repeated.center.stateOverlap>=cn.minimumOverlap,
+            "CN analytical derivatives lost the accepted UHF state.");
+
+        auto ch=geometry(basis,"2\nCH\nC 0 0 0\nH 0 0 2\n");
+        ch.restricted=false;
+        ch.molecule.atoms[1].SetPosition({0,0,1.12/Bohr});
+        const auto point=EvaluateSurface(ch,CoordinatesBohr(ch.molecule));
+        // CH has a transverse dipole that rotates with its degenerate
+        // electronic state. No unique analytical dipole Jacobian exists.
+        require(point.dipole.head<2>().norm()>.04,"Missing transverse UHF dipole in CH.");
+        DerivativeRequest r;
+        r.hessian=r.dipoleJacobian=Method::Analytical;
+        bool ambiguous=false;
+        try { Differentiate(ch,point,r); }
+        catch (const std::runtime_error& e) {
+            ambiguous=std::string(e.what()).find("Ambiguous dipole")!=std::string::npos;
+        }
+        require(ambiguous,"CH analytical dipole ambiguity was not diagnosed.");
+        r.dipoleJacobian=Method::Numerical;
+        const auto mixed=Differentiate(ch,point,r);
+        require(mixed.minimumStateOverlap>.99 && mixed.hessian.allFinite() &&
+            std::abs(mixed.dipoleJacobian(2,5)+.17173)<1.e-4,
+            "CH numerical dipole with analytical Hessian failed.");
     }
 
     void checkHydrogen(SurfaceSpec s)
@@ -799,6 +940,7 @@ void runStructureTests(const std::filesystem::path& sto)
     require(std::abs(Tests{}.Test(basis)+74.9659011)<1.e-6, "Water STO-3G reference energy changed.");
     inputChecks(basis,h2);
     checkMolecularReferences(basis);
+    checkOpenShellContinuity(basis,sto.parent_path());
     checkStabilityRestarts(basis,sto.parent_path());
     checkHydrogen(h2);
     checkCartesian(lih);

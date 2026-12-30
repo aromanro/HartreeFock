@@ -68,6 +68,8 @@ namespace HartreeFock {
         out.point=std::move(first.center);
         out.gradient=std::move(first.gradient);
         out.evaluations=first.evaluations;
+        const bool retryOpenShell=!s.seedFromAnchor && !s.restricted && !s.method && !s.scalarCorrection &&
+            (s.molecule.alphaElectrons!=s.molecule.betaElectrons || s.molecule.ElectronsNumber()%2!=0);
         MatrixXd projector=internalProjector(out.point.coordinates);
         MatrixXd inverse=projector;
         VectorXd g=projector*out.gradient;
@@ -94,8 +96,14 @@ namespace HartreeFock {
             if (maxMove>o.stepLimit) direction*=o.stepLimit/maxMove;
             bool accepted=false;
             std::string failure;
-            for (int trial=0; trial<o.maxTrials; ++trial, direction*=.5) {
+            for (int trial=0; trial<o.maxTrials; ++trial) {
                 if (cancel && *cancel) { out.diagnostic="Geometry optimization cancelled."; return out; }
+                // A fresh UHF guess can jump to a different electronic state
+                // even for an arbitrarily small step. Retry the full step
+                // from the accepted orbitals before shortening it. Keep the
+                // usual overlap and descent tests and the same trial budget.
+                if (trial && !(retryOpenShell && trial==1)) direction*=.5;
+                s.seedFromAnchor=requested.seedFromAnchor || (retryOpenShell && trial>0);
                 try {
                     const VectorXd x=out.point.coordinates+direction;
                     const VectorXd actual=x-out.point.coordinates;
