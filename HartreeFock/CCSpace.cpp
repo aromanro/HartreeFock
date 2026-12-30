@@ -1,4 +1,5 @@
 #include "CCSpace.h"
+#include "CCWorkspace.h"
 #include "SpinOrbitalSpace.h"
 #include "MOIntegrals.h"
 
@@ -8,12 +9,14 @@
 
 namespace HartreeFock::EOM {
 
-    Space::Space(RestrictedHartreeFock& hf) : restricted(true), stop(hf.terminate)
+    Space::Space(RestrictedHartreeFock& hf) : Space(hf,2048) {}
+
+    Space::Space(RestrictedHartreeFock& hf,unsigned workspaceMiB) : restricted(true), stop(hf.terminate)
     {
         MOIntegrals integrals(hf);
         const auto& r = hf.GetMomentMatrix();
         const Eigen::MatrixXd* axes[] = { &r.matrix, &r.matrixY, &r.matrixZ };
-        initialize(SpinOrbitalSpace(hf), integrals, hf.C, hf.C, axes);
+        initialize(SpinOrbitalSpace(hf), integrals, hf.C, hf.C, axes, workspaceMiB);
     }
 
     Space::Space(UnrestrictedHartreeFock& hf) : stop(hf.terminate)
@@ -30,7 +33,8 @@ namespace HartreeFock::EOM {
     }
 
     void Space::initialize(const SpinOrbitalSpace& orbitals, MOIntegrals& integrals,
-        const Eigen::MatrixXd& up, const Eigen::MatrixXd& down, const Eigen::MatrixXd* const axes[])
+        const Eigen::MatrixXd& up, const Eigen::MatrixXd& down, const Eigen::MatrixXd* const axes[],
+        unsigned workspaceMiB)
     {
         check();
         o = orbitals.numberOfOccupied();
@@ -38,13 +42,7 @@ namespace HartreeFock::EOM {
         const int n = o + v;
         if (!o || !v) return;
 
-        // Budget the pair cache and transformation, ordered intermediates, tangent
-        // buffers, DIIS history and contraction workspaces before any large allocation.
-        const double ov = double(o) * v;
-        const double bytes = std::pow(double(n), 4) + 8. * (60 * ov * ov +
-            5 * ov * (double(o) * o + double(v) * v) + 6 * std::pow(double(o), 4));
-        if (bytes > (sizeof(void*) == 8 ? 2.0 : 0.4) * 1024 * 1024 * 1024)
-            throw std::length_error("CCSD workspace too large. Choose a smaller basis set.");
+        CheckWorkspace(o,v,workspaceMiB);
 
         std::vector<SpinOrbital> mo;
         for (int p = 0; p < n; ++p) {

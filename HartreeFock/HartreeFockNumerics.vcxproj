@@ -68,6 +68,12 @@
     <ClCompile Include="Vibrations.cpp" />
     <ClCompile Include="AnharmonicField.cpp" />
     <ClCompile Include="Anharmonic.cpp" />
+    <ClCompile Include="LinearRovibrational.cpp" />
+    <ClCompile Include="InfraredMeasurement.cpp" />
+    <ClCompile Include="CO2Collisions.cpp" />
+    <ClCompile Include="InfraredPoles.cpp" />
+    <ClCompile Include="SurfaceJobs.cpp" />
+    <ClCompile Include="IsotopicField.cpp" />
     <ClCompile Include="Vibronic.cpp" />
     <ClCompile Include="RadialDVR.cpp" />
     <ClCompile Include="Relaxation.cpp" />
@@ -142,6 +148,7 @@
     <ClInclude Include="GaussianDerivatives.h" />
     <ClInclude Include="HFDerivatives.h" />
     <ClInclude Include="MP2Dipole.h" />
+    <ClInclude Include="MP2DipoleDetail.h" />
     <ClInclude Include="CISGeometry.h" />
     <ClInclude Include="Relativity.h" />
     <ClInclude Include="RelativityDetail.h" />
@@ -149,6 +156,12 @@
     <ClInclude Include="Vibrations.h" />
     <ClInclude Include="RadialDVR.h" />
     <ClInclude Include="Anharmonic.h" />
+    <ClInclude Include="CO2Field.h" />
+    <ClInclude Include="LinearRovibrational.h" />
+    <ClInclude Include="InfraredMeasurement.h" />
+    <ClInclude Include="CO2Collisions.h" />
+    <ClInclude Include="SurfaceJobs.h" />
+    <ClInclude Include="IsotopicField.h" />
     <ClInclude Include="Relaxation.h" />
     <ClInclude Include="Phosphorescence.h" />
     <ClInclude Include="PropertyJob.h" />
@@ -170,6 +183,7 @@
     <ClInclude Include="CITracking.h" />
     <ClInclude Include="CISettings.h" />
     <ClInclude Include="CCSpace.h" />
+    <ClInclude Include="CCWorkspace.h" />
     <ClInclude Include="CCEquations.h" />
     <ClInclude Include="SpinOrbitalCCSD.h" />
     <ClInclude Include="EOMCCSD.h" />

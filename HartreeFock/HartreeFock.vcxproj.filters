@@ -165,9 +165,21 @@
     <ClInclude Include="CISettings.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="CalculationProgress.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="PropertyDialog.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="InfraredOptionsDialog.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="InfraredOptionsResource.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <None Include="InfraredOptionsDialog.rc2">
+      <Filter>Resource Files</Filter>
+    </None>
     <ClInclude Include="PolarizabilityDialog.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -489,6 +501,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="PropertyDialog.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="InfraredOptionsDialog.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="PolarizabilityDialog.cpp">

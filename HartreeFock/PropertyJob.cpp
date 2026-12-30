@@ -1,13 +1,21 @@
 #include "PropertyJob.h"
+#include "CO2Field.h"
+#include "CO2Collisions.h"
+#include "CCWorkspace.h"
+#include "InfraredMeasurement.h"
+#include "IsotopicField.h"
+#include "LinearRovibrational.h"
 #include "SCFCancellation.h"
 #include "RestrictedHartreeFock.h"
 #include "UnrestrictedHartreeFock.h"
 #include "ChemUtils.h"
 #include <algorithm>
+#include <cmath>
 #include <iomanip>
 #include <limits>
 #include <sstream>
 #include <numeric>
+#include <numbers>
 
 namespace HartreeFock {
 namespace {
@@ -108,24 +116,177 @@ namespace {
         }
     }
 
+    std::vector<LinearRovibrationalLine> co2RotationReport(PropertyOutput& out,std::ostream& text,const IsotopicField& co2,
+                           const PropertyDisplay& d,Stop cancel) {
+        check(cancel);
+        const auto r=LinearRotorConstants(co2.modes,co2.field);
+        auto lines=LinearRovibrationalBands(co2.modes,co2.field,*out.anharmonic,d.temperatureK);
+        check(cancel);
+        // Keep the weakest selected line at the heap root. The full line
+        // list, including every weak component, still feeds the plot.
+        constexpr std::size_t limit=1000;
+        std::vector<std::size_t> selected;
+        auto stronger=[&](std::size_t a,std::size_t b) {
+            return lines[a].weight==lines[b].weight ? a<b : lines[a].weight>lines[b].weight;
+        };
+        out.lines.reserve(lines.size());
+        for(std::size_t i=0;i<lines.size();++i) {
+            check(cancel);
+            const auto& t=lines[i];
+            out.lines.push_back({t.wavenumberCm/Spectral::wavenumberPerHartree,
+                                 t.weight*(d.absoluteIR ? IRKmPerMolFactor : 1.)});
+            if(selected.size()<limit) selected.push_back(i);
+            else {
+                if(!stronger(i,selected.front())) continue;
+                std::pop_heap(selected.begin(),selected.end(),stronger);
+                selected.back()=i;
+            }
+            std::push_heap(selected.begin(),selected.end(),stronger);
+        }
+        std::sort(selected.begin(),selected.end());
+        text<<"CO2 rovibrational lines   "<<lines.size()
+            <<"   equivalent spin-zero oxygen nuclei, thermal J cutoff\n"
+            <<"Calculated constants (cm^-1)   B_e "<<r.equilibriumB<<"   D "<<r.distortionD
+            <<"   q "<<r.doublingQ<<"   alpha "<<r.alpha.transpose()<<'\n';
+        if(lines.size()>limit) {
+            text<<"Report lists the "<<limit<<" strongest rotational lines by integrated intensity. ";
+            if(d.infrared.enabled && d.infrared.naturalCO2)
+                text<<"The mixture drops components below 1e-10 km/mol before isotope weighting.\n";
+            else text<<"All "<<lines.size()<<" lines contribute to the spectrum.\n";
+        }
+        text<<"Levels are symmetry-resolved within degenerate groups.\n"
+            <<"Lower -> upper level   branch   lower J,|l|,parity   upper J,|l|,parity   cm^-1   "
+            <<out.ordinate<<'\n';
+        for(auto i:selected) {
+            check(cancel);
+            const auto& t=lines[i];
+            const char branch=t.upperJ<t.lowerJ?'P':t.upperJ>t.lowerJ?'R':'Q';
+            text<<t.lower<<" -> "<<t.upper<<"   "<<branch<<"   "
+                <<t.lowerJ<<','<<t.lowerL<<','<<(t.lowerParity>0?'e':'f')<<"   "
+                <<t.upperJ<<','<<t.upperL<<','<<(t.upperParity>0?'e':'f')<<"   "
+                <<t.wavenumberCm<<"   "<<out.lines[i].weight<<'\n';
+        }
+        return lines;
+    }
+
+    void gasLines(std::vector<InfraredLine>& output,const IsotopicField& model,
+            const std::vector<LinearRovibrationalLine>& lines,const PropertyDisplay& d,double fraction,
+            double cutoff,Stop cancel) {
+        std::optional<CO2CollisionRates> rates,foreign;
+        if(d.infrared.co2StateWidths) {
+            const auto rotor=LinearRotorConstants(model.modes,model.field);
+            int j=0,l=0;
+            for(const auto& t:lines) {
+                j=(std::max)({j,t.lowerJ,t.upperJ});
+                l=(std::max)({l,t.lowerL,t.upperL});
+            }
+            const double b=rotor.equilibriumB-.5*rotor.alpha.sum();
+            rates=CO2SelfCollisions(d.temperatureK,b,j,l,cancel);
+            if(d.infrared.co2InNitrogen)
+                foreign=CO2NitrogenCollisions(d.temperatureK,b,j,l,CalculatedNitrogenPartner(),cancel);
+        }
+        AppendCO2Lines(output,lines,model.modes.massesU.sum(),fraction,cutoff,
+            rates ? &*rates : nullptr,d.infrared.co2LineMixing,cancel,
+            foreign ? &*foreign : nullptr,foreign ? 1.-d.infrared.moleFraction : 0.);
+    }
+
+    std::vector<InfraredLine> naturalMixture(PropertyOutput& out,std::ostream& text,const IsotopicField& primary,
+            const Eigen::VectorXd& x,const PropertyDisplay& d,Stop cancel,int jobs,const PropertyProgress& progress,
+            const std::vector<LinearRovibrationalLine>& mainLines) {
+        std::vector<InfraredLine> mixture;
+        double abundance=0.;
+        for(const auto& iso:co2::isotopes) abundance+=iso.fraction;
+        text<<"Natural CO2. The preceding levels and lines refer to the unweighted 626 isotopologue.\n"
+            <<"Species   mole fraction within CO2   mass (u)   omitted population   discarded area (km/mol)\n";
+        // Keep a private line list for each solve. Concatenate in isotope
+        // order so summation and the exported reports are reproducible.
+        constexpr auto count=std::size(co2::isotopes);
+        std::array<std::vector<InfraredLine>,count> partial;
+        std::array<std::string,count> report;
+        const double states=double(out.anharmonic->basis.rows());
+        RunSurfaceJobs(jobs,count,256.*1024*1024+64.*states*states,
+            d.infrared.co2StateWidths ? "Isotopologue spectra and collision rates" : "Isotopologue spectra",progress,cancel,
+            [&](std::size_t i,Stop halt) {
+            const auto& iso=co2::isotopes[i];
+            std::ostringstream msg;
+            msg.precision(text.precision());
+            const auto masses=Eigen::Vector3d(primary.modes.massesU[0],iso.carbon,iso.oxygen);
+            const double mass=masses.sum(),fraction=iso.fraction/abundance;
+            double kept=0.,discarded=0.,omitted=0.;
+            auto append=[&](const LinearRovibrationalLine& line) {
+                check(halt);
+                const double strength=line.weight*IRKmPerMolFactor;
+                if(strength<1.e-10) { discarded+=strength; return; }
+                kept+=strength;
+            };
+            if(&iso==co2::isotopes) {
+                omitted=out.anharmonic->omittedPopulation;
+                for(const auto& line:mainLines) append(line);
+                gasLines(partial[i],primary,mainLines,d,fraction,1.e-10,halt);
+            } else {
+                const auto model=ReweightLinearTriatomic(x,primary.modes,primary.field,masses);
+                const auto warm=AnharmonicInfrared(model.field,d.anharmonic,d.temperatureK,halt);
+                omitted=warm.omittedPopulation;
+                const auto lines=LinearRovibrationalBands(model.modes,model.field,warm,d.temperatureK,masses[0]==masses[2]);
+                for(const auto& line:lines) append(line);
+                gasLines(partial[i],model,lines,d,fraction,1.e-10,halt);
+            }
+            if(discarded>1.e-6*(kept+discarded))
+                throw std::runtime_error("Too much IR strength lost in the natural CO2 line cutoff.");
+            msg<<iso.name<<"   "<<fraction<<"   "<<mass<<"   "<<omitted<<"   "<<discarded<<'\n';
+            if(omitted>.001) msg<<"Warning: increase the populated VCI cutoff for "<<iso.name<<".\n";
+            report[i]=msg.str();
+        });
+        std::size_t total=0;
+        for(const auto& part:partial) total+=part.size();
+        mixture.reserve(total);
+        for(std::size_t i=0;i<count;++i) {
+            text<<report[i];
+            mixture.insert(mixture.end(),partial[i].begin(),partial[i].end());
+        }
+        out.lines.clear();
+        out.lines.reserve(mixture.size());
+        for(const auto& l:mixture)
+            out.lines.push_back({l.wavenumberCm/Spectral::wavenumberPerHartree,l.strengthKmPerMol});
+        return mixture;
+    }
+
     bool anharmonicReport(PropertyOutput& out,std::ostream& text,const PropertyResult& result,
-                          const PropertyDisplay& d,Stop cancel) {
+                          const NormalModes& modes,const PropertyDisplay& d,Stop cancel,
+                          std::vector<InfraredLine>& mixture,int jobs,const PropertyProgress& progress) {
         const auto& job=result.job;
-        const auto& f=*result.forceField;
         const auto& o=d.anharmonic;
         const bool vpt=o.method==AnharmonicMethod::VPT2;
+        std::optional<IsotopicField> co2;
+        if(d.resolveRotation) {
+            if(o.method!=AnharmonicMethod::VCI || !SupportsCO2Rotation(result.geometry,modes.massesU) ||
+               result.forceField->modes!=std::vector<int>{0,1,2,3})
+                throw std::invalid_argument("Anharmonic rotation requires neutral, linear O-C-O with equal bonds, "
+                    "two 16O ends, 12C or 13C and all four modes in order. Select VCI or turn off Resolve rotation.");
+            if(d.rotor.custom() || d.evenSpinWeight!=1. || d.oddSpinWeight!=1.)
+                throw std::invalid_argument("CO2 VCI calculates its own rotor constants and nuclear exchange symmetry.");
+            co2=result.co2Modes ? IsotopicField{modes,*result.forceField}
+                : SymmetrizeLinearTriatomic(CoordinatesBohr(result.geometry),modes,*result.forceField);
+        }
+        const auto& f=co2 ? co2->field : *result.forceField;
+        if(progress) progress(vpt ? "Solving VPT2" : "Solving vibrational configuration interaction",0,0);
         out.anharmonic=AnharmonicInfrared(f,o,d.temperatureK,cancel);
         const auto& s=*out.anharmonic;
         out.ordinate=d.absoluteIR ? "IR intensity (km/mol)" : "IR intensity (relative)";
         text<<"\nAnharmonic IR, "<<(vpt ? "VPT2 with resonance mixing" : "VCI")
-            <<", J=0, local quartic potential and cubic dipole\nActive harmonic modes";
+            <<(co2 ? ", CO2 vibration-rotation" : ", J=0")<<", local quartic potential and cubic dipole\n";
+        if(co2) text<<"D-infinity-h symmetrized force field and dipoles. Harmonic frequencies (cm^-1) "
+                    <<f.frequenciesCm.transpose()<<"\nSymmetrized Cartesian displacements (columns)\n"
+                    <<co2->modes.cartesianModes<<'\n';
+        text<<"Active harmonic modes";
         for(int k:f.modes) text<<"  "<<k+1;
-        text<<"\nDimensionless step "<<job.forceField.step
+        text<<'\n';
+        if(!result.co2Modes) text<<"Dimensionless step "<<job.forceField.step
             <<(f.numerical ? ", energy and dipole differences" : ", Hessian and dipole Jacobian differences")
             <<"\nForce field evaluations "<<f.evaluations<<"   minimum overlap "<<f.minOverlap
             <<"   max SCF residual "<<f.maxResidual<<'\n';
         fieldReport(text,job.surface,f.field);
-        if(job.forceField.extrapolate)
+        if(!result.co2Modes && job.forceField.extrapolate)
             text<<"Richardson extrapolated. Max changes from h to h/2 for cubic and quartic (cm^-1) "
                 <<f.cubicChangeCm<<"  "<<f.quarticChangeCm<<", quadratic and cubic dipole (au) "
                 <<f.dipole2Change<<"  "<<f.dipole3Change<<'\n';
@@ -183,13 +344,103 @@ namespace {
                 std::count_if(q.begin(),q.end(),[](int v){return v!=0;})>1 ? "Combination" : "Overtone";
             const double strength=t.weight*(d.absoluteIR ? IRKmPerMolFactor : 1.);
             if(t.weight>d.irNoiseFloor) dark=false;
-            out.lines.push_back({t.wavenumberCm/Spectral::wavenumberPerHartree,strength});
+            if(!co2) out.lines.push_back({t.wavenumberCm/Spectral::wavenumberPerHartree,strength});
             text<<label<<"   "<<t.lower<<" -> "<<t.upper<<"   "<<t.wavenumberCm<<"   "<<strength
                 <<"   "<<t.dipole.transpose()<<'\n';
         }
         if(s.lines.empty()) text<<"No active anharmonic transitions at these cutoffs.\n";
+        if(co2) {
+            if(progress) progress("Resolving rotational branches",0,0);
+            auto lines=co2RotationReport(out,text,*co2,d,cancel);
+            if(d.infrared.enabled && d.infrared.naturalCO2)
+                mixture=naturalMixture(out,text,*co2,CoordinatesBohr(result.geometry),d,cancel,jobs,progress,lines);
+            else if(d.infrared.enabled && d.infrared.co2StateWidths) {
+                if(progress) progress("Calculating CO2 collision rates",0,0);
+                gasLines(mixture,*co2,lines,d,1.,0.,cancel);
+            }
+        }
         tensorReport(text,f);
         return dark;
+    }
+
+    double columnDensity(const InfraredOptions& p) {
+        // Ideal gas, bar and mm to mol/cm^2.
+        return p.pressureBar*1.e5*p.lengthMm*1.e-3*p.moleFraction/(8.31446261815324*p.temperatureK*1.e4);
+    }
+
+    void gasCell(PropertyOutput& out,std::ostream& text,const PropertyResult& result,
+                 const PropertyDisplay& d,std::vector<InfraredLine>& lines,Stop cancel,int jobs,const PropertyProgress& progress) {
+        const auto& cell=d.infrared;
+        if(!cell.naturalCO2 && !cell.co2StateWidths) {
+            const auto& masses=d.massesU.size() ? d.massesU : result.job.massesU;
+            const double mass=masses.size() ? masses.sum() : IsotopeMasses(result.geometry).sum();
+            lines.reserve(out.lines.size());
+            for(const auto& l:out.lines) {
+                check(cancel);
+                lines.push_back({l.energyHartree*Spectral::wavenumberPerHartree,l.weight,mass});
+            }
+        }
+        InfraredMeasurement p;
+        p.jobs=jobs;
+        p.progress=progress;
+        p.temperatureK=cell.temperatureK;
+        p.pressureAtm=cell.pressureBar/1.01325;
+        p.lorentzHwhmCmPerAtm=cell.co2SelfWidth ? CO2SelfWidth(p.temperatureK) : cell.hwhmCmPerAtm;
+        p.columnMolPerCm2=columnDensity(cell);
+        if(cell.sincSquared) p.triangularResolutionCm=cell.resolutionCm;
+        else p.instrumentFwhmCm=cell.resolutionCm;
+        auto& plot=out.plot;
+        plot.unit=Spectral::SpectrumUnit::InverseCentimeter;
+        auto range=d.rangeEV.fromEV(plot.unit);
+        if(!range.lower || !range.upper) {
+            // Auto-window ignores very weak remote hot bands. Every line
+            // contributes its wings, including those outside the display.
+            double peak=0.,lo=std::numeric_limits<double>::max(),hi=0.;
+            for(const auto& l:lines) peak=(std::max)(peak,l.strengthKmPerMol);
+            for(const auto& l:lines) if(l.strengthKmPerMol>=peak*1.e-8) {
+                lo=(std::min)(lo,l.wavenumberCm);
+                hi=(std::max)(hi,l.wavenumberCm);
+            }
+            const double pad=(std::max)({10.,8.*cell.resolutionCm,20.*p.lorentzHwhmCmPerAtm*p.pressureAtm});
+            if(!range.lower) range.lower=(std::max)(0.,lo-pad);
+            if(!range.upper) range.upper=hi+pad;
+        }
+        if(!(range.upper>range.lower && range.lower>=0.))
+            throw std::invalid_argument("Check the IR plot window in inverse cm.");
+        const double intervals=std::ceil((range.upper-range.lower)/cell.sampleStepCm);
+        if(!(intervals>=1. && intervals<=1000000.))
+            throw std::length_error("Choose a narrower IR window or a coarser spacing (at most one million intervals).");
+        const auto count=static_cast<std::size_t>(intervals);
+        const double step=(range.upper-range.lower)/intervals;
+        std::vector<double> x(count+1);
+        for(std::size_t i=0;i<=count;++i) x[i]=range.lower+i*step;
+        const auto absorbance=SampleInfrared(lines,x,p,cancel);
+        plot.range=range;
+        plot.points.reserve(x.size());
+        out.ordinate=cell.signal==InfraredSignal::Transmission ? "Transmission" :
+            cell.signal==InfraredSignal::Absorbance ? "Absorbance (-log10 T)" : "Absorbed fraction";
+        for(std::size_t i=0;i<x.size();++i) {
+            const double a=absorbance[i];
+            const double y=cell.signal==InfraredSignal::Transmission ? std::exp(-std::numbers::ln10*a) :
+                cell.signal==InfraredSignal::Absorbance ? a : -std::expm1(-std::numbers::ln10*a);
+            plot.points.emplace_back(x[i],y);
+        }
+        text<<"\nGas cell, "<<out.ordinate<<"   "<<lines.size()<<" input lines, "<<p.temperatureK
+            <<" K   "<<cell.pressureBar<<" bar   mole fraction "<<cell.moleFraction
+            <<"   path "<<cell.lengthMm<<" mm\nIdeal gas column "<<p.columnMolPerCm2<<" mol/cm^2";
+        if(cell.co2StateWidths && !lines.empty()) {
+            if(cell.co2InNitrogen) text<<"   N2 balance gas, mole fraction "<<1.-cell.moleFraction;
+            const auto [low,high]=std::minmax_element(lines.begin(),lines.end(),
+                [](const auto& a,const auto& b){ return a.selfHwhmCmPerAtm<b.selfHwhmCmPerAtm; });
+            text<<"\nDoppler + J-dependent CO2 HWHM "<<low->selfHwhmCmPerAtm<<" to "<<high->selfHwhmCmPerAtm
+                <<" cm^-1/atm (capture and quadrupole transfer)\nLine mixing "
+                <<(cell.co2LineMixing ? "on, same-branch J to J+2" : "off");
+        } else text<<"\nDoppler + Lorentz HWHM "<<p.lorentzHwhmCmPerAtm<<" cm^-1/atm"
+            <<(cell.co2SelfWidth ? " (calculated CO2 self-capture estimate)" : " (specified)");
+        text<<"\nBeer-Lambert transmission";
+        if(cell.resolutionCm) text<<" convolved with "<<(cell.sincSquared ? "sinc squared, first zero " : "Gaussian, FWHM ")
+            <<cell.resolutionCm<<" cm^-1";
+        text<<"   spacing "<<step<<" cm^-1\n";
     }
 
     void rotorReport(std::ostream& text,const SurfaceSpec& s,const PropertyDisplay& display,
@@ -379,6 +630,60 @@ namespace {
     }
 }
 
+double CO2SelfWidth(double temperatureK) {
+    if(!(temperatureK>0. && std::isfinite(temperatureK)))
+        throw std::invalid_argument("Enter a positive absolute temperature.");
+    // TDHF dispersion and isotropic capture model in examples/co2/cell.py.
+    // <v sigma> varies as T^(1/6), number density per atm varies as 1/T.
+    // Spherical TDHF/aug-cc-pVTZ C6 = 142.53282220188652 atomic units.
+    return .056154633623578414*std::pow(296.75/temperatureK,5./6.);
+}
+
+InfraredOptions CO2CellPreset() {
+    InfraredOptions p;
+    p.enabled=p.co2SelfWidth=p.sincSquared=p.naturalCO2=true;
+    p.hwhmCmPerAtm=CO2SelfWidth(p.temperatureK);
+    p.sampleStepCm=.24;
+    return p;
+}
+
+void ValidateInfraredOptions(const InfraredOptions& p) {
+    if(p.co2Grid && p.correctionBasis< -1)
+        throw std::invalid_argument("Select the CO2 correction basis or MP2 only.");
+    if(!p.enabled) return;
+    auto positive=[](double x) { return x>0. && std::isfinite(x); };
+    if(!positive(p.temperatureK) || !positive(p.pressureBar) || !positive(p.moleFraction) ||
+       p.moleFraction>1. || !positive(p.lengthMm) || !positive(columnDensity(p)))
+        throw std::invalid_argument("Use positive temperature, pressure, path length and mole fraction up to 1.");
+    if(!positive(p.sampleStepCm) || !(p.resolutionCm>=0. && std::isfinite(p.resolutionCm)) ||
+       !(p.hwhmCmPerAtm>=0. && std::isfinite(p.hwhmCmPerAtm)))
+        throw std::invalid_argument("Choose a positive sample spacing and nonnegative collision and instrument widths.");
+    if(p.co2InNitrogen && (!p.co2StateWidths || p.moleFraction>=1.))
+        throw std::invalid_argument("For CO2 in nitrogen enable J-dependent widths and enter a CO2 fraction below 1.");
+    if(p.co2SelfWidth && p.moleFraction!=1. && !p.co2InNitrogen)
+        throw std::invalid_argument("Select N2 balance gas for CO2 in nitrogen or enter a manual mixture width.");
+    if((p.co2LineMixing && !p.co2StateWidths) || (p.co2StateWidths && !p.co2SelfWidth))
+        throw std::invalid_argument("Line mixing needs J-dependent widths with calculated CO2 broadening.");
+    if(p.signal!=InfraredSignal::Transmission && p.signal!=InfraredSignal::AbsorbedFraction &&
+       p.signal!=InfraredSignal::Absorbance)
+        throw std::invalid_argument("Choose an infrared detector signal.");
+}
+
+bool SupportsCO2Rotation(const Systems::Molecule& m,const Eigen::VectorXd& massesU) {
+    if(m.atoms.size()!=3 || m.atoms[0].Z!=8 || m.atoms[1].Z!=6 || m.atoms[2].Z!=8 ||
+       m.ElectronsNumber()!=22 || m.alphaElectrons!=m.betaElectrons ||
+       m.ElectricField.X!=0. || m.ElectricField.Y!=0. || m.ElectricField.Z!=0.) return false;
+    if(massesU.size()) {
+        // Allow isotope masses rounded to three decimal places.
+        if(massesU.size()!=3 || !massesU.allFinite() || massesU[0]!=massesU[2] ||
+           std::abs(massesU[0]-15.99491461957)>1.e-3 ||
+           (std::abs(massesU[1]-12.)>1.e-3 && std::abs(massesU[1]-13.00335483507)>1.e-3)) return false;
+    }
+    const auto x=CoordinatesBohr(m);
+    const double r=.5*(x.tail<3>()-x.head<3>()).norm();
+    return r>0. && std::isfinite(r) && (.5*(x.head<3>()+x.tail<3>())-x.segment<3>(3)).norm()<=1.e-4*r;
+}
+
 std::string GeometryXYZ(const Systems::Molecule& m,GeometryUnit unit) {
     if (unit!=GeometryUnit::Bohr && unit!=GeometryUnit::Angstrom)
         throw std::invalid_argument("Specify XYZ units.");
@@ -398,22 +703,109 @@ std::string GeometryXYZ(const Systems::Molecule& m,GeometryUnit unit) {
 }
 
 PropertyResult CalculateProperties(const PropertyJob& j,Stop cancel,
-    const std::function<void(const OptimizationStep&)>& progress)
+    const std::function<void(const OptimizationStep&)>& optimizationProgress,const PropertyProgress& progress)
 {
     check(cancel);
-    const auto& s=j.surface;
+    if(j.jobs<0) throw std::invalid_argument("Choose a nonnegative worker count. Zero is automatic.");
+    auto s=j.surface;
+    s.jobs=j.jobs;
+    if(progress) s.progress=progress;
     PropertyResult result;
     result.job=j;
+    result.job.surface.progress={};
     const auto x=CoordinatesBohr(s.molecule);
     result.geometry=MoleculeAt(s,x);
     if(j.massesU.size() && (j.massesU.size()!=x.size()/3 || !j.massesU.allFinite() ||
         j.massesU.minCoeff()<=0.))
         throw std::invalid_argument("Provide one positive isotope mass per atom.");
+    if(j.co2Grid) {
+        const auto& grid=*j.co2Grid;
+        if(j.task!=PropertyTask::AnharmonicIR || s.method!=PostHFMethod::MP2 ||
+           s.quantity!=CIScanQuantity::GroundTotal || !s.restricted || s.scalarCorrection ||
+           !SupportsCO2Rotation(result.geometry,j.massesU) ||
+           (j.massesU.size() && !j.massesU.isApprox(IsotopeMasses(result.geometry),1.e-10)))
+            throw std::invalid_argument("The symmetric grid requires ground-state RHF MP2 of neutral linear "
+                "16O-12C-16O in that order, equal bonds, no external field or scalar correction.");
+        if(grid.correction && !grid.correction->Supports(6,8))
+            throw std::invalid_argument("The correction basis must include carbon and oxygen.");
+        if((!grid.fieldPath.empty() && grid.correction) ||
+           (grid.fieldPath.empty() && !grid.correctionPath.empty()))
+            throw std::invalid_argument("Choose a saved MP2 field with optional saved correction, or calculate both.");
+        co2::CO2 model;
+        if(!grid.fieldPath.empty()) {
+            if(progress) progress("Reading saved CO2 fields",0,grid.correctionPath.empty()?1:2);
+            check(cancel);
+            std::string kind;
+            auto load=[&](const std::string& path,bool correction) {
+                return co2::loadGrid(std::u8string(path.begin(),path.end()),correction,&kind);
+            };
+            const auto base=load(grid.fieldPath,false);
+            if(progress) progress("Reading saved CO2 fields",1,grid.correctionPath.empty()?1:2);
+            check(cancel);
+            result.archiveDescription="Saved "+kind+" ("+base.basis+")   "+grid.fieldPath+"\n";
+            result.mp2RadiusBohr=model.radius=base.radius;
+            auto t=base.t;
+            if(!grid.correctionPath.empty()) {
+                const auto delta=load(grid.correctionPath,true);
+                if(base.basis.starts_with("spherical ")!=delta.basis.starts_with("spherical "))
+                    throw std::invalid_argument("Choose saved MP2 and correction fields with the same angular convention.");
+                result.archiveDescription+=std::string("Saved CCSD(T) - MP2 ")+
+                    (kind=="CO2-delta-mu-v1"?"energy and dipole":"energy")+
+                    " correction ("+delta.basis+")   "+grid.correctionPath+"\n";
+                t=model.combine(t,delta.radius,delta.t);
+                if(progress) progress("Reading saved CO2 fields",2,2);
+            }
+            check(cancel);
+            result.forceField=model.field(t);
+            result.co2Modes=model.m;
+            result.geometry=MoleculeAt(s,model.position(0,0,0));
+            return result;
+        }
+        // Use the same fresh, independent SCF solves as the full CO2 grid
+        // driver. The general UI's guess and mixing defaults are different.
+        std::optional<co2::CO2> correction;
+        if(grid.correction) {
+            const auto& delta=correction.emplace(*grid.correction,s.molecule.spherical);
+            const int n=static_cast<int>(delta.s.molecule.CountNumberOfContractedGaussians());
+            EOM::CheckWorkspace(22,2*n-22,co2::CO2::workspaceMiB);
+        }
+        model.s.molecule=s.molecule;
+        model.s.method=PostHFMethod::MP2;
+        model.s.maxIterations=240;
+        model.radius=.5*(x.tail<3>()-x.head<3>()).norm();
+        model.jobs=j.jobs;
+        model.progress=s.progress;
+        model.cancel=cancel;
+        model.optimize(nullptr,false);
+        result.mp2RadiusBohr=model.radius;
+        auto t=model.extrapolatedGrid(3.);
+        if(!(std::abs(t[22]/(2.*model.D(8,2)))<2.e-7))
+            throw std::runtime_error("The symmetric MP2 grid is not stationary at the optimized C-O distance.");
+        t[22]=0.; // optimized symmetric stretch, remove residual force noise
+        if(correction) {
+            check(cancel);
+            auto& delta=*correction;
+            delta.radius=model.radius;
+            delta.jobs=j.jobs;
+            delta.progress=s.progress;
+            delta.probeStep=3.;
+            delta.cancel=cancel;
+            auto energy=delta.correction(false);
+            const auto mu=delta.correction(true);
+            for(int i:{7,16}) energy.segment<5>(i)=mu.segment<5>(i);
+            t=model.combine(t,delta.radius,energy);
+        }
+        check(cancel);
+        result.forceField=model.field(t);
+        result.co2Modes=model.m;
+        result.geometry=MoleculeAt(s,model.position(0,0,0));
+        return result;
+    }
     OptimizationOptions opt;
     opt.gradient=j.derivatives.gradient;
     opt.differenceStep=j.derivatives.step;
     opt.extrapolate=j.derivatives.extrapolate;
-    opt.progress=progress;
+    opt.progress=optimizationProgress;
     switch(j.task) {
     case PropertyTask::SpinOrbit:
         result.soc=spinOrbit(j,result.geometry,cancel);
@@ -493,23 +885,49 @@ PropertyResult CalculateProperties(const PropertyJob& j,Stop cancel,
     return result;
 }
 
-PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisplay& display,Stop cancel) {
+PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisplay& requested,Stop cancel,
+                                 const PropertyProgress& progress) {
     check(cancel);
+    if(requested.jobs<0) throw std::invalid_argument("Choose a nonnegative worker count. Zero is automatic.");
+    if(progress) progress("Preparing property report",0,0);
+    check(cancel);
+    auto display=requested;
+    if(display.infrared.enabled) {
+        const auto& cell=display.infrared;
+        ValidateInfraredOptions(cell);
+        const bool anharmonic=result.job.task==PropertyTask::AnharmonicIR;
+        if(!anharmonic && result.job.task!=PropertyTask::Infrared && result.job.task!=PropertyTask::RadialIR)
+            throw std::invalid_argument("Gas cell spectra require harmonic, anharmonic or radial infrared intensities.");
+        if(cell.naturalCO2 && (!anharmonic || !display.resolveRotation ||
+           display.anharmonic.method!=AnharmonicMethod::VCI ||
+           !SupportsCO2Rotation(result.geometry,result.job.massesU) ||
+           (result.job.massesU.size() && !result.job.massesU.isApprox(IsotopeMasses(result.geometry),1.e-10))))
+            throw std::invalid_argument("For natural CO2 use all four modes of 16O-12C-16O and resolve VCI rotation.");
+        if(cell.co2SelfWidth && !SupportsCO2Rotation(result.geometry))
+            throw std::invalid_argument("The self-capture width is specific to neutral symmetric O-C-O.");
+        if(cell.co2StateWidths && (!anharmonic || !display.resolveRotation ||
+           display.anharmonic.method!=AnharmonicMethod::VCI))
+            throw std::invalid_argument("J-dependent CO2 broadening requires VCI and Resolve rotation.");
+        display.temperatureK=cell.temperatureK;
+        display.absoluteIR=true;
+        display.unit=Spectral::SpectrumUnit::InverseCentimeter;
+    }
     if(!(display.temperatureK>=0. && std::isfinite(display.temperatureK) &&
          display.irNoiseFloor>=0. && std::isfinite(display.irNoiseFloor)))
         throw std::invalid_argument("Use a nonnegative finite temperature and IR noise floor.");
     const auto& job=result.job;
     const auto& spec=job.surface;
     PropertyOutput out;
+    std::vector<InfraredLine> mixture;
     bool darkIR=false;
     std::ostringstream text;
     text.imbue(std::locale::classic());
     text<<std::setprecision(12);
     const auto& m=result.geometry;
     if(job.task==PropertyTask::AnharmonicIR) {
-        if(!result.forceField || !result.derivatives || !result.derivatives->hessian.size())
+        if(!result.forceField || (result.co2Modes ? !job.co2Grid :
+            (!result.derivatives || !result.derivatives->hessian.size())))
             throw std::invalid_argument("Missing anharmonic force field or equilibrium derivatives.");
-        if(display.resolveRotation) throw std::invalid_argument("Anharmonic IR reports vibrational bands at J=0.");
         if(display.massesU.size()) {
             const auto masses=job.massesU.size()?job.massesU:IsotopeMasses(m);
             if(display.massesU.size()!=masses.size() || !display.massesU.isApprox(masses,1.e-12))
@@ -526,8 +944,11 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
         }
     }
     if(spec.scalarCorrection) text<<"First-order mass-velocity and Darwin   ";
-    text<<(spec.restricted?"RHF":"UHF")<<"   "<<m.alphaElectrons<<" alpha, "<<m.betaElectrons
-        <<" beta   "<<m.CountNumberOfContractedGaussians()<<" AOs\n";
+    text<<(spec.restricted?"RHF":"UHF")<<"   "<<m.alphaElectrons<<" alpha, "<<m.betaElectrons<<" beta   ";
+    if(result.archiveDescription.empty())
+        text<<m.CountNumberOfContractedGaussians()<<" AOs   "<<(m.spherical?"real spherical":"Cartesian")<<" basis\n";
+    else text<<"Using archived fields. Electronic basis selectors are inactive for this calculation.\n"
+             <<result.archiveDescription;
     if(spec.method && IsCI(*spec.method)) {
         const auto& ci=spec.ci;
         if (*spec.method!=PostHFMethod::FCI) {
@@ -553,6 +974,20 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
     const bool absorption=display.observable==Observation::Absorption ||
         (display.observable==Observation::Default && result.soc.has_value());
     const char* emission=power ? "Radiated power (hartree/s)" : "Photons/s";
+    if(result.co2Modes) {
+        const auto x=CoordinatesBohr(m);
+        text<<"Symmetric O-C-O grid, molecule aligned with z.\n";
+        if(result.archiveDescription.empty())
+            text<<"Relaxed MP2 dipoles. Richardson extrapolation in mass-weighted coordinates, steps 6 and 3 au.\n";
+        text<<"MP2 C-O distance "<<result.mp2RadiusBohr*Bohr<<" angstrom\n";
+        if(job.co2Grid->correction)
+            text<<"CCSD(T) - MP2 energy and dipole correction in "<<job.co2Grid->correctionName
+                <<", central field step "<<co2::CO2::fieldStep<<" au.\n";
+        if(job.co2Grid->correction || !job.co2Grid->correctionPath.empty())
+            text<<"Composite C-O distance "<<.5*(x.tail<3>()-x.head<3>()).norm()*Bohr<<" angstrom\n";
+        text<<"Harmonic frequencies (cm^-1) "<<result.co2Modes->frequenciesCm.transpose()<<'\n';
+        darkIR=anharmonicReport(out,text,result,*result.co2Modes,display,cancel,mixture,display.jobs,progress);
+    }
     if(result.derivatives) {
         const auto& r=*result.derivatives;
         const auto& p=r.center;
@@ -608,7 +1043,7 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
                 text<<'\n';
             }
             if(job.task==PropertyTask::AnharmonicIR)
-                darkIR=anharmonicReport(out,text,result,display,cancel);
+                darkIR=anharmonicReport(out,text,result,modes,display,cancel,mixture,display.jobs,progress);
             else if(modes.frequenciesCm.size() && r.dipoleJacobian.size() && stationary &&
                 !modes.imaginary && !modes.marginal && !modes.borderlineLinear) {
                 out.ordinate=display.absoluteIR ? "IR intensity (km/mol)" : "IR intensity (relative)";
@@ -827,7 +1262,7 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
         fieldReport(text,spec,curve.field);
         std::vector<RadialTransition> transitions;
         if(job.task==PropertyTask::RadialIR) {
-            out.ordinate="Radial IR (relative)";
+            out.ordinate=display.absoluteIR ? "Radial IR (km/mol)" : "Radial IR (relative)";
             const int levels=display.levels.value_or(job.levels);
             const int populated=display.populatedLevels.value_or(job.populatedLevels);
             const int maxJ=display.maxJ.value_or(job.maxJ);
@@ -843,7 +1278,11 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
                 display.evenSpinWeight,display.oddSpinWeight,&diagnostics,out.radialFit ? &*out.radialFit : nullptr,
                 display.radialAlgorithm);
             solverReport(text,diagnostics.algorithm,"Radial",diagnostics.products,diagnostics.restarts);
+            if(display.absoluteIR) text<<"Cutoff diagnostics use relative weights. Line intensities use km/mol.\n";
             out.radialCutoffWarning=radialConvergence(text,diagnostics);
+            darkIR=std::all_of(transitions.begin(),transitions.end(),[&](const auto& t){
+                return t.weight>=0. && t.weight<=display.irNoiseFloor;
+            });
             if(out.radialFit) radialFitReport(text,*out.radialFit,display.radialModel==RadialModel::Fitted);
         } else {
             const int nl=display.levels.value_or(job.levels);
@@ -877,6 +1316,8 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
             text<<"J = 0 radial overlaps\n"<<overlaps<<"\nWeight in "<<out.ordinate<<'\n';
         }
         text<<"Lower v,J   upper v,J   cm^-1    strength    weight";
+        const bool absoluteRadial=job.task==PropertyTask::RadialIR && display.absoluteIR;
+        if(absoluteRadial) text<<" (km/mol)";
         if(out.radialFit) text<<"    DVR cm^-1    fit cm^-1    fit - DVR cm^-1";
         text<<'\n';
         double maximumError=0.;
@@ -891,9 +1332,12 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
             const bool useFit=out.radialFit && display.radialModel==RadialModel::Fitted;
             if(useFit && !(fit>0.))
                 throw std::runtime_error("Nonpositive fitted frequency. Reduce the fit range or use DVR positions.");
-            out.lines.push_back({useFit ? fit/Spectral::wavenumberPerHartree : t.energyHartree,t.weight});
+            // RadialInfrared includes 2 E |mu|^2, rotational branching,
+            // normalized populations and stimulated emission, as for VCI.
+            const double weight=t.weight*(absoluteRadial ? IRKmPerMolFactor : 1.);
+            out.lines.push_back({useFit ? fit/Spectral::wavenumberPerHartree : t.energyHartree,weight});
             text<<t.lowerV<<','<<t.lowerJ<<"   "<<t.upperV<<','<<t.upperJ<<"   "
-                <<(useFit ? fit : dvr)<<"   "<<t.dipoleStrength<<"   "<<t.weight;
+                <<(useFit ? fit : dvr)<<"   "<<t.dipoleStrength<<"   "<<weight;
             if(out.radialFit) text<<"   "<<dvr<<"   "<<fit<<"   "<<fit-dvr;
             text<<'\n';
         }
@@ -912,14 +1356,12 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
         }
     }
     text<<(result.phosphorescence?"Relaxed T1 geometry\n":"Geometry\n")<<GeometryXYZ(m,GeometryUnit::Bohr);
-    if (!out.lines.empty()) {
+    if(display.infrared.enabled && !out.lines.empty() && !darkIR) {
+        gasCell(out,text,result,display,mixture,cancel,display.jobs,progress);
+    } else if (!out.lines.empty()) {
         const double grouping=display.groupingCm ? *display.groupingCm/Spectral::wavenumberPerHartree :
             (result.soc || result.phosphorescence ? job.soc.degeneracyHartree : 0.);
         const bool sticks=display.profile==Spectral::ElectronicSpectrum::LineShape::Stick;
-        if (job.task==PropertyTask::RadialIR)
-            darkIR=std::all_of(out.lines.begin(),out.lines.end(),[&](const auto& t){
-                return t.weight>=0. && t.weight<=display.irNoiseFloor;
-            });
         if (darkIR) {
             out.plot.unit=display.unit;
             text<<"No IR intensity above the display noise floor "<<display.irNoiseFloor<<".\n";

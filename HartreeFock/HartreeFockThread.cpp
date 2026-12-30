@@ -33,6 +33,7 @@ HartreeFockThread::HartreeFockThread(const Options& options, CHartreeFockDoc* do
 	Chemistry::Basis* basisPtr = m_Doc->GetBasis(options);
 	if (basisPtr)
 	{
+		molecule.spherical = options.Spherical(basisPtr->spherical);
 		if (const auto* atom = basisPtr->FindAtomByZ(Z1)) atom1 = *atom;
 		if (const auto* atom = basisPtr->FindAtomByZ(Z2)) atom2 = *atom;
 	}
@@ -105,6 +106,7 @@ void HartreeFockThread::Calculate() noexcept
 
 			if (!terminate)
 			{
+				spectrumStage = L"Sampling absorption spectrum";
 				using Shape = Spectral::ElectronicSpectrum::LineShape;
 				run.spectrum.lineShape = static_cast<Shape>(opt.spectrumLineShape);
 				run.spectrum.fwhmHartree = run.spectrum.lineShape == Shape::Stick
@@ -284,12 +286,14 @@ void HartreeFockThread::Scan()
 			if (!skipped[0])
 				std::snprintf(skipped, sizeof(skipped), "The first failure is at bond length %.8g angstrom. %s", position, e.what());
 			converged = false;
+			++pointsProcessed;
 			continue;
 		}
 
 		results.emplace_back(position, result * Hartree, algorithm->HOMOEnergy * Hartree);
 		if (sequence) trackedResults.push_back(sequence->Points().back());
 		else if (corrected) trackedResults.push_back(point);
+		++pointsProcessed;
 	}
 }
 
@@ -402,6 +406,7 @@ void HartreeFockThread::CalculateSpectrum()
 	if (run.method == SpectrumMethod::DeltaSCF || run.method == SpectrumMethod::NOCI) run.limits = {};
 	else run.limits.validate();
 	if (!PrepareSpectrumReference(run)) return;
+	spectrumStage = L"Computing electronic transitions";
 	if (IsCISpectrum(run.method))
 	{
 		run.spectrum = HartreeFock::PostHFSpectrum(*algorithm, CIMethod(run.method), run.limits,

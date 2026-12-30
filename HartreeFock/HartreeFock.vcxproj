@@ -322,6 +322,9 @@
     <ClInclude Include="CISettings.h" />
     <ClInclude Include="CISettingsDialog.h" />
     <ClInclude Include="PropertyDialog.h" />
+    <ClInclude Include="CalculationProgress.h" />
+    <ClInclude Include="InfraredOptionsDialog.h" />
+    <ClInclude Include="InfraredOptionsResource.h" />
     <ClInclude Include="PolarizabilityDialog.h" />
     <ClInclude Include="PostHFProperyPage.h" />
     <ClInclude Include="PrimitiveShell.h" />
@@ -367,6 +370,8 @@
     <ClCompile Include="OptionsPropertySheet.cpp" />
     <ClCompile Include="CISettingsDialog.cpp" />
     <ClCompile Include="PropertyDialog.cpp" />
+    <ClCompile Include="InfraredOptionsDialog.cpp" />
+    <None Include="InfraredOptionsDialog.rc2" />
     <None Include="PropertyDialog.rc2" />
     <ClCompile Include="PolarizabilityDialog.cpp" />
     <None Include="PolarizabilityDialog.rc2" />
@@ -419,6 +424,11 @@
       <BasisFile Include="$(ProjectDir)sto3g.txt;$(ProjectDir)sto6g.txt;$(ProjectDir)*.nw" />
     </ItemGroup>
     <Copy SourceFiles="@(BasisFile)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="CopyCO2Fields" AfterTargets="Build"
+          Condition="Exists('$(ProjectDir)..\examples\co2\spherical\mp2.field') and Exists('$(ProjectDir)..\examples\co2\spherical\delta.field')">
+    <Copy SourceFiles="$(ProjectDir)..\examples\co2\spherical\mp2.field;$(ProjectDir)..\examples\co2\spherical\delta.field"
+          DestinationFolder="$(OutDir)examples\co2\spherical" SkipUnchangedFiles="true" />
   </Target>
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>

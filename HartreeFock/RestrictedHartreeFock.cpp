@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "RestrictedHartreeFock.h"
 #include "Constants.h"
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -66,7 +67,7 @@ namespace HartreeFock {
 	{
 		const auto& atoms = integralsRepository.getMolecule()->atoms;
 		const bool diatomic = atoms.size() == 2;
-		const int n = atoms.front().CountNumberOfContractedGaussians();
+		const int n = atoms.front().CountNumberOfContractedGaussians(integralsRepository.getMolecule()->spherical);
 		const int m = numberOfOrbitals - n;
 		constexpr double target = .1;
 		const auto cross = overlapMatrix.matrix.topRightCorner(n, m);
@@ -312,9 +313,65 @@ namespace HartreeFock {
 	}
 
 	double RestrictedHartreeFock::CalculateMp2Energy()
-    {
-        return VisitMp2Amplitudes({});
-    }
+	{
+		// In the ordinary AO iteration scfERI identifies the packed table
+		// validated at initialization. Keep the general transform for other
+		// bases, tracked occupations and small calculations.
+		const Eigen::Index n = numberOfOrbitals, o = nrOccupiedLevels, v = n - o;
+		if (n < 96 || !inited || scfBasis || tracker.active() || !o || v <= 0 ||
+			occupied.size() != nrOccupiedLevels || !std::all_of(occupied.begin(), occupied.end(), [](bool x) { return x; }) ||
+			overlapMatrix.matrix.rows() != n || C.rows() != n || C.cols() != n || !C.allFinite() ||
+			eigenvals.size() != n || !eigenvals.allFinite() || !std::is_sorted(eigenvals.data(), eigenvals.data() + n))
+			return VisitMp2Amplitudes({});
+
+		mp2Energy = 0.;
+		if (terminate) return 0.;
+		const auto ao = integralsRepository.GetSpatialIntegrals();
+		if (ao.identity().lock() != scfERI.identity().lock()) return VisitMp2Amplitudes({});
+
+		// Only (ia|jb) is needed. Transform the occupied index first in
+		// each pair, then all virtual partners together. With p unordered
+		// AO pairs and q = o*v < p/2 this stores p*q + q*q doubles instead
+		// of p*p + p*(p+1)/2 in the full restricted transform.
+		const Eigen::Index p = n * (n + 1) / 2, q = o * v;
+		Eigen::MatrixXd half(q, p), input(n, n), work(n, o);
+		auto transformPair = [&](double* column) {
+			Eigen::Map<Eigen::MatrixXd> block(column, v, o);
+			work.noalias() = input * C.leftCols(o);
+			block.noalias() = C.rightCols(v).transpose() * work;
+			if (!block.allFinite())
+				throw std::runtime_error("Non-finite transformed electron repulsion integral");
+		};
+
+		Eigen::Index mn = 0;
+		for (int mu = 0; mu < n; ++mu)
+			for (int nu = 0; nu <= mu; ++nu, ++mn)
+			{
+				if (terminate) return 0.;
+				for (int k = 0; k < n; ++k)
+					for (int l = 0; l <= k; ++l)
+						input(k, l) = input(l, k) = ao(mu, nu, k, l);
+				transformPair(half.col(mn).data());
+			}
+
+		Eigen::MatrixXd eri(q, q);
+		for (Eigen::Index jb = 0; jb < q; ++jb)
+		{
+			if (terminate) return 0.;
+			mn = 0;
+			for (int mu = 0; mu < n; ++mu)
+				for (int nu = 0; nu <= mu; ++nu)
+					input(mu, nu) = input(nu, mu) = half(jb, mn++);
+			transformPair(eri.col(jb).data());
+			// Average the two equivalent pair orderings as in the full transform.
+			for (Eigen::Index ia = 0; ia < jb; ++ia)
+				eri(ia, jb) = eri(jb, ia) = .5 * (eri(ia, jb) + eri(jb, ia));
+		}
+
+		return VisitMp2Amplitudes({}, 1.e-8, [&](int i, int a, int j, int b) {
+			return eri(i * v + a - o, j * v + b - o);
+		});
+	}
 
     double RestrictedHartreeFock::VisitMp2Amplitudes(
         const std::function<void(int,int,int,int,double)>& emit, double minimumGap,
@@ -383,7 +440,7 @@ namespace HartreeFock {
 		int orbHighLimit = 0;
 		for (int i = 0; i < integralsRepository.getMolecule()->atoms.size(); ++i)
 		{
-			const int numBasisFunctions = integralsRepository.getMolecule()->atoms[i].CountNumberOfContractedGaussians();
+			const int numBasisFunctions = integralsRepository.getMolecule()->atoms[i].CountNumberOfContractedGaussians(integralsRepository.getMolecule()->spherical);
 			if (i == atom) 
 			{
 				orbHighLimit = orbLowLimit + numBasisFunctions;

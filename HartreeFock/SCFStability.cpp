@@ -44,7 +44,7 @@ namespace HartreeFock {
             down = up;
             int first = 0;
             for (int i = 0; i < 2; ++i) {
-                const int n = atoms[i].CountNumberOfContractedGaussians();
+                const int n = atoms[i].CountNumberOfContractedGaussians(mol.spherical);
                 const auto [a, b] = counts[i];
                 if (a > unsigned(n) || b > unsigned(n)) return false;
                 Eigen::SelfAdjointEigenSolver<MatrixXd> eig(h.block(first, first, n, n));
@@ -144,7 +144,7 @@ namespace HartreeFock {
         // spins favor local moments without changing the electron counts.
         MatrixXd bias = MatrixXd::Zero(numberOfOrbitals, numberOfOrbitals);
         if (diatomic) {
-            const int n = atoms.front().CountNumberOfContractedGaussians();
+            const int n = atoms.front().CountNumberOfContractedGaussians(integralsRepository.getMolecule()->spherical);
             const int m = numberOfOrbitals - n;
             bias.topLeftCorner(n, n) = overlapMatrix.matrix.topLeftCorner(n, n);
             bias.bottomRightCorner(m, m) = -overlapMatrix.matrix.bottomRightCorner(m, m);

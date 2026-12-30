@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ElectronicSpectrum.h"
+#include "SurfaceJobs.h"
 #include <Eigen/Core>
 #include <complex>
 #include <iosfwd>
@@ -53,18 +54,22 @@ namespace Spectral {
 
         template<class Solver>
         static DipoleScan calculate(const DipoleGrid& grid, const Solver& solver,
-            const std::atomic_bool* cancel = nullptr)
+            const std::atomic_bool* cancel = nullptr, int jobs = 1,
+            const HartreeFock::PropertyProgress& progress = {}, double workspaceBytes = 0.)
         {
             grid.validate();
             DipoleScan scan;
             scan.grid = grid;
             scan.staticResponse = solver.evaluate(0.,0.,cancel);
-            scan.samples.reserve(grid.count);
-            for (int i=0; i<grid.count; ++i) {
-                auto p = solver.evaluate(grid.hartree(i),grid.dampingEV/Hartree,cancel);
-                p.crossSectionMb(); // reject overflow before publishing a partial scan
-                scan.samples.push_back(p);
-            }
+            // Independent, read-only frequency solves. Keep the static result
+            // separate and publish the ordered grid only on complete success.
+            scan.samples.resize(grid.count);
+            HartreeFock::RunSurfaceJobs(jobs,scan.samples.size(),workspaceBytes,"Solving frequencies",
+                progress,cancel,[&](std::size_t i,const std::atomic_bool* stop) {
+                    auto p = solver.evaluate(grid.hartree(int(i)),grid.dampingEV/Hartree,stop);
+                    p.crossSectionMb(); // reject overflow before publishing a partial scan
+                    scan.samples[i] = p;
+                });
             return scan;
         }
     };

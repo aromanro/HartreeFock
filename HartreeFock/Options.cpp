@@ -197,6 +197,13 @@ void Options::Load()
 	twoAtom1 = 1 == theApp.GetProfileInt(L"options", L"TwoAtom1", 1);
 	basis = theApp.GetProfileInt(L"options", L"Basis", BasisSets::defaultIndex);
 	if (!BasisSets::valid(basis)) basis = BasisSets::defaultIndex;
+	// Existing profiles predate spherical functions. Keep their calculations
+	// Cartesian until the user chooses the basis file convention or overrides it.
+	const bool previous = theApp.GetProfileInt(L"options", L"Basis", -1) != UINT_MAX;
+	const auto angular = theApp.GetProfileInt(L"options", L"AngularBasis",
+		static_cast<int>(previous ? AngularBasis::Cartesian : AngularBasis::FromFile));
+	angularBasis = angular <= static_cast<UINT>(AngularBasis::Cartesian)
+		? static_cast<AngularBasis>(angular) : AngularBasis::FromFile;
 	const auto layers = theApp.GetProfileInt(L"options", L"DiffuseLayers", 0);
 	diffuseLayers = layers <= Chemistry::Basis::maxDiffuseLayers ? static_cast<int>(layers) : 0;
 	bondAngle = GetDouble(L"BondAngle", 104.474);
@@ -313,6 +320,7 @@ void Options::Save()
 	theApp.WriteProfileString(L"options", L"Atom2", m_atom2);
 	theApp.WriteProfileInt(L"options", L"TwoAtom1", twoAtom1 ? 1 : 0);
 	theApp.WriteProfileInt(L"options", L"Basis", basis);
+	theApp.WriteProfileInt(L"options", L"AngularBasis", static_cast<int>(angularBasis));
 	theApp.WriteProfileInt(L"options", L"DiffuseLayers", diffuseLayers);
 	theApp.WriteProfileBinary(L"options", L"BondAngle", (LPBYTE)&bondAngle, sizeof(double));
 	theApp.WriteProfileInt(L"options", L"AlphaElectrons", alphaElectrons);

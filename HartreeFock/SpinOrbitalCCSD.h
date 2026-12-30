@@ -8,6 +8,9 @@ namespace HartreeFock {
     class SpinOrbitalCCSD {
     public:
         explicit SpinOrbitalCCSD(RestrictedHartreeFock& hf);
+        // Explicit per-solve planning budget for high-memory x64 clients.
+        // Other callers retain the original 2 GiB (0.4 GiB x86) guard.
+        SpinOrbitalCCSD(RestrictedHartreeFock& hf, unsigned workspaceMiB);
         explicit SpinOrbitalCCSD(UnrestrictedHartreeFock& hf);
         SpinOrbitalCCSD(const SpinOrbitalCCSD&) = delete;
         SpinOrbitalCCSD& operator=(const SpinOrbitalCCSD&) = delete;

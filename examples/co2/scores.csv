@@ -1,0 +1,33 @@
+band,model,points,rms_percent_of_peak
+Bend,old_rigid,45,31.01414
+Bend,old_thermal,45,30.56672
+Bend,mp2_rigid,45,28.39057
+Bend,mp2_thermal,45,28.06469
+Bend,composite_rigid,45,28.76765
+Bend,composite_thermal,45,28.21638
+Bend,diffuse_rigid,45,28.93046
+Bend,diffuse_thermal,45,28.30257
+Asymmetric stretch,old_rigid,60,37.17738
+Asymmetric stretch,old_thermal,60,35.15388
+Asymmetric stretch,mp2_rigid,60,15.84567
+Asymmetric stretch,mp2_thermal,60,13.57017
+Asymmetric stretch,composite_rigid,60,38.26093
+Asymmetric stretch,composite_thermal,60,37.75316
+Asymmetric stretch,diffuse_rigid,60,36.66079
+Asymmetric stretch,diffuse_thermal,60,36.20896
+Combination bands,old_rigid,88,23.5749
+Combination bands,old_thermal,88,25.18696
+Combination bands,mp2_rigid,88,32.93666
+Combination bands,mp2_thermal,88,31.83929
+Combination bands,composite_rigid,88,40.9226
+Combination bands,composite_thermal,88,39.06776
+Combination bands,diffuse_rigid,88,40.17013
+Combination bands,diffuse_thermal,88,38.78547
+Full range,old_rigid,880,9.94645
+Full range,old_thermal,880,9.42502
+Full range,mp2_rigid,880,4.6257
+Full range,mp2_thermal,880,4.10127
+Full range,composite_rigid,880,10.2065
+Full range,composite_thermal,880,10.07361
+Full range,diffuse_rigid,880,9.79718
+Full range,diffuse_thermal,880,9.67918

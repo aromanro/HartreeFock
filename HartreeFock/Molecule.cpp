@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <numeric>
 #include <functional>
+#include <cmath>
+#include <stdexcept>
 
 
 #include <sstream>
@@ -15,13 +17,103 @@
 
 namespace Systems {
 
+	namespace {
+		using Q = Orbitals::QuantumNumbers::QuantumNumbers;
+		double binomial(int n, int k)
+		{
+			double value = 1.;
+			for (int i = 1; i <= k; ++i) value *= double(n - i + 1) / i;
+			return value;
+		}
+
+		// Moments of a unit-variance Gaussian. The common radial integral
+		// cancels between solid harmonics and normalized Cartesian functions.
+		double moment(int n)
+		{
+			if (n % 2) return 0.;
+			double v = 1.;
+			for (int i = 1; i < n; i += 2) v *= i;
+			return v;
+		}
+
+		Eigen::MatrixXd realHarmonics(int l)
+		{
+			const int n = Q::NumOrbitals(l);
+			if (l < 2) return Eigen::MatrixXd::Identity(n, n);
+			Eigen::MatrixXd p = Eigen::MatrixXd::Zero(n, 2*l + 1);
+			// m = -l,...,+l, sine for negative m, cosine for positive m.
+			// Expand (x+iy)^m sum_k c_k z^(l-m-2k) (x^2+y^2)^k.
+			// The zero-Laplacian condition fixes c_(k+1)/c_k.
+			for (int m = 0; m <= l; ++m) {
+				double c = 1.;
+				for (int k = 0, z = l-m; z >= 0; ++k, z -= 2) {
+					for (int i = 0; i <= m; ++i)
+						for (int j = 0; j <= k; ++j) {
+							const int y = i + 2*j;
+							const Q q(l-y-z, y, z);
+							p(q.GetCanonicalIndex(), (i % 2) ? l-m : l+m) +=
+								((i & 2) ? -c : c) * binomial(m,i) * binomial(k,j);
+						}
+					c *= -double(z*(z-1)) / (4.*(k+1)*(m+k+1));
+				}
+			}
+			Eigen::MatrixXd g(n,n);
+			for (Q a(l); a == unsigned(l); ++a)
+				for (Q b(l); b == unsigned(l); ++b)
+					g(a.GetCanonicalIndex(),b.GetCanonicalIndex()) =
+						moment(a.l+b.l) * moment(a.m+b.m) * moment(a.n+b.n);
+			for (int j = 0; j < p.cols(); ++j)
+				p.col(j) /= std::sqrt(p.col(j).dot(g * p.col(j)));
+			return g.diagonal().cwiseSqrt().asDiagonal() * p;
+		}
+	}
+
+	unsigned int Molecule::CartesianCount() const
+	{
+		unsigned int n = 0;
+		for (const auto& atom : atoms) n += atom.CountNumberOfContractedGaussians();
+		return n;
+	}
+
+	Eigen::MatrixXd Molecule::CartesianTransform() const
+	{
+		const auto n = CartesianCount();
+		if (!spherical) return Eigen::MatrixXd::Identity(n,n);
+		Eigen::MatrixXd t = Eigen::MatrixXd::Zero(n, CountNumberOfContractedGaussians());
+		unsigned int row = 0, col = 0;
+		for (const auto& atom : atoms) for (const auto& shell : atom.shells) {
+			const auto& functions = shell.basisFunctions;
+			for (size_t i = 0; i < functions.size();) {
+				const auto& ref = functions[i];
+				const unsigned l = ref.angularMomentum.AngularMomentum();
+				if (l > 5) throw std::invalid_argument("Spherical shells above H are unsupported.");
+				const auto block = realHarmonics(l);
+				std::vector<bool> used(block.rows());
+				for (int a = 0; a < block.rows(); ++a) {
+					const auto& f = functions[i++];
+					const auto index = f.angularMomentum.GetCanonicalIndex();
+					if (f.angularMomentum != l || used[index] ||
+						f.gaussianOrbitals.size() != ref.gaussianOrbitals.size())
+						throw std::invalid_argument("Invalid angular group in spherical basis.");
+					used[index] = true;
+					for (size_t k = 0; k < f.gaussianOrbitals.size(); ++k)
+						if (f.gaussianOrbitals[k].alpha != ref.gaussianOrbitals[k].alpha ||
+							f.gaussianOrbitals[k].coefficient != ref.gaussianOrbitals[k].coefficient)
+							throw std::invalid_argument("Spherical components need identical radial contractions.");
+					t.block(row++,col,1,block.cols()) = block.row(index);
+				}
+				col += static_cast<unsigned>(block.cols());
+			}
+		}
+		return t;
+	}
 
 	unsigned int Molecule::CountNumberOfContractedGaussians() const
 	{
 		unsigned int res = 0;
 
 		for (const auto& atom : atoms)
-			res += atom.CountNumberOfContractedGaussians();
+			res += atom.CountNumberOfContractedGaussians(spherical);
 
 		return res;
 	}

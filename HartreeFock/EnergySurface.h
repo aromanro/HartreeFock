@@ -5,6 +5,7 @@
 #include "HFDerivatives.h"
 #include "Molecule.h"
 #include "PostHF.h"
+#include "SurfaceJobs.h"
 #include <Eigen/Core>
 #include <atomic>
 #include <functional>
@@ -37,7 +38,11 @@ namespace HartreeFock {
         DipoleMethod dipoleMethod = DipoleMethod::Default; // explicit correlated model takes precedence
         double fieldStep = .001; // atomic units, independent of the Cartesian step
         Spectral::CISAlgorithm cisAlgorithm = Spectral::CISAlgorithm::Automatic;
+        int jobs = 1; // maximum independent electronic solves, 0 for automatic
+        PropertyProgress progress; // synchronous, never retained in a state anchor
     };
+
+    double SurfaceJobBytes(const SurfaceSpec&, bool response=false);
 
     enum class DipoleSource { Unavailable, HF, CI, ReferenceHF, ParentCI, FiniteField, RelaxedMP2 };
     struct FieldDiagnostics {
@@ -72,6 +77,10 @@ namespace HartreeFock {
     Systems::Molecule MoleculeAt(const SurfaceSpec&, const SurfacePoint&);
     SurfacePoint EvaluateSurface(const SurfaceSpec&, const Eigen::VectorXd& coordinates,
         const SurfacePoint* anchor = nullptr, const std::atomic_bool* cancel = nullptr);
+    // Minimum occupied-space overlap over spin channels, as used to check
+    // continuity of neighboring ground states solved independently.
+    double OccupiedSurfaceOverlap(const SurfacePoint& previous, const SurfacePoint& current,
+        const std::atomic_bool* cancel = nullptr);
 
     enum class DerivativeMethod { None, Numerical, Analytical, GradientDifference, Compare };
     struct DerivativeRequest {

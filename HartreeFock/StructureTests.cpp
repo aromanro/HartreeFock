@@ -1,4 +1,5 @@
 #include "EnergySurface.h"
+#include "GaussianDerivatives.h"
 #include "Constants.h"
 #include "Relaxation.h"
 #include "Tests.h"
@@ -10,6 +11,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 
@@ -957,4 +959,91 @@ void runStructureTests(const std::filesystem::path& sto)
     compareMinima(water);
     relaxation(lih);
     std::cout<<"Surface, numerical derivatives, response, state matching and BFGS tests passed\n";
+}
+
+void runLargeBasisTests(const std::filesystem::path& sto)
+{
+    // Tilt the molecule so symmetry zeros do not mask errors in the Cartesian
+    // f components or in the order of the four indices of the ERIs.
+    Chemistry::Basis basis;
+    basis.Load((sto.parent_path()/"aug-cc-pvtz.1.nw").string());
+    auto mol=geometry(basis,"2\nCO\nC 0 0 0\nO .6 .8 1.9\n").molecule;
+    struct Probe : RestrictedHartreeFock {
+        void checkFock(const Eigen::MatrixXd& d) {
+            Eigen::MatrixXd fast, direct;
+            integralsRepository.SetUseLotsOfMemory(true);
+            BuildSCFFock(1,d,fast);
+            integralsRepository.SetUseLotsOfMemory(false);
+            BuildSCFFock(1,d,direct);
+            integralsRepository.SetUseLotsOfMemory(true);
+            require((fast-direct).norm()<1.e-10,"Incorrect packed RHF contraction.");
+        }
+    } hf;
+    hf.UseDIIS=true;
+    hf.normalIterAfterDIIS=0;
+    hf.Init(&mol);
+    auto& eri=hf.integralsRepository;
+    std::vector<const Orbitals::ContractedGaussianOrbital*> ao;
+    for (const auto& atom:mol.atoms)
+        for (const auto& shell:atom.shells)
+            for (const auto& orbital:shell.basisFunctions) ao.push_back(&orbital);
+    const int n=int(ao.size());
+    require(n==110,"Unexpected Cartesian aug-cc-pVTZ dimension.");
+    // Independent Hermite evaluation of tight-core / diffuse products.
+    // The transfer recurrence loses precision if it transfers three powers
+    // from a very tight product onto a diffuse one.
+    auto diffuseZ=[&](unsigned order) {
+        int best=-1;
+        for (int i=0;i<n/2;++i) {
+            const auto& q=ao[i]->angularMomentum;
+            if (q.l || q.m || q.n!=order) continue;
+            if (best<0 || ao[i]->gaussianOrbitals.front().alpha<ao[best]->gaussianOrbitals.front().alpha)
+                best=i;
+        }
+        require(best>=0,"Missing diffuse Cartesian orbital.");
+        return best;
+    };
+    const int f=diffuseZ(3), dzz=diffuseZ(2), p=diffuseZ(1), s=diffuseZ(0);
+    Deriv::BasisDerivatives hermite(mol);
+    for (const int k:{s,p}) {
+        const double ref=hermite.eri(f,n/2,dzz,k,false).value;
+        require(std::abs(eri.getElectronElectron(f,n/2,dzz,k)-ref)<1.e-12,
+            "Loss of precision in tight-diffuse electron transfer.");
+    }
+    auto check=[&](int i,int j,int k,int l) {
+        const double scalar=eri.getElectronElectron(ao[i],ao[j],ao[k],ao[l]);
+        require(std::abs(eri.getElectronElectron(i,j,k,l)-scalar)<2.e-12,
+            "Shell-wise and scalar electron repulsion integrals differ.");
+        require(std::abs(scalar-hermite.eri(i,j,k,l,false).value)<2.e-11,
+            "Cartesian integral disagrees with independent Hermite evaluation.");
+        eri.ClearElectronElectronIntermediaries();
+    };
+    std::mt19937 rng(1729);
+    for (int i=0;i<n;++i) {
+        check(i,i,i,i);
+        for (int t=0;t<6;++t) {
+            const int j=rng()%n, k=rng()%n, l=rng()%n;
+            check(i,j,k,l);
+        }
+    }
+    Eigen::MatrixXd d=Eigen::MatrixXd::Identity(n,n);
+    hf.checkFock(d);
+    for (int i=0;i<n;++i)
+        for (int j=0;j<=i;++j) d(i,j)=d(j,i)=std::sin(7*i+11*j)*.03;
+    hf.checkFock(d);
+    d(0,n-1)+=.5;
+    hf.checkFock(d);
+    const double energy=hf.CalculateStable();
+    require(hf.converged,"Large-basis CO did not converge.");
+    const double selective=hf.CalculateMp2Energy();
+    const double full=hf.VisitMp2Amplitudes({});
+    require(full<-.1 && std::abs(selective-full)<1.e-10,
+        "Occupied-virtual and full MP2 transforms disagree.");
+    mol.atoms.back().SetPosition({0.,0.,std::sqrt(4.61)});
+    mol.Init();
+    hf.Init(&mol);
+    const double axial=hf.CalculateStable();
+    require(hf.converged && std::abs(energy-axial)<1.e-9 && std::abs(hf.CalculateMp2Energy()-full)<1.e-9,
+        "Rotating a large Cartesian basis changed its RHF or MP2 energy.");
+    std::cout<<"Cartesian shell integrals, packed RHF and selective MP2 passed\n";
 }

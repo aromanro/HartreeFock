@@ -8,6 +8,7 @@
 #include "SpinOrbitalSpace.h"
 #include "UnrestrictedHartreeFock.h"
 
+#include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
 #include <Eigen/Geometry>
 #include <Eigen/SparseCore>
@@ -129,7 +130,7 @@ namespace HartreeFock {
         // sqrt((2 lx + 1)/(2 ly - 1)). Treat centers as lying on the fitted axis.
         MatrixXd generator(const Systems::Molecule& mol, const Eigen::Vector3d& axis)
         {
-            const auto n = mol.CountNumberOfContractedGaussians();
+            const auto n = mol.CartesianCount();
             MatrixXd g = MatrixXd::Zero(n,n);
             for (const auto& atom : mol.atoms)
                 for (const auto& shell : atom.shells)
@@ -146,7 +147,11 @@ namespace HartreeFock {
                                     g(dst.ID,src.ID) -= axis[i]*a.N(j)*std::sqrt((2.*a.N(k)+1.)/(2.*a.N(j)-1.));
                             }
                         }
-            return g;
+            if (!mol.spherical) return g;
+            // This is a generator acting on coefficients. The pure shell
+            // is invariant under rotation, so solve T G = g T for G.
+            const MatrixXd t = mol.CartesianTransform();
+            return (t.transpose()*t).ldlt().solve(t.transpose()*g*t);
         }
 
         std::vector<MatrixXd> referenceRotations(const UnrestrictedHartreeFock& hf, const Space& s)

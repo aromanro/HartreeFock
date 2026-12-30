@@ -14,6 +14,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <list>
 #include <memory>
 
@@ -36,6 +37,8 @@ private:
 	std::shared_ptr<PropertySession> mainPropertySession;
 	CString previousChartTitle;
 	bool cancelRequested = false; // UI thread only
+	std::chrono::steady_clock::time_point calculationStarted;
+	int scanPoints = 0;
 
 // Attributes
 public:

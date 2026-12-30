@@ -47,7 +47,9 @@ namespace HartreeFock::EOM {
         void contract(Vector& dst, Label z, double scale, const Vector& left, Label x,
             const Vector& right, Label y) const;
         Eigen::MatrixXd ladderTile(const Ladder& block, int start, int count) const;
-        void ladder(Vector& dst, const Vector& src) const;
+        void ladder(Vector& dst, const Vector& src, Vector* dress = nullptr) const;
+        void ringResiduals();
+        void permuteResiduals();
         void unpack(const Vector& x, Vector& one, Vector& two, bool canonical) const;
         Vector pack(const Vector& one, const Vector& two, bool canonical) const;
         Vector reverse(const Vector& x, double seed);

@@ -95,6 +95,20 @@ namespace {
         std::ostringstream csv;
         scan.writeCSV(csv);
         const auto text=csv.str();
+        std::size_t done=0;
+        const auto parallel=DipoleScan::calculate(grid,sum,nullptr,2,
+            [&](const std::string&,std::size_t completed,std::size_t total) {
+                require(completed>=done && completed<=total && total==3,"Frequency progress");
+                done=completed;
+            });
+        std::ostringstream ordered;
+        parallel.writeCSV(ordered);
+        require(done==3 && text==ordered.str(),"Parallel frequency scan changed results");
+        std::atomic_bool cancel{false};
+        rejects<std::runtime_error>([&] {
+            DipoleScan::calculate(grid,sum,&cancel,2,
+                [&](const std::string&,std::size_t,std::size_t) { cancel=true; });
+        },"Frequency scan ignored cancellation");
         std::ostringstream fixed;
         fixed << std::fixed;
         scan.writeCSV(fixed);

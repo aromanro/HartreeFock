@@ -28,6 +28,7 @@ namespace HartreeFock {
 		std::vector<unsigned short> index;
 		std::vector<size_t> rows;
 		std::vector<double> dense;
+		std::vector<double> restricted;
 
 		static constexpr size_t budget = 32 * 1024 * 1024;
 
@@ -37,6 +38,51 @@ namespace HartreeFock {
 		{
 			if (i < j) std::swap(i, j);
 			return i * (i + 1) / 2 + j;
+		}
+
+		// In RHF, symmetric densities contract with the symmetric part of
+		// exchange. Pack the resulting symmetric pair-pair operator once.
+		// Each subsequent SCF or stability iteration is a sequential read.
+		void prepareRestricted(const GaussianIntegrals::IntegralsRepository::SpatialIntegrals& eri,
+			int n, const std::atomic_bool& stop)
+		{
+			const size_t m = size_t(n) * (n + 1) / 2;
+			constexpr size_t maxBytes = size_t(1024) * 1024 * 1024;
+			if (m > 2 * (maxBytes / sizeof(double)) / (m + 1)) return;
+			std::vector<double> packed(m * (m + 1) / 2);
+			size_t t = 0;
+			for (int i = 0; i < n; ++i)
+				for (int j = 0; j <= i; ++j) {
+					if (stop) return;
+					for (int k = 0; k <= i; ++k)
+						for (int l = 0; l <= (k == i ? j : k); ++l)
+							packed[t++] = eri(i,j,k,l) - .25 * (eri(i,k,j,l) + eri(i,l,j,k));
+				}
+			restricted.swap(packed);
+		}
+
+		void contractRestricted(const Eigen::MatrixXd& density, Eigen::MatrixXd& f) const
+		{
+			const int n = int(f.rows()), m = n * (n + 1) / 2;
+			Eigen::VectorXd d(m), g = Eigen::VectorXd::Zero(m);
+			int p = 0;
+			for (int i = 0; i < n; ++i)
+				for (int j = 0; j <= i; ++j)
+					d[p++] = (i == j ? 1. : 2.) * density(i,j);
+			auto row = restricted.data();
+			for (int i = 0; i < m; ++i) {
+				const Eigen::Map<const Eigen::VectorXd> a(row, i + 1);
+				g[i] += a.dot(d.head(i + 1));
+				g.head(i) += d[i] * a.head(i);
+				row += i + 1;
+			}
+			p = 0;
+			for (int i = 0; i < n; ++i)
+				for (int j = 0; j <= i; ++j) {
+					const double v = g[p++];
+					f(i,j) += v;
+					if (j != i) f(j,i) += v;
+				}
 		}
 
 		bool prepareDense(const GaussianIntegrals::IntegralsRepository::SpatialIntegrals& eri,
@@ -196,6 +242,18 @@ namespace HartreeFock {
 					const auto& q = orbital.angularMomentum;
 					atomicParity.push_back((q.l & 1) | ((q.m & 1) << 1) | ((q.n & 1) << 2));
 				}
+			if (molecule->spherical) {
+				// In a real tesseral harmonic all monomials have identical
+				// reflection signs. Keep the atomic symmetry filters active.
+				const auto t = molecule->CartesianTransform();
+				const auto raw = atomicParity;
+				atomicParity.resize(numberOfOrbitals);
+				for (int j = 0; j < t.cols(); ++j) {
+					Eigen::Index i;
+					t.col(j).cwiseAbs().maxCoeff(&i);
+					atomicParity[j] = raw[i];
+				}
+			}
 		}
 
 		if (useOrthonormalBasis)
@@ -488,6 +546,23 @@ namespace HartreeFock {
 		const bool symmetric = scfBasis || project;
 		fock = core;
 		if (beta) *betaFock = core;
+
+		if (!beta && !project && numberOfOrbitals >= 96 && integralsRepository.UsesLotsOfMemory()
+			&& density == density.transpose()) {
+			if (!fockRows) {
+				try {
+					fockRows = std::make_unique<FockRows>();
+					fockRows->prepareRestricted(scfERI, numberOfOrbitals, terminate);
+				} catch (const std::bad_alloc&) {
+					// Fall back to the original direct contraction.
+				}
+			}
+			if (terminate) return;
+			if (fockRows && !fockRows->restricted.empty()) {
+				fockRows->contractRestricted(density, fock);
+				return;
+			}
+		}
 
 		// Up to 52 AOs even a dense table fits within the 32 MiB budget
 		// using pair symmetry. Prefer the sparse rows for aligned molecules.

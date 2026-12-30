@@ -25,6 +25,7 @@
 #include "EOMDavidson.h"
 #include "EOMCCSD.h"
 #include "EOMTriples.h"
+#include "CCTriples.h"
 #include "BiorthogonalTransitionTests.h"
 #include "SpinProjectedTransitionTests.h"
 #include "NOCIKernelTests.h"
@@ -1552,6 +1553,48 @@ END
 			throw std::runtime_error("Incorrect triples-relaxed PO excitation window");
 	}
 
+	void checkCCSpinBlocks(const Chemistry::Basis& polarized)
+	{
+		using namespace HartreeFock;
+		auto water = waterSTO3G(polarized);
+		RestrictedHartreeFock hf;
+		hf.normalIterAfterDIIS = 0;
+		hf.Init(&water);
+		hf.Calculate();
+		bool declined = false;
+		try { SpinOrbitalCCSD limited(hf, 1); }
+		catch (const std::length_error&) { declined = true; }
+		if (!declined) throw std::runtime_error("CCSD ignored its workspace allowance");
+		SpinOrbitalCCSD cc(hf);
+		cc.solve();
+		const auto& space = cc.space();
+		if (!space.useSpinBlocks()) throw std::runtime_error("Expected blocked CCSD for polarized water");
+
+		// Compare the same integrals with all spin-orbital contractions
+		// retained, including the intermediates used by EOM derivatives.
+		auto full = space;
+		full.restricted = false;
+		EOM::Equations slow(full), fast(space);
+		const Eigen::VectorXd x = Eigen::VectorXd::LinSpaced(space.size(), -.003, .002);
+		const Eigen::VectorXd t = cc.amplitudes() + x;
+		if ((fast.evaluate(t) - slow.evaluate(t)).norm() > 1.e-10 ||
+			(fast.action(x) - slow.action(x)).norm() > 1.e-10 ||
+			(fast.action(x,true) - slow.action(x,true)).norm() > 1.e-10)
+			throw std::runtime_error("Blocked CCSD residual or derivatives differ from full contractions");
+
+		using namespace EOM::triples_detail;
+		double reference = 0.;
+		forTriples(space,[&](const Splits& holes,const Splits& particles,double gap) {
+			const double m = connectedMoment(space,cc.amplitudes(),holes,particles);
+			double d = 0.;
+			for (const auto& h : holes) for (const auto& p : particles)
+				d += singlesTerm(space,cc.amplitudes(),h,p);
+			reference -= m*(m+d)/gap;
+		});
+		if (!(std::abs(reference-cc.triplesCorrection()) < 1.e-11 && std::abs(reference)>1.e-6))
+			throw std::runtime_error("Blocked triples differ from determinant sum");
+	}
+
 	void checkEOMOpenShell(const Chemistry::Basis& basis, const std::filesystem::path& directory)
 	{
 		// Regression values from the first non-rotational roots of the
@@ -1561,6 +1604,7 @@ END
 		Chemistry::Basis split, polarized;
 		split.Load((directory / "6-31g.1.nw").string());
 		polarized.Load((directory / "6-31g_st_.1.nw").string());
+		checkCCSpinBlocks(polarized);
 		checkEOMLinearMolecules(basis, split);
 		checkEOMPhosphorusMonoxide(basis);
 		struct Example {
@@ -3349,11 +3393,19 @@ void runRelativityTests(const std::filesystem::path&);
 void runVibrationTests(const std::filesystem::path&);
 void runRotorSpinTests();
 void runRotorModelTests();
+void RunLinearRovibrationalTests();
+void RunInfraredMeasurementTests();
+void RunCO2CollisionTests();
+void RunSphericalTests();
+void RunSphericalDerivativeTests();
+void RunSurfaceParallelTests();
+void RunIsotopicFieldTests();
 void runRadialFitTests();
 void runAnharmonicTests();
 void runAnharmonicFieldTests(const std::filesystem::path&);
 void runEmissionTests(const std::filesystem::path&);
 void runStructureTests(const std::filesystem::path&);
+void runLargeBasisTests(const std::filesystem::path&);
 void runMP2DipoleTests(const std::filesystem::path&);
 void runPropertyTests(const std::filesystem::path&);
 void runPhosphorescenceTests(const std::filesystem::path&);
@@ -3378,8 +3430,13 @@ int main(int argc, char** argv)
 			std::cout << "Even-tempered hydrogen UCIS Lyman spectrum passed\n";
 			return 0;
 		}
+		if (argc == 3 && std::string(argv[2]) == "--large-basis") {
+			runLargeBasisTests(sto);
+			return 0;
+		}
 		if (argc == 3 && std::string(argv[2]) == "--structure") {
 			runStructureTests(sto);
+			RunSurfaceParallelTests();
 			runMP2DipoleTests(sto);
 			return 0;
 		}
@@ -3390,6 +3447,10 @@ int main(int argc, char** argv)
 			runVibrationTests(sto);
 			runRotorSpinTests();
 			runRotorModelTests();
+			RunLinearRovibrationalTests();
+			RunInfraredMeasurementTests();
+			RunCO2CollisionTests();
+			RunIsotopicFieldTests();
 			runRadialFitTests();
 			return 0;
 		}
@@ -3402,6 +3463,11 @@ int main(int argc, char** argv)
 		if (argc == 3 && std::string(argv[2]) == "--response") { runResponseTests(sto); return 0; }
 		if (argc == 3 && std::string(argv[2]) == "--polarizability") { runDipoleResponseTests(sto); return 0; }
 		if (argc == 3 && std::string(argv[2]) == "--gaussian") { runGaussianTests(sto); return 0; }
+		if (argc == 3 && std::string(argv[2]) == "--spherical") {
+			RunSphericalTests();
+			RunSphericalDerivativeTests();
+			return 0;
+		}
 		if (argc == 3 && (std::string(argv[2]) == "--mrpt2-reference" || std::string(argv[2]) == "--mrpt2-streamed")) {
 			benchmarkMRPT2(sto, std::string(argv[2]) == "--mrpt2-streamed");
 			return 0;

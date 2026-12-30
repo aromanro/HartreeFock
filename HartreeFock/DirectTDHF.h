@@ -15,6 +15,8 @@ namespace Spectral {
 
         DipoleResponse evaluate(double energyHartree = 0., double dampingHartree = 0.,
             const std::atomic_bool* cancel = nullptr) const;
+        // Three complex diagonals and three right-hand sides per frequency.
+        double frequencyWorkspaceBytes() const { return 6.*sizeof(std::complex<double>)*moments.rows(); }
     private:
         void reduce(Eigen::MatrixXd A, Eigen::MatrixXd B, const Eigen::MatrixXd& dipole,
             const std::atomic_bool* cancel);

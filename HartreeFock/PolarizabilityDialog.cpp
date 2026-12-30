@@ -2,6 +2,7 @@
 #include "HartreeFock.h"
 #include "HartreeFockDoc.h"
 #include "PolarizabilityDialog.h"
+#include "CalculationProgress.h"
 #include "DirectTDHF.h"
 #include "HartreeFockAlgorithm.h"
 #include <cerrno>
@@ -39,7 +40,7 @@ namespace {
         return text;
     }
 
-    CString subject(const Options& o, SpectrumTarget target)
+    CString subject(CHartreeFockDoc& document, const Options& o, SpectrumTarget target)
     {
         if (target == SpectrumTarget::HydrogenET) return L"H (even-tempered)";
         CString name;
@@ -52,6 +53,8 @@ namespace {
         } else name = target == SpectrumTarget::Atom2 ? o.m_atom2 : o.m_atom1;
         name += L"  /  ";
         name += BasisSets::catalog[o.basis].name;
+        if (const auto* selected = document.GetBasis(o))
+            name += o.Spherical(selected->spherical) ? L" (spherical)" : L" (Cartesian)";
         if (o.diffuseLayers) name.AppendFormat(L" + %d diffuse",o.diffuseLayers);
         return name;
     }
@@ -73,7 +76,7 @@ struct PolarizabilitySession {
     CString description;
     bool unrestricted = false;
     std::size_t negative = 0;
-    int quantity = 0, component = 0, index = 0;
+    int quantity = 0, component = 0, index = 0, jobs = 0;
 };
 
 namespace {
@@ -92,7 +95,7 @@ namespace {
         CString freshBond;
         bool plotted = false;
         std::shared_ptr<HartreeFockThread> setup;
-        std::atomic_bool stop{false};
+        std::shared_ptr<CalculationUI::Progress> progress;
         std::future<std::shared_ptr<PolarizabilitySession>> worker;
 
         void add(int id, const wchar_t* label) { SendDlgItemMessage(id,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label)); }
@@ -176,6 +179,8 @@ namespace {
             showTarget(true);
             select(IDC_DP_QUANTITY,saved ? saved->quantity : 0);
             select(IDC_DP_COMPONENT,saved ? saved->component : 0);
+            CalculationUI::fillJobs(*this, IDC_DP_JOBS);
+            if (saved) select(IDC_DP_JOBS,saved->jobs);
             setGrid(saved ? saved->scan.grid : DipoleGrid{});
             if (saved) {
                 present();
@@ -191,7 +196,7 @@ namespace {
             const bool reuse = showingSavedTarget;
             const auto target = static_cast<SpectrumTarget>(selected(IDC_DP_TARGET));
             for (int id : {IDC_DP_SOURCE,IDC_DP_UNIT,IDC_DP_MIN,IDC_DP_MAX,IDC_DP_COUNT,
-                    IDC_DP_DAMPING,IDC_DP_STATIC,IDC_DP_QUANTITY,IDOK}) GetDlgItem(id)->EnableWindow(ready);
+                    IDC_DP_DAMPING,IDC_DP_STATIC,IDC_DP_QUANTITY,IDC_DP_JOBS,IDOK}) GetDlgItem(id)->EnableWindow(ready);
             GetDlgItem(IDC_DP_TARGET)->EnableWindow(ready && !reuse);
             GetDlgItem(IDC_DP_BOND)->EnableWindow(ready && !reuse && target==SpectrumTarget::Molecule);
             GetDlgItem(IDC_DP_COMPONENT)->EnableWindow(ready && selected(IDC_DP_QUANTITY)!=2);
@@ -200,14 +205,16 @@ namespace {
             GetDlgItem(IDC_DP_SAMPLE)->EnableWindow(ready && saved && saved->scan.grid.count>1);
             GetDlgItem(IDC_DP_PREVIOUS)->EnableWindow(ready && saved && saved->index>0);
             GetDlgItem(IDC_DP_NEXT)->EnableWindow(ready && saved && saved->index+1<saved->scan.grid.count);
-            SetDlgItemText(IDCANCEL,ready ? L"Close" : L"Cancel");
+            for (int id : {IDC_DP_EXPORT, IDOK}) GetDlgItem(id)->ShowWindow(ready ? SW_SHOW : SW_HIDE);
+            CalculationUI::showProgress(*this, IDC_DP_PROGRESS, IDC_DP_PROGRESS_DETAILS, !ready);
+            if (!saved) GetDlgItem(IDC_DP_PLOT)->Invalidate(FALSE);
             CString hint;
             if (reuse) {
                 const auto& run = *document.spectrumRun;
-                hint.Format(L"%s  /  %s\r\nUses only the %zu saved transitions.",subject(document.options,run.target).GetString(),
+                hint.Format(L"%s  /  %s\r\nUses only the %zu saved transitions.",subject(document,document.options,run.target).GetString(),
                     savedMethod(run).GetString(),run.spectrum.transitions.size());
             } else {
-                hint = subject(options,target);
+                hint = subject(document,options,target);
                 hint += selected(IDC_DP_SOURCE)==Direct ? L"\r\nSolve at each frequency without computing excited states."
                     : L"\r\nSum over all TDHF excitations. No state or energy cutoff.";
             }
@@ -240,7 +247,7 @@ namespace {
                 lines = std::make_shared<ElectronicSpectrum>(run.spectrum);
                 next->target = run.target;
                 next->bond = run.bondAngstrom;
-                next->description = subject(document.options,run.target);
+                next->description = subject(document,document.options,run.target);
                 if (run.diffuseH) next->description += L" +3 diffuse p";
                 next->description.AppendFormat(L"   /   Saved %s sum, %zu states",savedMethod(run).GetString(),
                     lines->transitions.size());
@@ -252,34 +259,43 @@ namespace {
                     next->bond = input(IDC_DP_BOND,"Enter a finite bond length.");
                     if (next->bond <= 0.) throw std::invalid_argument("Bond length must be positive.");
                 }
-                next->description = subject(options,next->target);
+                next->description = subject(document,options,next->target);
                 next->description += next->source == Direct ? L"   /   Direct TDHF" : L"   /   Full TDHF sum";
                 setup = std::make_shared<HartreeFockThread>(options.ForSpectrum(next->target),&document);
             }
             if (next->target == SpectrumTarget::Molecule)
                 next->description.AppendFormat(L"   /   R = %s A",decimal(next->bond).GetString());
 
-            stop = false;
+            next->jobs = selected(IDC_DP_JOBS);
+            progress = std::make_shared<CalculationUI::Progress>(L"Preparing the dipole response...");
             if (!SetTimer(1,100,nullptr)) throw std::runtime_error("Cannot monitor the calculation.");
             try {
-                worker = std::async(std::launch::async,[next,grid,lines,reference=setup,cancel=&stop] {
+                worker = std::async(std::launch::async,[next,grid,lines,reference=setup,p=progress] {
+                    auto* cancel = &p->stop;
+                    const auto update = [p](const std::string& stage, size_t done, size_t count) {
+                        p->report(stage, done, count);
+                    };
                     if (lines) {
                         next->unrestricted = lines->reference.type == SpectrumReference::Type::UHF;
                         const DipoleSum sum(*lines);
                         next->negative = sum.negativeCount();
-                        next->scan = DipoleScan::calculate(grid,sum,cancel);
+                        next->scan = DipoleScan::calculate(grid,sum,cancel,next->jobs,update);
                     } else {
                         SpectrumRun request;
                         request.target = next->target;
                         request.bondAngstrom = next->bond;
+                        p->report("Solving the Hartree-Fock reference");
                         auto hf = reference->PrepareSpectrumReference(request);
                         if (!hf || *cancel) throw std::runtime_error("Polarizability calculation canceled.");
                         next->unrestricted = ElectronicSpectrum::captureReference(*hf).type == SpectrumReference::Type::UHF;
-                        if (next->source == Direct)
-                            next->scan = DipoleScan::calculate(grid,DirectTDHF(*hf),cancel);
-                        else {
+                        if (next->source == Direct) {
+                            p->report("Preparing the direct TDHF response");
+                            const DirectTDHF solver(*hf);
+                            next->scan = DipoleScan::calculate(grid,solver,cancel,next->jobs,update,solver.frequencyWorkspaceBytes());
+                        } else {
+                            p->report("Computing TDHF excited states");
                             const auto spectrum = HartreeFock::PostHFSpectrum(*hf,HartreeFock::PostHFMethod::TDHF,{});
-                            next->scan = DipoleScan::calculate(grid,DipoleSum(spectrum),cancel);
+                            next->scan = DipoleScan::calculate(grid,DipoleSum(spectrum),cancel,next->jobs,update);
                         }
                     }
                     return next;
@@ -289,17 +305,26 @@ namespace {
                 setup.reset();
                 throw;
             }
-            SetDlgItemText(IDC_DP_STATUS,L"Calculating the dipole response...");
             enable();
+            drawProgress();
+        }
+
+        void drawProgress()
+        {
+            progress->draw(*this, IDC_DP_PROGRESS, IDC_DP_STATUS, IDC_DP_PROGRESS_DETAILS, saved != nullptr);
         }
 
         void poll()
         {
-            if (!worker.valid() || worker.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return;
+            if (!worker.valid()) return;
+            if (worker.wait_for(std::chrono::seconds(0))!=std::future_status::ready) {
+                drawProgress();
+                return;
+            }
             KillTimer(1);
             try {
                 auto result = worker.get();
-                if (!stop) {
+                if (!progress->stop) {
                     result->description += result->unrestricted ? L"   /   UHF" : L"   /   RHF";
                     saved = std::move(result);
                     present();
@@ -312,12 +337,12 @@ namespace {
                     SetDlgItemText(IDC_DP_STATUS,status);
                 }
             } catch (const std::exception& e) {
-                if (!stop) {
+                if (!progress->stop) {
                     SetDlgItemText(IDC_DP_STATUS,L"Calculation failed. Previous results preserved.");
                     AfxMessageBox(CString(e.what()),MB_ICONWARNING);
                 }
             }
-            if (stop) SetDlgItemText(IDC_DP_STATUS,L"Cancelled. Previous results preserved.");
+            if (progress->stop) SetDlgItemText(IDC_DP_STATUS,L"Cancelled. Previous results preserved.");
             setup.reset();
             enable();
         }
@@ -430,9 +455,10 @@ namespace {
         void OnCancel() override
         {
             if (!worker.valid()) return CDialog::OnCancel();
-            stop=true;
+            progress->stop=true;
+            GetDlgItem(IDCANCEL)->EnableWindow(FALSE);
             if (setup) setup->Terminate();
-            SetDlgItemText(IDC_DP_STATUS,L"Cancelling...");
+            drawProgress();
         }
 
         BOOL OnCommand(WPARAM w, LPARAM l) override
@@ -493,6 +519,7 @@ namespace {
                 else {
                     dc->FillSolidRect(rect,RGB(255,255,255));
                     dc->DrawText(saved ? L"Outside chart precision. See the report or CSV." :
+                        worker.valid() ? L"Calculation in progress..." :
                         L"Calculate a dipole response to see the plot",rect,DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 }
                 return TRUE;

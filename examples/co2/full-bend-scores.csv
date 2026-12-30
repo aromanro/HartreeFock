@@ -1,0 +1,6 @@
+model,samples,rms_percent_of_peak
+mp2,45,28.064689
+mp2_tz,45,33.131434
+full,45,27.105397
+diffuse_tz,45,32.947021
+full_cc,45,27.26764

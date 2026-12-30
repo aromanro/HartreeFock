@@ -38,6 +38,7 @@ private:
 	CString m_atom2;
 	int twoAtom1;
 	int basis;
+	int angularBasis;
 	int diffuseLayers;
 	bool validDiffuseLayers = true;
 	double bondAngle;

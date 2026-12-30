@@ -104,7 +104,7 @@ HartreeFock::CISize CISettingsDialog::Preview(PostHFMethod method,
 		if (!source) throw std::invalid_argument("Choose a basis containing the selected atoms.");
 		auto atom = *source;
 		if (o.diffuseLayers) Chemistry::Basis::AddDiffuseLayers(atom, o.diffuseLayers);
-		return static_cast<int>(atom.CountNumberOfContractedGaussians());
+		return static_cast<int>(atom.CountNumberOfContractedGaussians(o.Spherical(basis->spherical)));
 	};
 	if (target)
 	{

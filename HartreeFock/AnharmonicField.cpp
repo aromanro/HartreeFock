@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <map>
+#include <mutex>
 #include <numeric>
 #include <sstream>
 #include <stdexcept>
@@ -90,7 +91,8 @@ namespace {
         // never the electronic wavefunctions of displaced geometries.
         std::map<Point,MatrixXd> cache;
         DerivativeRequest response;
-        SurfaceSpec energyOnly;
+        SurfaceSpec displaced,energyOnly;
+        std::mutex results;
 
         MatrixXd project(const DerivativeResult& result) const
         {
@@ -101,32 +103,31 @@ namespace {
             return sample;
         }
 
-        const MatrixXd& sample(const Point& offsets, bool dipole)
+        void sample(const Point& offsets, bool dipole,const std::atomic_bool* stop)
         {
-            check(cancel);
-            auto& data=cache[offsets];
-            if (data.size()) return data;
+            check(stop);
             const VectorXd delta=unit*axes*Eigen::Map<const Eigen::VectorXi>(offsets.data(),axes.cols()).cast<double>();
             const VectorXd x=eq.center.coordinates+delta;
             try {
                 if (!delta.allFinite() || delta.isZero(0.) || !(x-eq.center.coordinates).isApprox(delta,1.e-7))
                     throw std::runtime_error("Unresolvable displacement in normal coordinates.");
                 if (stats.numerical) {
-                    const auto p=EvaluateSurface(dipole ? s : energyOnly,x,&eq.center,cancel);
+                    const auto p=EvaluateSurface(dipole ? displaced : energyOnly,x,&eq.center,stop);
                     if (dipole && p.dipoleSource!=eq.center.dipoleSource)
                         throw std::runtime_error("Dipole model changed during force field generation.");
-                    data=Vector4d(p.totalHartree,p.dipole.x(),p.dipole.y(),p.dipole.z());
+                    std::lock_guard lock(results);
+                    cache[offsets]=Vector4d(p.totalHartree,p.dipole.x(),p.dipole.y(),p.dipole.z());
                     stats.field.include(p.field);
                     stats.minOverlap=(std::min)(stats.minOverlap,p.stateOverlap);
                     stats.maxResidual=(std::max)(stats.maxResidual,p.residual);
                 } else {
-                    const auto r=DifferentiateTrial(s,x,eq.center,response,cancel);
-                    data=project(r);
+                    const auto r=DifferentiateTrial(displaced,x,eq.center,response,stop);
+                    const auto data=project(r);
+                    std::lock_guard lock(results);
+                    cache[offsets]=data;
                     stats.minOverlap=(std::min)(stats.minOverlap,r.minimumStateOverlap);
                     stats.maxResidual=(std::max)(stats.maxResidual,r.maxResidual);
                 }
-                ++stats.evaluations;
-                return data;
             } catch (const std::exception& e) {
                 std::ostringstream message;
                 message<<"Anharmonic displacement failed";
@@ -140,8 +141,13 @@ namespace {
     public:
         Grid(const SurfaceSpec& spec, const DerivativeResult& center, const MatrixXd& transform,
              AnharmonicField& field, const std::atomic_bool* stop, double step)
-            : s(spec),eq(center),axes(transform),stats(field),cancel(stop),unit(step),energyOnly(spec)
+            : s(spec),eq(center),axes(transform),stats(field),cancel(stop),unit(step),
+              displaced(spec),energyOnly(spec)
         {
+            // Only the outer grid schedules jobs, including for numerical
+            // moments that themselves require multiple independent fields.
+            displaced.jobs=energyOnly.jobs=1;
+            displaced.progress=energyOnly.progress={};
             energyOnly.dipoleMethod=DipoleMethod::Default;
             response.gradient=DerivativeMethod::None;
             response.hessian=response.dipoleJacobian=DerivativeMethod::Analytical;
@@ -159,17 +165,16 @@ namespace {
             } else cache[{}]=project(eq);
         }
 
-        MatrixXd derivative(std::initializer_list<int> indices, int stride)
+        // Use the very same stencil both to identify unique displacements
+        // and to reduce their samples in the original deterministic order.
+        template<class Visit>
+        void stencil(const Point& powers,int stride,Visit visit) const
         {
-            Point offsets{}, powers{};
-            for (int i:indices) ++powers[i];
-            const auto& reference=cache.at({});
-            MatrixXd sum=MatrixXd::Zero(reference.rows(),reference.cols());
+            Point offsets{};
             auto accumulate=[&](auto&& self,int i,double factor)->void {
                 while (i<axes.cols() && !powers[i]) ++i;
                 if (i==axes.cols()) {
-                    // Remove the common electronic energy before summing.
-                    sum+=factor*(sample(offsets,indices.size()<4)-reference);
+                    visit(offsets,factor);
                     return;
                 }
                 for (int k=-2;k<=2;++k) {
@@ -181,6 +186,52 @@ namespace {
                 offsets[i]=0;
             };
             accumulate(accumulate,0,1.);
+        }
+
+        void prepare(bool extrapolate)
+        {
+            // Enumerate all symmetric index combinations of order 2..4
+            // (energy) or 1..2 (response). Union the full and half grids.
+            // If any stencil needs the dipole, evaluate it at this point.
+            std::map<Point,bool> wanted;
+            Point powers{};
+            const int first=stats.numerical ? 2 : 1,last=stats.numerical ? 4 : 2;
+            auto plan=[&](auto&& self,int start,int order)->void {
+                if (order>=first) for (int stride=1;stride<=(extrapolate ? 2 : 1);++stride)
+                    stencil(powers,stride,[&](const Point& offsets,double) {
+                        if (offsets!=Point{}) wanted[offsets]|=order<4;
+                    });
+                if (order==last) return;
+                for (int i=start;i<axes.cols();++i) {
+                    ++powers[i];
+                    self(self,i,order+1);
+                    --powers[i];
+                }
+            };
+            plan(plan,0,0);
+            std::vector<std::pair<Point,bool>> jobs(wanted.begin(),wanted.end());
+            // Schedule costlier correlated moments first to avoid a tail
+            // of field probes after most workers have finished.
+            std::stable_partition(jobs.begin(),jobs.end(),[](const auto& task) { return task.second; });
+            RunSurfaceJobs(s.jobs,jobs.size(),SurfaceJobBytes(s,!stats.numerical),
+                "Anharmonic displacements",s.progress,cancel,
+                [&](std::size_t k,const std::atomic_bool* stop) {
+                    sample(jobs[k].first,jobs[k].second,stop);
+                });
+            stats.evaluations+=jobs.size();
+        }
+
+        MatrixXd derivative(std::initializer_list<int> indices, int stride) const
+        {
+            check(cancel);
+            Point powers{};
+            for (int i:indices) ++powers[i];
+            const auto& reference=cache.at({});
+            MatrixXd sum=MatrixXd::Zero(reference.rows(),reference.cols());
+            stencil(powers,stride,[&](const Point& offsets,double factor) {
+                // Remove the common electronic energy before summing.
+                sum+=factor*(cache.at(offsets)-reference);
+            });
             sum/=std::pow(unit*stride,int(indices.size()));
             if (!sum.allFinite()) throw std::runtime_error("Nonfinite normal-coordinate derivative.");
             return sum;
@@ -268,6 +319,7 @@ AnharmonicField BuildAnharmonicField(const SurfaceSpec& spec, const DerivativeRe
     result.numerical=options.numerical || spec.method.has_value() || spec.scalarCorrection;
     const MatrixXd axes=directions(equilibrium,modes,result);
     Grid grid(spec,equilibrium,axes,result,cancel,options.step/(options.extrapolate ? 2. : 1.));
+    grid.prepare(options.extrapolate);
     generate(grid,options.extrapolate ? 2 : 1,result);
     if (options.extrapolate) {
         AnharmonicField fine;

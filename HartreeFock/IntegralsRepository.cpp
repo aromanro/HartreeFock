@@ -4,6 +4,7 @@
 
 #include "BoysFunctions.h"
 
+#include <cmath>
 #include <limits>
 #include <string>
 #include <sstream>
@@ -13,7 +14,7 @@ namespace GaussianIntegrals {
 
 
 	IntegralsRepository::IntegralsRepository(Systems::Molecule *molecule)
-		: m_Molecule(molecule)
+		: m_Molecule(molecule), highAngularMomentum(molecule && molecule->GetMaxAngularMomentum() >= 3)
 	{
 	}
 
@@ -24,6 +25,7 @@ namespace GaussianIntegrals {
 		electronElectronIntegrals.reset();
 
 		m_Molecule = molecule;
+		highAngularMomentum = molecule && molecule->GetMaxAngularMomentum() >= 3;
 	}
 
 
@@ -195,15 +197,6 @@ namespace GaussianIntegrals {
 		auto it = kineticIntegralsMap.find(params);
 		if (kineticIntegralsMap.end() != it) return it->second.getKinetic(gaussian1.angularMomentum, gaussian2.angularMomentum);
 
-		//auto oit = overlapIntegralsMap.find(params);
-		//assert(oit != overlapIntegralsMap.end());
-		auto oit = momentIntegralsMap.find(params);
-		assert(oit != momentIntegralsMap.end());
-
-		// unfortunately it's not yet calculated
-		GaussianKinetic kinetic(&gaussian1, &gaussian2, &oit->second);
-		auto result = kineticIntegralsMap.insert(std::make_pair(params, kinetic));
-
 		Orbitals::QuantumNumbers::QuantumNumbers maxQN1(0, 0, 0), maxQN2(0, 0, 0);
 
 		// now find out the maximum quantum numbers
@@ -227,8 +220,15 @@ namespace GaussianIntegrals {
 		if (a1) a1->GetMaxQN(gaussian1.alpha, maxQN1);
 		if (a2) a2->GetMaxQN(gaussian2.alpha, maxQN2);
 
-		// calculate the integrals and that's about it
-
+		// A standalone kinetic operator may precede the overlap, or follow
+		// a dipole calculation which cached only unshifted powers.
+		auto& moment = momentIntegralsMap[params];
+		if (moment.matrixX.rows() < maxQN1.l+2 || moment.matrixX.cols() < maxQN2.l+2 ||
+			moment.matrixY.rows() < maxQN1.m+2 || moment.matrixY.cols() < maxQN2.m+2 ||
+			moment.matrixZ.rows() < maxQN1.n+2 || moment.matrixZ.cols() < maxQN2.n+2)
+			moment.Reset(gaussian1.alpha,gaussian2.alpha,gaussian1.center,gaussian2.center,
+				{maxQN1.l+1,maxQN1.m+1,maxQN1.n+1},{maxQN2.l+1,maxQN2.m+1,maxQN2.n+1});
+		auto result = kineticIntegralsMap.try_emplace(params,&gaussian1,&gaussian2,&moment);
 		result.first->second.Reset(gaussian1.alpha, gaussian2.alpha, maxQN1, maxQN2);
 
 		return result.first->second.getKinetic(gaussian1.angularMomentum, gaussian2.angularMomentum);
@@ -366,10 +366,12 @@ namespace GaussianIntegrals {
 		}
 	}
 	
-	double IntegralsRepository::getElectronElectron(const Orbitals::ContractedGaussianOrbital* orbital1, const Orbitals::ContractedGaussianOrbital* orbital2, const Orbitals::ContractedGaussianOrbital* orbital3, const Orbitals::ContractedGaussianOrbital* orbital4)
+	// Input is in the recurrence order established by SwapOrbitals. Both the
+	// scalar API and the packed sweep use the same contraction and recurrences.
+	static void contractQuartet(IntegralsRepository& repository, GaussianTwoElectrons& contracted,
+		const Orbitals::ContractedGaussianOrbital* orbital1, const Orbitals::ContractedGaussianOrbital* orbital2,
+		const Orbitals::ContractedGaussianOrbital* orbital3, const Orbitals::ContractedGaussianOrbital* orbital4)
 	{
-		SwapOrbitals(&orbital1, &orbital2, &orbital3, &orbital4);
-
 		assert(orbital1->angularMomentum >= orbital2->angularMomentum);
 		assert(orbital3->angularMomentum >= orbital4->angularMomentum);
 		assert(orbital1->angularMomentum + orbital2->angularMomentum >= orbital3->angularMomentum + orbital4->angularMomentum);
@@ -381,10 +383,6 @@ namespace GaussianIntegrals {
 
 		const unsigned int maxL12 = L1 + L2;
 		const unsigned int maxL34 = L3 + L4;
-
-		// The packed AO sweep visits each unique quartet once. Release the
-		// horizontal recurrence tensors as soon as its scalar value is stored.
-		GaussianTwoElectrons contracted;
 
 		// set up a zero filled matrix for the range L1 -> L1 + L2 on columns and L3 -> L3 + L4 on rows, the same range as the result from vertical and electron transfer relations
 		contracted.matrixCalc = Eigen::MatrixXd::Zero(Orbitals::QuantumNumbers::QuantumNumbers(0, 0, maxL12).GetTotalCanonicalIndex() - Orbitals::QuantumNumbers::QuantumNumbers(L1, 0, 0).GetTotalCanonicalIndex() + 1ULL, Orbitals::QuantumNumbers::QuantumNumbers(0, 0, maxL34).GetTotalCanonicalIndex() - Orbitals::QuantumNumbers::QuantumNumbers(L3, 0, 0).GetTotalCanonicalIndex() + 1ULL);
@@ -400,7 +398,7 @@ namespace GaussianIntegrals {
 												gaussian1.coefficient * gaussian2.coefficient * gaussian3.coefficient * gaussian4.coefficient;
 
 						bool swapped;
-						const GaussianTwoElectrons& electronsVertical = getElectronElectronVerticalAndTransfer(&gaussian1, &gaussian2, &gaussian3, &gaussian4, swapped);
+						const GaussianTwoElectrons& electronsVertical = repository.getElectronElectronVerticalAndTransfer(&gaussian1, &gaussian2, &gaussian3, &gaussian4, swapped);
 
 						if (swapped)
 						{
@@ -422,7 +420,13 @@ namespace GaussianIntegrals {
 
 		contracted.HorizontalRecursion1(orbital1->center - orbital2->center, orbital1->angularMomentum, orbital2->angularMomentum, orbital3->angularMomentum, orbital4->angularMomentum);
 		contracted.HorizontalRecursion2(orbital3->center - orbital4->center, orbital1->angularMomentum, orbital2->angularMomentum, orbital3->angularMomentum, orbital4->angularMomentum);
+	}
 
+	double IntegralsRepository::getElectronElectron(const Orbitals::ContractedGaussianOrbital* orbital1, const Orbitals::ContractedGaussianOrbital* orbital2, const Orbitals::ContractedGaussianOrbital* orbital3, const Orbitals::ContractedGaussianOrbital* orbital4)
+	{
+		SwapOrbitals(&orbital1, &orbital2, &orbital3, &orbital4);
+		GaussianTwoElectrons contracted;
+		contractQuartet(*this, contracted, orbital1, orbital2, orbital3, orbital4);
 		return contracted.getValue(orbital1->angularMomentum, orbital2->angularMomentum, orbital3->angularMomentum, orbital4->angularMomentum);
 	}
 
@@ -441,10 +445,20 @@ namespace GaussianIntegrals {
 		// the range is (L1 -> L1 + L2, s | L3 -> L3 + L4, s)
 		// if 'swapped', it needs to be turned - by transposing - into:
 		// (L3 -> L3 + L4, s | L1 -> L1 + L2, s)
-		// since we're swapping here only if L1 + L2 == L3 + L4,
-		// the 'swapping' flag only takes care of the lower bounds
-		if (orbital1->angularMomentum + orbital2->angularMomentum == orbital3->angularMomentum + orbital4->angularMomentum &&
-		       (orbital1->ID < orbital3->ID || (orbital1->ID == orbital3->ID && orbital2->ID < orbital4->ID)))
+		// Each electron transfer multiplies previous errors by p/q. With
+		// a tight core s paired with a distant f, p/q can exceed 100000,
+		// losing all precision in three transfers. Reverse such recurrences
+		// even when that requires more transfers. For equal angular momenta
+		// choose the smaller ratio, then break ties with the primitive IDs.
+		const double p = orbital1->alpha + orbital2->alpha;
+		const double q = orbital3->alpha + orbital4->alpha;
+		const auto lab = orbital1->angularMomentum + orbital2->angularMomentum;
+		const auto lcd = orbital3->angularMomentum + orbital4->angularMomentum;
+		const bool byId = orbital1->ID < orbital3->ID || (orbital1->ID == orbital3->ID && orbital2->ID < orbital4->ID);
+		// Preserve the established rounding order for lower-shell bases,
+		// where tiny changes can select different open-shell SCF minima.
+		const bool stabilize = highAngularMomentum && lcd >= 2 && p != q;
+		if (lab == lcd ? (stabilize ? p > q : byId) : (stabilize && p > 8. * q))
 		{
 			std::swap(orbital1, orbital3);
 			std::swap(orbital2, orbital4);
@@ -576,11 +590,158 @@ namespace GaussianIntegrals {
 		electronElectronIntegrals = source.electronElectronIntegrals;
 	}
 
+	namespace {
+		using AO = Orbitals::ContractedGaussianOrbital;
+
+		// One contracted radial function and one angular momentum. An SP shell
+		// becomes two groups. Never assume that the Cartesian components are
+		// stored in canonical order, or that all contractions are identical.
+		struct CartesianShell {
+			struct Component {
+				unsigned int ao, cartesian;
+				double scale;
+			};
+			struct Pure {
+				unsigned int ao;
+				std::vector<Component> terms;
+			};
+			const AO* first;
+			unsigned int angularMomentum, ID;
+			std::vector<Component> components;
+			std::vector<Pure> projected;
+
+			bool matches(const AO& candidate, double& scale) const
+			{
+				const auto& ref = first->gaussianOrbitals;
+				const auto& prim = candidate.gaussianOrbitals;
+				if (candidate.angularMomentum != angularMomentum || !(first->center == candidate.center) ||
+					ref.empty() || ref.size() != prim.size()) return false;
+
+				// For fixed L the Cartesian double-factorial normalization
+				// ratio is independent of the primitive exponent. Check every
+				// primitive before taking that ratio outside the contraction.
+				for (size_t t = 0; t < ref.size(); ++t) {
+					const auto& a = ref[t];
+					const auto& b = prim[t];
+					if (a.alpha != b.alpha || a.coefficient != b.coefficient || !(a.center == b.center) ||
+						a.shellID != b.shellID || a.angularMomentum != angularMomentum ||
+						b.angularMomentum != angularMomentum || !(a.normalizationFactor > 0.)) return false;
+					const double ratio = b.normalizationFactor / a.normalizationFactor;
+					if (!(ratio > 0.) || !std::isfinite(ratio)) return false;
+					if (!t) scale = ratio;
+					else if (std::abs(ratio - scale) > 8. * std::numeric_limits<double>::epsilon() * scale)
+						return false;
+				}
+				return true;
+			}
+		};
+
+		std::vector<CartesianShell> cartesianShells(const Systems::Molecule& molecule)
+		{
+			std::vector<CartesianShell> groups;
+			unsigned int index = 0;
+			for (const auto& atom : molecule.atoms)
+				for (const auto& shell : atom.shells) {
+					const size_t start = groups.size();
+					for (const auto& orbital : shell.basisFunctions) {
+						double scale = 1.;
+						if (groups.size() == start || !groups.back().matches(orbital, scale)) {
+							groups.push_back({ &orbital, orbital.angularMomentum.AngularMomentum(), orbital.ID, {}, {} });
+							scale = 1.;
+						}
+						groups.back().components.push_back({ index++, orbital.angularMomentum.GetCanonicalIndex(), scale });
+					}
+				}
+			if (molecule.spherical) {
+				// Fold component normalization into the sparse shell transform.
+				// No Cartesian four-index table is allocated in spherical mode.
+				const auto t = molecule.CartesianTransform();
+				unsigned int column = 0;
+				for (auto& g : groups) {
+					if (g.components.size() != g.first->angularMomentum.NumOrbitals())
+						throw std::invalid_argument("Inconsistent spherical shell primitives.");
+					for (unsigned m = 0; m <= 2*g.angularMomentum; ++m, ++column) {
+						auto& target = g.projected.emplace_back(CartesianShell::Pure{column,{}});
+						for (auto term : g.components) {
+							term.scale *= t(term.ao,column);
+							if (term.scale != 0.) target.terms.push_back(term);
+						}
+						if (target.terms.empty()) throw std::invalid_argument("Missing spherical component.");
+					}
+				}
+			}
+			return groups;
+		}
+	}
+
 	void IntegralsRepository::CalculateElectronElectronIntegrals(const std::atomic_bool* cancel)
 	{
 		electronElectronIntegrals.reset();
 		if (cancel && *cancel) return;
-		electronElectronIntegrals = std::make_shared<std::valarray<double>>(packedIntegralCount(m_Molecule->CountNumberOfContractedGaussians()));
+		const auto n = m_Molecule->CountNumberOfContractedGaussians();
+		auto table = std::make_shared<std::valarray<double>>(packedIntegralCount(n));
+
+		// For large bases with f or higher shells, one recurrence produces
+		// thousands of Cartesian integrals. Visit unordered pairs of unordered
+		// shells, then pack the components using their original AO indices.
+		if (m_Molecule->spherical || (n >= 80 && m_Molecule->GetMaxAngularMomentum() >= 3)) {
+			const auto shells = cartesianShells(*m_Molecule);
+			for (size_t i = 0; i < shells.size(); ++i) {
+				for (size_t j = 0; j <= i; ++j)
+					for (size_t k = 0; k <= i; ++k)
+						for (size_t l = 0; l <= (k == i ? j : k); ++l) {
+							if (cancel && *cancel) {
+								ClearElectronElectronIntermediaries();
+								boysFunctions.clear();
+								return;
+							}
+							const auto *a = &shells[i], *b = &shells[j], *c = &shells[k], *d = &shells[l];
+							SwapOrbitals(&a, &b, &c, &d);
+							GaussianTwoElectrons block;
+							contractQuartet(*this, block, a->first, b->first, c->first, d->first);
+							ClearElectronElectronIntermediaries();
+							if (m_Molecule->spherical) {
+								for (const auto& p : a->projected)
+									for (const auto& q : b->projected) {
+										if (a == b && p.ao < q.ao) continue;
+										const auto pq = GetTwoIndex(p.ao, q.ao);
+										for (const auto& r : c->projected)
+											for (const auto& s : d->projected) {
+												if (c == d && r.ao < s.ao) continue;
+												const auto rs = GetTwoIndex(r.ao, s.ao);
+												if (a == c && b == d && pq < rs) continue;
+												double value = 0.;
+												for (const auto& x : p.terms) for (const auto& y : q.terms)
+													for (const auto& z : r.terms) for (const auto& w : s.terms)
+														value += block.tensor4Calc(x.cartesian, y.cartesian, z.cartesian, w.cartesian)
+															* (x.scale * y.scale * z.scale * w.scale);
+												(*table)[GetTwoIndex(pq, rs)] = value;
+											}
+									}
+								continue;
+							}
+							for (const auto& x : a->components)
+								for (const auto& y : b->components) {
+									if (a == b && x.ao < y.ao) continue;
+									const auto xy = GetTwoIndex(x.ao, y.ao);
+									for (const auto& z : c->components)
+										for (const auto& w : d->components) {
+											if (c == d && z.ao < w.ao) continue;
+											const auto zw = GetTwoIndex(z.ao, w.ao);
+											if (a == c && b == d && xy < zw) continue;
+											const double value = block.tensor4Calc(x.cartesian, y.cartesian, z.cartesian, w.cartesian);
+											(*table)[GetTwoIndex(xy, zw)] = value * (x.scale * y.scale * z.scale * w.scale);
+										}
+								}
+						}
+				boysFunctions.clear();
+			}
+			// Publish only a fully populated table, including on cancellation.
+			if (!cancel || !*cancel) electronElectronIntegrals = std::move(table);
+			return;
+		}
+
+		electronElectronIntegrals = std::move(table);
 
 		int i = 0;
 		for (const auto& atom1 : m_Molecule->atoms)

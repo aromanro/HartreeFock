@@ -1,4 +1,6 @@
 #include "HFDerivatives.h"
+#include "MP2DipoleDetail.h"
+#include <Eigen/Cholesky>
 #include "GaussianDerivatives.h"
 #include "RestrictedHartreeFock.h"
 #include "UnrestrictedHartreeFock.h"
@@ -130,7 +132,6 @@ namespace {
                 throw std::invalid_argument("Expected a normalized RHF CIS root");
             T=s.occ*X*s.virt.transpose();
             D=s.virt*(X.transpose()*X)*s.virt.transpose()-s.occ*(X*X.transpose())*s.occ.transpose();
-            MT=M::Zero(r.n,r.n);
             explicitPart=V::Zero(r.d);
         }
     };
@@ -142,16 +143,18 @@ namespace {
             if (m->rows()!=n || m->cols()!=n || !m->allFinite() || !m->isApprox(m->transpose(),1.e-10))
                 throw std::invalid_argument("Invalid AO position matrix");
         // S and h alone cannot detect a common shift of all nuclei.
-        // Every Cartesian AO is centered on its own first moment.
+        // Every AO of definite parity, Cartesian or spherical, has its first
+        // moment at its own center.
         int i=0;
-        for (const auto& atom:r.mol.atoms) for (const auto& shell:atom.shells)
-            for (const auto& ao:shell.basisFunctions) {
-                const Eigen::Vector3d center(ao.center.X,ao.center.Y,ao.center.Z);
+        for (const auto& atom:r.mol.atoms) {
+            const Eigen::Vector3d center(atom.position.X,atom.position.Y,atom.position.Z);
+            const int end=i+atom.CountNumberOfContractedGaussians(r.mol.spherical);
+            for (;i<end;++i) {
                 const Eigen::Vector3d cached(moments.matrix(i,i),moments.matrixY(i,i),moments.matrixZ(i,i));
                 if (!((cached-center*r.hf.GetOverlapMatrix().matrix(i,i)).norm()<1.e-9*(1.+cached.norm())))
                     throw std::invalid_argument("AO position matrices no longer match the nuclear frame");
-                ++i;
             }
+        }
     }
 
     struct Explicit {
@@ -160,7 +163,7 @@ namespace {
         std::array<Matrices,2> F;
         explicit Explicit(const Reference& r,bool second,bool dipole,Excitation* cis) {
             Deriv::BasisDerivatives kernel(r.mol);
-            const int n=r.n,d=r.d;
+            const int n=r.mol.CartesianCount(),d=r.d;
             const bool response=second || dipole || cis;
             const auto nn=kernel.repulsion(second);
             auto& parts=out.gradientParts;
@@ -181,18 +184,31 @@ namespace {
                 for(int a=0;a<d/3;++a)
                     out.dipoleJacobian.block<3,3>(0,3*a).diagonal().setConstant(r.mol.atoms[a].Z);
             }
+            // T maps working coefficients to Cartesian coefficients and is
+            // independent of nuclear coordinates. Expand densities once so
+            // that each derivative quartet is still evaluated only once.
+            const bool spherical=r.mol.spherical;
+            const M transform=spherical ? r.mol.CartesianTransform() : M{};
+            const auto expand=[&](const M& p) -> M {
+                if (!spherical) return p;
+                return transform*p*transform.transpose();
+            };
+            const auto project=[&](M& a) {
+                if (spherical) a=(transform.transpose()*a*transform).eval();
+            };
+            const M P=expand(r.P),W=expand(r.W);
+            const SpinPair spinP{expand(r.channel[0].P),expand(r.channel[1].P)};
+            const M transition=cis ? expand(cis->T) : M{};
+            if (cis) cis->MT.setZero(n,n);
+            M overlap(n,n),core(n,n);
             for(int i=0;i<n;++i) {
                 check(r.hf);
                 for(int j=0;j<=i;++j) {
                     const auto pair=kernel.pair(i,j,second);
-                    // The solver holds a pointer to a mutable molecule. A
-                    // subsequent geometry change invalidates its cached AOs.
-                    const double h=r.hf.h(i,j), ov=r.hf.GetOverlapMatrix().matrix(i,j);
-                    if (!(std::abs(pair.overlap.value-ov)<1.e-9*(1.+std::abs(ov)) &&
-                          std::abs(pair.core.value-h)<1.e-8*(1.+std::abs(h))))
-                        throw std::invalid_argument("Geometry or basis changed since the HF calculation");
+                    overlap(i,j)=overlap(j,i)=pair.overlap.value;
+                    core(i,j)=core(j,i)=pair.core.value;
                     const double scale=i==j ? 1. : 2.;
-                    const double p=scale*r.P(i,j),w=scale*r.W(i,j);
+                    const double p=scale*P(i,j),w=scale*W(i,j);
                     parts.core+=p*pair.core.first;
                     parts.pulay-=w*pair.overlap.first;
                     if(second) out.hessian+=p*pair.core.second-w*pair.overlap.second;
@@ -203,6 +219,16 @@ namespace {
                     }
                 }
             }
+            // A geometry change invalidates the cached integrals. Compare
+            // against them in the same angular basis used for SCF.
+            project(overlap);
+            project(core);
+            const auto matches=[](const M& a,const M& cached,double tolerance) {
+                return ((a-cached).array().abs()<tolerance*(1.+cached.array().abs())).all();
+            };
+            if (!matches(overlap,r.hf.GetOverlapMatrix().matrix,1.e-9) ||
+                !matches(core,r.hf.h,1.e-8))
+                throw std::invalid_argument("Geometry or basis changed since the HF calculation");
             // Stream each unique quartet once, expanding only its distinct
             // permutations into the energy and derivative Fock contractions.
             for(int u=0;u<n;++u) for(int v=0;v<=u;++v) {
@@ -211,17 +237,17 @@ namespace {
                     const auto g=kernel.eri(u,v,w,z,second);
                     double coeff=0., xc=0.;
                     auto term=[&](int i,int j,int k,int l) {
-                        coeff+=r.P(i,j)*r.P(k,l);
+                        coeff+=P(i,j)*P(k,l);
                         for(int s=0;s<2;++s) {
-                            const auto& p=r.channel[s].P;
+                            const auto& p=spinP[s];
                             coeff-=p(i,l)*p(k,j);
                             if(response) for(int x=0;x<d;++x) {
-                                F[s][x](i,j)+=r.P(k,l)*g.first[x];
+                                F[s][x](i,j)+=P(k,l)*g.first[x];
                                 F[s][x](i,l)-=p(k,j)*g.first[x];
                             }
                         }
                         if(cis) {
-                            const auto& t=cis->T;
+                            const auto& t=transition;
                             xc+=2*t(i,j)*t(k,l)-t(i,k)*t(j,l);
                             cis->MT(i,j)+=2*g.value*t(k,l);
                             cis->MT(i,k)-=g.value*t(j,l);
@@ -240,6 +266,9 @@ namespace {
                     if(cis) cis->explicitPart+=xc*g.first;
                 }
             }
+            for (auto& s:S) project(s);
+            for (auto& channel:F) for (auto& f:channel) project(f);
+            if (cis) project(cis->MT);
             out.gradient=parts.core+parts.eri+parts.pulay+parts.nuclear;
         }
     };
@@ -296,18 +325,54 @@ namespace {
         return result;
     }
 
+    // Closed-shell A+B in the occupied-virtual ordering used by Spin::init.
+    // The AO implementation builds a full Coulomb and exchange matrix for
+    // every column. For a grid of MP2 dipoles, a single MO transform per
+    // response matrix is substantially cheaper. Keep the low-memory path
+    // for other references and for CIS excitation derivatives.
+    M restrictedResponse(const RestrictedHartreeFock& hf,const Spin& channel)
+    {
+        std::vector<int> occ,virt;
+        for (int p=0;p<hf.numberOfOrbitals;++p)
+            (p<int(hf.occupied.size()) && hf.occupied[p] ? occ : virt).push_back(p);
+        GaussianIntegrals::MolecularOrbitalsIntegralsRepository mo(hf.integralsRepository);
+        const auto eri=[&](int p,int q,int r,int s) { return mo.getElectronElectron(p,q,r,s,hf.C); };
+        M result(channel.size(),channel.size());
+        int col=0;
+        for (int j:occ) for (int b:virt) {
+            check(hf);
+            int row=0;
+            for (int i:occ) for (int a:virt)
+                result(row++,col)=4.*eri(a,i,b,j)-eri(a,b,i,j)-eri(a,j,b,i);
+            result(col,col)+=hf.eigenvals[b]-hf.eigenvals[j];
+            ++col;
+        }
+        return result;
+    }
+
+    void checkResponse(const M& A)
+    {
+        if(!A.allFinite() || (A-A.transpose()).norm()>1.e-7*(1.+A.norm()))
+            throw std::runtime_error("Asymmetric orbital response matrix");
+    }
+
     M responseMatrix(const Reference& r,const Excitation* cis,V& source)
     {
         const int size=r.size();
-        M A(size,size);
-        source.resize(size);
-        for(int i=0;i<size;++i) {
-            const auto column=differentiateOrbitals(r,V::Unit(size,i),cis);
-            A.col(i)=column.residual;
-            source[i]=column.excitation;
+        M A;
+        const double pairs=.5*r.n*(r.n+1.);
+        source.setZero(size);
+        if (r.restricted && !cis && sizeof(double)*(1.5*pairs*pairs+double(size)*size)<1024.*1024*1024) {
+            A=restrictedResponse(static_cast<const RestrictedHartreeFock&>(r.hf),r.channel[0]);
+        } else {
+            A.resize(size,size);
+            for(int i=0;i<size;++i) {
+                const auto column=differentiateOrbitals(r,V::Unit(size,i),cis);
+                A.col(i)=column.residual;
+                source[i]=column.excitation;
+            }
         }
-        if(!A.allFinite() || (A-A.transpose()).norm()>1.e-7*(1.+A.norm()))
-            throw std::runtime_error("Asymmetric orbital response matrix");
+        checkResponse(A);
         return A;
     }
 
@@ -418,6 +483,11 @@ Eigen::MatrixXd RHFResponseMatrix(const RestrictedHartreeFock& hf) {
 
 Eigen::Vector3d RelaxedDipole(const HartreeFockAlgorithm& hf,
                              const SpinPair& densityAO,const SpinPair& gradientVO) {
+    return MP2DipoleDetail::relax(hf,densityAO,gradientVO,{});
+}
+
+Eigen::Vector3d MP2DipoleDetail::relax(const HartreeFockAlgorithm& hf,
+                             const SpinPair& densityAO,const SpinPair& gradientVO,M A) {
     validate(hf);
     Reference r(hf,true);
     validateMoments(r);
@@ -445,11 +515,28 @@ Eigen::Vector3d RelaxedDipole(const HartreeFockAlgorithm& hf,
     // For a field perturbation the explicit HF residual is Cv^T r Co.
     M correction=densityAO[0]+densityAO[1];
     if (!source.isZero(0.)) {
-        V unused;
-        M A=responseMatrix(r,nullptr,unused);
+        const bool prepared=A.size()!=0;
+        if (prepared) {
+            if (!r.restricted || A.rows()!=r.size() || A.cols()!=r.size())
+                throw std::invalid_argument("Invalid restricted MP2 response matrix");
+            checkResponse(A);
+        } else {
+            V unused;
+            A=responseMatrix(r,nullptr,unused);
+        }
         A.transposeInPlace();
         double residual=0.;
-        const M z=solveResponse(A,-source,residual);
+        M z;
+        if (prepared) {
+            // A stable restricted determinant has a positive definite real
+            // orbital Hessian. Verify against the full, unsymmetrized matrix.
+            Eigen::LLT<M> solver(A);
+            if (solver.info()==Eigen::Success && solver.rcond()>=1.e-11) {
+                z=solver.solve(-source);
+                if (!((A*z+source).norm()<1.e-8*(1.+source.norm()))) z.resize(0,0);
+            }
+        }
+        if (!z.size()) z=solveResponse(A,-source,residual);
         for (int s=0;s<r.spins();++s) {
             const auto& a=r.channel[s];
             if (!a.size()) continue;
@@ -482,7 +569,7 @@ HFDerivatives AnalyticalHF(const HartreeFockAlgorithm& hf,bool second,bool dipol
 Eigen::VectorXd AnalyticalCIS(const RestrictedHartreeFock& hf,const CISGeometry& state) {
     validate(hf);
     const auto& mol=*hf.integralsRepository.getMolecule();
-    if (state.molecule.atoms.size()!=mol.atoms.size() ||
+    if (state.molecule.atoms.size()!=mol.atoms.size() || state.molecule.spherical!=mol.spherical ||
         state.molecule.alphaElectrons!=mol.alphaElectrons || state.molecule.betaElectrons!=mol.betaElectrons)
         throw std::invalid_argument("CIS gradient needs the matching molecule");
     for (size_t i=0;i<mol.atoms.size();++i)

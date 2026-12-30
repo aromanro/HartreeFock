@@ -44,7 +44,14 @@ HartreeFock/x64/Debug/HartreeFock.vcxproj.FileListAbsolute.txt
 # Basis data copied next to the Visual Studio executable
 /x64/*/*.nw
 /x64/*/sto?g.txt
+/x64/*/HartreeFock.map
+/x64/*/HartreeFockNumerics.lib
 /Debug/*.nw
 /Debug/sto?g.txt
 /Release/*.nw
 /Release/sto?g.txt
+
+# Reference CO2 fields copied beside the desktop executable
+/x64/*/examples/co2/spherical/*.field
+/Debug/examples/co2/spherical/*.field
+/Release/examples/co2/spherical/*.field

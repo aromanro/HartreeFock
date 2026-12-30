@@ -1,10 +1,12 @@
 #include "MP2Dipole.h"
+#include "MP2DipoleDetail.h"
 #include "EnergySurface.h"
 #include "RestrictedHartreeFock.h"
 #include "UnrestrictedHartreeFock.h"
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
+#include <type_traits>
 
 namespace {
     using namespace HartreeFock;
@@ -57,6 +59,14 @@ namespace {
         const Eigen::Vector3d muHF(reference.X,reference.Y,reference.Z);
         if (!((mu-muHF).norm()>1.e-5 && hf.GetMP2Energy()<0.))
             throw std::runtime_error("Missing MP2 correlation correction to permanent dipole");
+        if constexpr (std::is_same_v<HF,RestrictedHartreeFock>) {
+            // These small references use the spin-orbital algorithm above.
+            // Repeat with the closed-shell contraction and its own A+B.
+            const double energy=hf.GetMP2Energy();
+            const auto selective=MP2DipoleDetail::selectiveDipole(hf);
+            if (!((selective-mu).norm()<1.e-10 && std::abs(hf.GetMP2Energy()-energy)<1.e-11))
+                throw std::runtime_error("Selective RHF MP2 dipole or energy disagrees with spin orbitals");
+        }
 
         // Independently reoptimize every field point and difference the
         // total MP2 energy, including the nuclear coupling to the field.
@@ -111,6 +121,9 @@ void runMP2DipoleTests(const std::filesystem::path& sto)
     ion.atoms={*basis.FindAtomByZ(1),*basis.FindAtomByZ(1),*basis.FindAtomByZ(8)};
     ion.atoms[0].SetPosition({.15,1.33,-1.23});
     ion.atoms[1].SetPosition({.24,-1.5,-1.1});
+    auto neutral=ion;
+    neutral.Init();
+    compareFields<RestrictedHartreeFock>(neutral,false);
     ion.alphaElectrons=5;
     ion.betaElectrons=4;
     ion.Init();

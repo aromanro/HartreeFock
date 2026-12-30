@@ -46,6 +46,14 @@ public:
 	bool twoAtom1;
 
 	int basis; // Index in BasisSets::catalog
+	// Persisted indices match both angular basis selectors.
+	enum class AngularBasis { FromFile, Spherical, Cartesian };
+	AngularBasis angularBasis = AngularBasis::FromFile;
+	static bool Spherical(AngularBasis mode, bool fileDefault)
+	{
+		return mode == AngularBasis::FromFile ? fileDefault : mode == AngularBasis::Spherical;
+	}
+	bool Spherical(bool fileDefault) const { return Spherical(angularBasis, fileDefault); }
 	int diffuseLayers = 0; // Additional layers beyond those in the selected file
 	double bondAngle;
 

@@ -48,7 +48,7 @@ namespace Systems {
 			SetCenterForShells();
 		}
 
-		unsigned int CountNumberOfContractedGaussians() const;
+		unsigned int CountNumberOfContractedGaussians(bool spherical = false) const;
 		unsigned int CountNumberOfGaussians() const;
 
 		void GetMaxQN(double alpha, Orbitals::QuantumNumbers::QuantumNumbers& maxQN) const
@@ -62,7 +62,7 @@ namespace Systems {
 						{
 							maxQN.l = std::max(maxQN.l, orbital.angularMomentum.l);
 							maxQN.m = std::max(maxQN.m, orbital.angularMomentum.m);
-							maxQN.n = std::max(maxQN.m, orbital.angularMomentum.n);
+							maxQN.n = std::max(maxQN.n, orbital.angularMomentum.n);
 						}
 		}
 

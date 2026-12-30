@@ -20,8 +20,9 @@ namespace Matrices {
 	{
 		if (integralsRepository)
 		{
-			nrBasis = integralsRepository->getMolecule()->CountNumberOfContractedGaussians();
-			matrix = Eigen::MatrixXd::Zero(nrBasis, nrBasis);
+			nrBasis = integralsRepository->getMolecule()->CartesianCount();
+			const auto n = integralsRepository->getMolecule()->CountNumberOfContractedGaussians();
+			matrix.setZero(n,n);
 		}
 	}
 
@@ -34,6 +35,7 @@ namespace Matrices {
 	void OverlapMatrix::Calculate()
 	{
 		const Systems::Molecule* molecule = integralsRepository->getMolecule();
+		matrix.setZero(nrBasis, nrBasis);
 
 		int i = 0;
 		for (const auto& atom1 : molecule->atoms)
@@ -56,11 +58,16 @@ namespace Matrices {
 							}
 					++i;
 				}
+		if (molecule->spherical) {
+			const auto t = molecule->CartesianTransform();
+			matrix = (t.transpose() * matrix * t).eval();
+		}
 	}
 
 	void MomentMatrix::Calculate()
 	{
 		const Systems::Molecule* molecule = integralsRepository->getMolecule();
+		matrix.setZero(nrBasis, nrBasis);
 		
 		matrixY = Eigen::MatrixXd::Zero(nrBasis, nrBasis);
 		matrixZ = Eigen::MatrixXd::Zero(nrBasis, nrBasis);
@@ -93,12 +100,19 @@ namespace Matrices {
 							}
 					++i;
 				}
+		if (molecule->spherical) {
+			const auto t = molecule->CartesianTransform();
+			matrix = (t.transpose() * matrix * t).eval();
+			matrixY = (t.transpose() * matrixY * t).eval();
+			matrixZ = (t.transpose() * matrixZ * t).eval();
+		}
 	}
 
 
 	void KineticMatrix::Calculate()
 	{
 		const Systems::Molecule* molecule = integralsRepository->getMolecule();
+		matrix.setZero(nrBasis, nrBasis);
 
 		int i = 0;
 		for (const auto& atom1 : molecule->atoms)
@@ -121,6 +135,10 @@ namespace Matrices {
 							}
 					++i;
 				}
+		if (molecule->spherical) {
+			const auto t = molecule->CartesianTransform();
+			matrix = (t.transpose() * matrix * t).eval();
+		}
 	}
 
 
@@ -128,6 +146,7 @@ namespace Matrices {
 	void NuclearMatrix::Calculate()
 	{
 		const Systems::Molecule* molecule = integralsRepository->getMolecule();
+		matrix.setZero(nrBasis, nrBasis);
 
 		int i = 0;
 		for (const auto& atom1 : molecule->atoms)
@@ -152,6 +171,10 @@ namespace Matrices {
 							}
 					++i;
 				}
+		if (molecule->spherical) {
+			const auto t = molecule->CartesianTransform();
+			matrix = (t.transpose() * matrix * t).eval();
+		}
 	}
 }
 

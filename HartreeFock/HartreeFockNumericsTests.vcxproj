@@ -56,10 +56,17 @@
   <ItemGroup>
     <ClCompile Include="GaussianDerivativeTests.cpp" />
     <ClCompile Include="HFDerivativeTests.cpp" />
+    <ClCompile Include="SphericalTests.cpp" />
+    <ClCompile Include="SphericalDerivativeTests.cpp" />
+    <ClCompile Include="SurfaceParallelTests.cpp" />
     <ClCompile Include="RelativityTests.cpp" />
     <ClCompile Include="VibrationTests.cpp" />
     <ClCompile Include="RotorSpinTests.cpp" />
     <ClCompile Include="RotorModelTests.cpp" />
+    <ClCompile Include="LinearRovibrationalTests.cpp" />
+    <ClCompile Include="InfraredMeasurementTests.cpp" />
+    <ClCompile Include="CO2CollisionTests.cpp" />
+    <ClCompile Include="IsotopicFieldTests.cpp" />
     <ClCompile Include="RadialFitTests.cpp" />
     <ClCompile Include="AnharmonicTests.cpp" />
     <ClCompile Include="AnharmonicFieldTests.cpp" />

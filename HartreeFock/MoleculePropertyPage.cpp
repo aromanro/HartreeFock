@@ -34,6 +34,7 @@ MoleculePropertyPage::MoleculePropertyPage()
 	twoAtom1 = (theApp.options.twoAtom1 ? BST_CHECKED : BST_UNCHECKED);
 
 	basis = theApp.options.basis;
+	angularBasis = static_cast<int>(theApp.options.angularBasis);
 	diffuseLayers = theApp.options.diffuseLayers;
 	bondAngle = theApp.options.bondAngle;
 
@@ -47,6 +48,7 @@ MoleculePropertyPage::MoleculePropertyPage()
 
 BEGIN_MESSAGE_MAP(MoleculePropertyPage, CMFCPropertyPage)
 	ON_CBN_SELCHANGE(IDC_BASIS_SET, &MoleculePropertyPage::OnBasisChanged)
+	ON_CBN_SELCHANGE(IDC_ANGULAR_BASIS, &MoleculePropertyPage::OnBasisChanged)
 	ON_CBN_SELCHANGE(IDC_DIFFUSE_LAYERS, &MoleculePropertyPage::OnDiffuseLayersChanged)
 	ON_CBN_SELCHANGE(IDC_COMBO1, &MoleculePropertyPage::OnMoleculeChanged)
 	ON_CBN_SELCHANGE(IDC_COMBO2, &MoleculePropertyPage::OnMoleculeChanged)
@@ -76,6 +78,7 @@ void MoleculePropertyPage::ApplyValues()
 	theApp.options.twoAtom1 = twoAtom1 == BST_CHECKED;
 
 	theApp.options.basis = basis;
+	theApp.options.angularBasis = static_cast<Options::AngularBasis>(angularBasis);
 	theApp.options.diffuseLayers = diffuseLayers;
 	theApp.options.bondAngle = bondAngle;
 
@@ -100,6 +103,9 @@ BOOL MoleculePropertyPage::OnInitDialog()
 	minBondEdit.allowNegative = false;
 	maxBondEdit.allowNegative = false;
 
+	for (const auto label : { L"Basis file", L"Spherical", L"Cartesian" })
+		SendDlgItemMessage(IDC_ANGULAR_BASIS, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+	SendDlgItemMessage(IDC_ANGULAR_BASIS, CB_SETCURSEL, angularBasis);
 	for (int n = 0; n <= Chemistry::Basis::maxDiffuseLayers; ++n)
 	{
 		CString label = L"Off";
@@ -144,6 +150,7 @@ void MoleculePropertyPage::DoDataExchange(CDataExchange* pDX)
 
 	DDX_Check(pDX, IDC_CHECK1, twoAtom1);
 	DDX_CBIndex(pDX, IDC_DIFFUSE_LAYERS, diffuseLayers);
+	DDX_CBIndex(pDX, IDC_ANGULAR_BASIS, angularBasis);
 	if (pDX->m_bSaveAndValidate && !UpdateBasisInfo())
 	{
 		CString message;
@@ -168,6 +175,7 @@ void MoleculePropertyPage::DoDataExchange(CDataExchange* pDX)
 
 void MoleculePropertyPage::OnBasisChanged()
 {
+	angularBasis = static_cast<int>(SendDlgItemMessage(IDC_ANGULAR_BASIS, CB_GETCURSEL));
 	UpdateBasisInfo();
 	SetModified();
 }
@@ -248,8 +256,9 @@ bool MoleculePropertyPage::UpdateBasisInfo()
 		const auto& first = *atom1;
 		const auto& second = *atom2;
 		const unsigned copies = twoAtom1 == BST_CHECKED ? 2 : 1;
-		unsigned count = copies * first.CountNumberOfContractedGaussians() +
-			second.CountNumberOfContractedGaussians();
+		const bool spherical = Options::Spherical(static_cast<Options::AngularBasis>(angularBasis), selectedBasis->spherical);
+		unsigned count = copies * first.CountNumberOfContractedGaussians(spherical) +
+			second.CountNumberOfContractedGaussians(spherical);
 		if (!diffuseLayers)
 			diffuseInfo = L"Add diffuse shells for spectra and bond scans.";
 		else
@@ -257,8 +266,10 @@ bool MoleculePropertyPage::UpdateBasisInfo()
 			try
 			{
 				// Preview the same extrapolation as the worker, without modifying the catalog.
-				auto added = [this](Systems::AtomWithShells atom) {
-					return Chemistry::Basis::AddDiffuseLayers(atom, diffuseLayers);
+				auto added = [this, spherical](Systems::AtomWithShells atom) {
+					const auto before = atom.CountNumberOfContractedGaussians(spherical);
+					Chemistry::Basis::AddDiffuseLayers(atom, diffuseLayers);
+					return atom.CountNumberOfContractedGaussians(spherical) - before;
 				};
 				const auto a = added(first), b = z1 == z2 ? a : added(second);
 				count += copies * a + b;
@@ -280,7 +291,7 @@ bool MoleculePropertyPage::UpdateBasisInfo()
 				diffuseInfo = CString(e.what());
 			}
 		}
-		info.Format(L"%u Cartesian basis functions", count);
+		info.Format(L"%u %s functions", count, spherical ? L"spherical" : L"Cartesian");
 
 		// The restricted response solver allocates a dense (2N)^4 tensor
 		// before applying state limits. Integral caches require additional memory.

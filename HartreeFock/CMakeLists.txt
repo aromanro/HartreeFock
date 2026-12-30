@@ -26,6 +26,12 @@ add_library(hartreefock_numerics STATIC
   Vibrations.cpp
   AnharmonicField.cpp
   Anharmonic.cpp
+  LinearRovibrational.cpp
+  InfraredMeasurement.cpp
+  CO2Collisions.cpp
+  InfraredPoles.cpp
+  SurfaceJobs.cpp
+  IsotopicField.cpp
   Vibronic.cpp
   RadialDVR.cpp
   Relaxation.cpp
@@ -131,6 +137,9 @@ if(BUILD_TESTING)
     MRPT2Tests.cpp
     GaussianDerivativeTests.cpp
     HFDerivativeTests.cpp
+    SphericalTests.cpp
+    SphericalDerivativeTests.cpp
+    SurfaceParallelTests.cpp
     StructureTests.cpp
     Tests.cpp
     MP2DipoleTests.cpp
@@ -138,6 +147,10 @@ if(BUILD_TESTING)
     VibrationTests.cpp
     RotorSpinTests.cpp
     RotorModelTests.cpp
+    LinearRovibrationalTests.cpp
+    InfraredMeasurementTests.cpp
+    CO2CollisionTests.cpp
+    IsotopicFieldTests.cpp
     RadialFitTests.cpp
     AnharmonicTests.cpp
     AnharmonicFieldTests.cpp
@@ -149,7 +162,7 @@ if(BUILD_TESTING)
   target_link_libraries(hartreefock_boundary_tests PRIVATE HartreeFock::Numerics)
   add_test(NAME hartreefock_polarizability
     COMMAND hartreefock_boundary_tests "${CMAKE_CURRENT_SOURCE_DIR}/sto3g.txt" --polarizability)
-  foreach(group IN ITEMS gaussian response structure soc vibrations anharmonic emission properties phosphorescence)
+  foreach(group IN ITEMS gaussian spherical response structure large-basis soc vibrations anharmonic emission properties phosphorescence)
     add_test(NAME hartreefock_${group}
       COMMAND hartreefock_boundary_tests "${CMAKE_CURRENT_SOURCE_DIR}/sto3g.txt" --${group})
     set_tests_properties(hartreefock_${group} PROPERTIES LABELS phase5)

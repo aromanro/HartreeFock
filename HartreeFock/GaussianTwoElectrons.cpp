@@ -156,8 +156,9 @@ namespace GaussianIntegrals {
 			const unsigned int prevIndexQN2 = prevQN2.GetTotalCanonicalIndex();
 			const unsigned int prevPrevIndexQN2 = (addPrevPrev ? prevPrevQN2.GetTotalCanonicalIndex() : 0);
 
-			assert(transferredL <= maxL - transferredL);
-			assert(maxL - transferredL > 0);
+			// A stable transfer may leave less angular momentum on the
+			// first pair. The preceding column has one extra row of orders.
+			assert(transferredL <= maxL);
 
 			// Later transfer steps use the preceding row. Keep the low angular
 			// momenta too, e.g. (d,d|d,d) needs the L=2 row even at transfer 4.

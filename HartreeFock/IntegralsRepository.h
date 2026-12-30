@@ -98,6 +98,8 @@ namespace GaussianIntegrals {
 		double getNuclear(const Systems::Atom& atom, const Orbitals::ContractedGaussianOrbital* orbital1, const Orbitals::ContractedGaussianOrbital* orbital2);
 
 
+		// Explicit orbital arguments refer to the raw Cartesian primitives
+		// or contractions. Integer indices below refer to working AOs.
 		double getElectronElectron(const Orbitals::ContractedGaussianOrbital* orbital1, const Orbitals::ContractedGaussianOrbital* orbital2, const Orbitals::ContractedGaussianOrbital* orbital3, const Orbitals::ContractedGaussianOrbital* orbital4);
 		const GaussianTwoElectrons& getElectronElectronVerticalAndTransfer(const Orbitals::GaussianOrbital* orbital1, const Orbitals::GaussianOrbital* orbital2, const Orbitals::GaussianOrbital* orbital3, const Orbitals::GaussianOrbital* orbital4, bool& swapped);
 
@@ -165,6 +167,7 @@ namespace GaussianIntegrals {
 		SpatialIntegrals TransformSpatialIntegrals(const Eigen::MatrixXd& transform) const;
 
 		void SetUseLotsOfMemory(bool useLots) { useLotsOfMemory = useLots; }
+		bool UsesLotsOfMemory() const { return useLotsOfMemory; }
 
 	private:
 		friend class MolecularOrbitalsIntegralsRepository;
@@ -189,6 +192,7 @@ namespace GaussianIntegrals {
 		template<class Orb> static void SwapOrbitals(Orb** orb1, Orb** orb2, Orb** orb3, Orb** orb4);
 
 		Systems::Molecule* m_Molecule;
+		bool highAngularMomentum;
 
 		std::map<double, BoysFunctions> boysFunctions;
 

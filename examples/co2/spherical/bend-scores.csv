@@ -1,0 +1,4 @@
+model,samples,rmse_percent_of_peak
+cartesian,45,28.519994
+mp2,45,24.510093
+spherical,45,21.794909

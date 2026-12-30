@@ -369,7 +369,7 @@ namespace HartreeFock {
 		int orbHighLimit = 0;
 		for (int i = 0; i < integralsRepository.getMolecule()->atoms.size(); ++i)
 		{
-			const int numBasisFunctions = integralsRepository.getMolecule()->atoms[i].CountNumberOfContractedGaussians();
+			const int numBasisFunctions = integralsRepository.getMolecule()->atoms[i].CountNumberOfContractedGaussians(integralsRepository.getMolecule()->spherical);
 			if (i == atom)
 			{
 				orbHighLimit = orbLowLimit + numBasisFunctions;

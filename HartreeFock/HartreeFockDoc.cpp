@@ -27,6 +27,7 @@
 #endif
 
 #include "HartreeFockDoc.h"
+#include "CalculationProgress.h"
 #include "HartreeFockView.h"
 #include "CISettingsDialog.h"
 #include "ElectronicSolverPolicy.h"
@@ -1152,6 +1153,20 @@ void CHartreeFockDoc::PollCalculation()
 	if (isFinished()) StopThreads(cancelRequested);
 	else if (computationFailed && !cancelRequested)
 		for (auto& worker : threadsList) worker->Terminate();
+	else if (!threadsList.empty()) {
+		CString title = cancelRequested ? L"Canceling" : L"Computing";
+		if (scanPoints) {
+			int done = 0;
+			for (const auto& worker : threadsList) done += worker->pointsProcessed.load();
+			title.AppendFormat(L"  |  Bond scan %d / %d   (%d%%)", done, scanPoints, int(100. * done / scanPoints));
+			if (done == scanPoints && options.CanComputeFragments()) title += L"  |  Isolated atoms";
+		} else {
+			title += L"  |  ";
+			title += threadsList.front()->spectrumStage.load();
+		}
+		title += L"  |  Elapsed " + CalculationUI::elapsed(calculationStarted);
+		if (title != GetTitle()) SetTitle(title);
+	}
 }
 
 void CHartreeFockDoc::StartThreads(const SpectrumRun* request)
@@ -1215,6 +1230,8 @@ void CHartreeFockDoc::StartThreads(const SpectrumRun* request)
 		if (!request || request->target == SpectrumTarget::Molecule)
 			std::tie(options.alphaElectrons, options.betaElectrons) = options.MolecularPopulations();
 	}
+	calculationStarted = CalculationUI::Clock::now();
+	scanPoints = request ? 0 : options.GetBondScan().Count();
 	SetTitle(L"Computing");
 	cancelRequested = false;
 	computationFailed = false;
@@ -1522,6 +1539,12 @@ void CHartreeFockDoc::SetSpectrumChart()
 	if (options.diffuseLayers)
 		subject.AppendFormat(options.diffuseLayers == 1 ? L" (+%d diffuse layer)" : L" (+%d diffuse layers)",
 			options.diffuseLayers);
+	if (run.target != SpectrumTarget::HydrogenET) {
+		subject += L"  |  ";
+		subject += BasisSets::catalog[options.basis].name;
+		if (const auto* selected = GetBasis(options))
+			subject += options.Spherical(selected->spherical) ? L" (spherical)" : L" (Cartesian)";
+	}
 	m_Chart.title = subject + L"   " + method + L" absorption";
 	if (run.limits.maxStates || run.limits.cutoffEV > 0.)
 	{
@@ -1785,6 +1808,11 @@ void CHartreeFockDoc::SetChartTitle()
 	if (options.PlotBinding() && !std::isfinite(atomsEnergy)) title += L" (atoms calculation failed)";
 	else if (convergenceProblem) title += L" (convergence issues)";
 
+	if (const auto* selected = GetBasis(options)) {
+		title += L"  |  ";
+		title += BasisSets::catalog[options.basis].name;
+		title += options.Spherical(selected->spherical) ? L" (spherical)" : L" (Cartesian)";
+	}
 	m_Chart.title = title;
 }
 

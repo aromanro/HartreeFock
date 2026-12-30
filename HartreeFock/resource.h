@@ -264,6 +264,23 @@
 #define IDC_PROP_SOLVER_PREVIEW         1198
 #define IDC_SPECTRUM_WARNINGS           1199
 #define IDC_EOM_WARNING_DETAILS         1200
+#define IDC_ANGULAR_BASIS               1221
+#define IDC_PROP_ANGULAR_BASIS          1222
+#define IDC_PROP_IR_OPTIONS             1223
+#define IDC_PROP_T_LABEL                1224
+#define IDC_PROP_FWHM_LABEL             1225
+#define IDC_PROP_GAS_SUMMARY            1226
+#define IDC_PROP_GAS_WIDTH              1227
+#define IDC_PROP_CO2_PRESET             1228
+#define IDC_PROP_RADIAL_POSITIONS       1229
+#define IDC_PROP_RADIAL_HELP            1230
+#define IDC_ANH_FIELD_HINT              1231
+#define IDC_PROP_JOBS                   1232
+#define IDC_PROP_PROGRESS               1233
+#define IDC_PROP_PROGRESS_DETAILS       1234
+#define IDC_DP_JOBS                     1235
+#define IDC_DP_PROGRESS                 1236
+#define IDC_DP_PROGRESS_DETAILS         1237
 
 // Next default values for new objects
 // 
@@ -271,7 +288,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        321
 #define _APS_NEXT_COMMAND_VALUE         32777
-#define _APS_NEXT_CONTROL_VALUE         1221
+#define _APS_NEXT_CONTROL_VALUE         1238
 #define _APS_NEXT_SYMED_VALUE           311
 #endif
 #endif

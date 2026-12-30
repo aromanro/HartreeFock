@@ -1,6 +1,7 @@
 #pragma once
 
 #include <vector>
+#include "HartreeFockEigenABI.h"
 #include "Atom.h"
 
 #include "Basis.h"
@@ -18,6 +19,11 @@ namespace Systems {
 
 		Vector3D<double> ElectricField;
 
+		// Primitive recurrences and shell IDs always index Cartesian functions.
+		// All solver matrices index the selected working basis.
+		bool spherical = false;
+		unsigned int CartesianCount() const;
+		Eigen::MatrixXd CartesianTransform() const; // chi_work = chi_cart T
 		unsigned int CountNumberOfContractedGaussians() const;
 		unsigned int CountNumberOfGaussians() const;
 		void SetIDs();

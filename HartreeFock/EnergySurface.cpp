@@ -1,4 +1,5 @@
 #include "EnergySurface.h"
+#include "CCWorkspace.h"
 #include "ChemUtils.h"
 #include "CITracking.h"
 #include "CISGeometry.h"
@@ -12,9 +13,11 @@
 
 #include <Eigen/SVD>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <locale>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
 #include <type_traits>
@@ -23,6 +26,35 @@ namespace HartreeFock {
     using Eigen::MatrixXd;
     using Eigen::VectorXd;
     using Eigen::Vector3d;
+
+    double SurfaceJobBytes(const SurfaceSpec& s,bool response)
+    {
+        const double n=s.molecule.CountNumberOfContractedGaussians();
+        const double cart=s.molecule.CartesianCount(), pairs=n*(n+1.)/2.;
+        const double electrons=s.molecule.ElectronsNumber();
+        const double virtuals=(std::max)(0.,2*n-electrons);
+        const double ov=electrons*virtuals;
+        // Packed AO integrals, optional Cholesky transform or RHF cache,
+        // plus SCF matrices, primitive intermediates, stacks and DIIS.
+        const double packed=sizeof(double)*pairs*(pairs+1.)/2.;
+        double bytes=64.*1024*1024+1024.*cart*cart+
+            packed*(s.useOrthonormalBasis ? 4. : s.useLotsOfMemory ? 2. : 1.);
+        if (response || s.method==PostHFMethod::CIS)
+            bytes+=8.*(9.*s.molecule.atoms.size()*cart*cart+1.5*pairs*pairs+3.*ov*ov);
+        if (s.method==PostHFMethod::CCSD || s.method==PostHFMethod::CCSD_T)
+            bytes+=EOM::WorkspaceBytes(int(electrons),int(virtuals));
+        else if (s.method && IsCI(*s.method))
+            bytes+=s.ci.workspaceMiB>0 ? double(s.ci.workspaceMiB)*1024*1024 : double(CIWorkspaceLimit({}));
+        else if (s.method==PostHFMethod::MP2) {
+            // Restricted large systems transform only occupied slices, even
+            // for relaxed dipoles. The spin-orbital route holds full blocks.
+            if (s.restricted && n>=96 && !s.useOrthonormalBasis) {
+                const double table=pairs*n*electrons/2.;
+                bytes+=8.*(std::max)(2.*table,table+3.*ov*ov/16.);
+            } else bytes+=8.*((s.restricted ? 1.5 : 3.)*pairs*pairs+ov*ov);
+        }
+        return bytes;
+    }
 
     void FieldDiagnostics::include(const FieldDiagnostics& other)
     {
@@ -103,7 +135,7 @@ namespace HartreeFock {
                 (s.method && IsCI(*s.method) && !SameCISurface(*s.method,old.ci,s.ci)) ||
                 s.quantity != old.quantity || s.scalarCorrection != old.scalarCorrection ||
                 m.atoms.size() != past.atoms.size() || m.alphaElectrons != past.alphaElectrons ||
-                m.betaElectrons != past.betaElectrons ||
+                m.betaElectrons != past.betaElectrons || m.spherical != past.spherical ||
                 !std::equal(m.atoms.begin(), m.atoms.end(), past.atoms.begin(), sameBasis))
                 throw std::invalid_argument("The state anchor belongs to a different geometry or surface.");
         }
@@ -265,6 +297,7 @@ namespace HartreeFock {
             check(cancel);
             auto next=std::make_shared<SurfaceAnchor>();
             next->spec=s;
+            next->spec.progress={};
             auto& m=next->spec.molecule;
             m=MoleculeAt(s,x);
             if (anchor) validateAnchor(*anchor,s,m);
@@ -342,27 +375,34 @@ namespace HartreeFock {
         // perturbed anchor for another sign, axis or nuclear displacement.
         void finiteField(const SurfaceSpec& s, SurfacePoint& center, Stop cancel)
         {
-            auto energy=[&](int axis,double strength) {
+            std::array<double,12> energy{};
+            std::array<FieldDiagnostics,12> diagnostics{};
+            // Worker anchors must never copy the caller's progress functor
+            // while it is being invoked on the dispatch thread.
+            auto probeSpec=s;
+            probeSpec.progress={};
+            probeSpec.jobs=1;
+            RunSurfaceJobs(s.jobs,energy.size(),SurfaceJobBytes(s),"Electric field probes",s.progress,cancel,
+                [&](std::size_t k,Stop stop) {
+                const int axis=int(k/4);
+                const double strength=probeSpec.fieldStep*(k%2 ? -1. : 1.)*(k%4<2 ? 1. : .5);
                 const Vector3d field=strength*Vector3d::Unit(axis);
                 try {
-                    const auto p=s.restricted ?
-                        solve<RestrictedHartreeFock>(s,center.coordinates,&center,cancel,{},&field) :
-                        solve<UnrestrictedHartreeFock>(s,center.coordinates,&center,cancel,{},&field);
-                    center.field.include({1,0.,p.stateOverlap,p.residual});
-                    return p.totalHartree;
+                    const auto p=probeSpec.restricted ?
+                        solve<RestrictedHartreeFock>(probeSpec,center.coordinates,&center,stop,{},&field) :
+                        solve<UnrestrictedHartreeFock>(probeSpec,center.coordinates,&center,stop,{},&field);
+                    diagnostics[k]={1,0.,p.stateOverlap,p.residual};
+                    energy[k]=p.totalHartree;
                 } catch (const std::exception& e) {
                     std::ostringstream error;
                     error<<"Failed field probe along "<<"xyz"[axis]<<" at "<<strength<<" au. "<<e.what();
                     throw std::runtime_error(error.str());
                 }
-            };
+            });
+            for (const auto& probe:diagnostics) center.field.include(probe);
             for (int i=0; i<3; ++i) {
-                auto moment=[&](double h) {
-                    const double plus=energy(i,h);
-                    const double minus=energy(i,-h);
-                    return (minus-plus)/(2.*h);
-                };
-                const double coarse=moment(s.fieldStep), fine=moment(s.fieldStep/2.);
+                const double coarse=(energy[4*i+1]-energy[4*i])/(2.*s.fieldStep);
+                const double fine=(energy[4*i+3]-energy[4*i+2])/s.fieldStep;
                 center.dipole[i]=(4.*fine-coarse)/3.;
                 center.field.maximumChange=(std::max)(center.field.maximumChange,std::abs(fine-coarse));
             }
@@ -374,7 +414,7 @@ namespace HartreeFock {
             Stop cancel, const PointRequest& request={})
         {
             validateDipole(s);
-            if (s.maxIterations<1 || s.maxDIISiterations<0 || s.normalIterAfterDIIS<0 ||
+            if (s.jobs<0 || s.maxIterations<1 || s.maxDIISiterations<0 || s.normalIterAfterDIIS<0 ||
                 !(s.minimumOverlap>0. && s.minimumOverlap<=1.) || !(s.mixing>0. && s.mixing<=1.) ||
                 !std::isfinite(s.initialGuess) || !std::isfinite(s.asymmetry))
                 throw std::invalid_argument("Invalid surface SCF or state-following settings.");
@@ -487,6 +527,17 @@ namespace HartreeFock {
         return evaluate(s,x,anchor,cancel);
     }
 
+    double OccupiedSurfaceOverlap(const SurfacePoint& previous,const SurfacePoint& current,Stop cancel)
+    {
+        check(cancel);
+        if (!current.anchor) throw std::invalid_argument("The surface point has no state anchor.");
+        const auto& now=*current.anchor;
+        validateAnchor(previous,now.spec,now.spec.molecule);
+        const auto& old=*previous.anchor;
+        const auto cross=CICrossOverlap(old.spec.molecule,now.spec.molecule,cancel);
+        return (std::min)(subspace(old.alpha,now.alpha,cross),subspace(old.beta,now.beta,cross));
+    }
+
     SurfacePoint RelativityDetail::singletAtTriplet(const SurfacePoint& triplet,
         const ParentVisitor& visitor, Stop cancel)
     {
@@ -576,11 +627,34 @@ namespace HartreeFock {
             // already contains the resolved occupied spaces in that case.
             if (!s.restricted && center.anchor->alpha.cols()!=center.anchor->beta.cols())
                 displaced.seedFromAnchor=true;
+            // The outer displacement grid owns the workers and progress.
+            // In particular, do not launch another pool of field probes.
+            displaced.jobs=1;
+            displaced.progress={};
             auto energyOnly=displaced;
             energyOnly.dipoleMethod=DipoleMethod::Default;
-            auto displacement=[&](Eigen::Index i, double di, HFDerivatives* g=nullptr,
-                Eigen::Index j=-1, double dj=0.) {
-                check(cancel);
+            std::vector<std::pair<Eigen::Index,Eigen::Index>> pairs;
+            if (numerical(r.hessian))
+                for (Eigen::Index i=0;i<n;++i) for (Eigen::Index j=0;j<i;++j)
+                    pairs.emplace_back(i,j);
+            const std::size_t singles=2*std::size_t(n), count=singles+4*pairs.size();
+            VectorXd energies(count);
+            MatrixXd gradients,moments;
+            if (semi) gradients.resize(n,2*n);
+            if (values.dipole.size()) moments.resize(3,2*n);
+            std::mutex diagnostics;
+            const char* stage=h==r.step ? "Cartesian displacements" : "Half-step Cartesian displacements";
+            RunSurfaceJobs(s.jobs,count,SurfaceJobBytes(s,semi),stage,s.progress,cancel,
+                [&](std::size_t k,Stop stop) {
+                // Store each signed sample separately. Reduce in a fixed order
+                // below without keeping displaced electronic states in memory.
+                const bool single=k<singles;
+                const auto [i,j]=single ? std::pair<Eigen::Index,Eigen::Index>{k/2,-1}
+                    : pairs[(k-singles)/4];
+                const double di=(single ? k%2 : (k-singles)%4/2) ? -h : h;
+                const double dj=k%2 ? -h : h;
+                HFDerivatives exact;
+                HFDerivatives* g=single && semi ? &exact : nullptr;
                 VectorXd trial=x;
                 trial[i]+=di;
                 if (j>=0) trial[j]+=dj;
@@ -590,14 +664,17 @@ namespace HartreeFock {
                     };
                     if (unresolved(i,di) || (j>=0 && unresolved(j,dj)))
                         throw std::runtime_error("Unresolvable coordinate step.");
-                    auto p=evaluate(j<0 && values.dipole.size() ? displaced : energyOnly,trial,&center,cancel,{g});
+                    auto p=evaluate(single && moments.size() ? displaced : energyOnly,trial,&center,stop,{g});
                     if (g && (g->gradient.size()!=n || !g->gradient.allFinite()))
                         throw std::runtime_error("Invalid displaced gradient.");
+                    energies[k]=p.totalHartree;
+                    if (single && moments.size()) moments.col(k)=p.dipole;
+                    if (g) gradients.col(k)=g->gradient;
+                    std::lock_guard lock(diagnostics);
                     ++result.evaluations;
                     result.field.include(p.field);
                     result.maxResidual=(std::max)(result.maxResidual,p.residual);
                     result.minimumStateOverlap=(std::min)(result.minimumStateOverlap,p.stateOverlap);
-                    return p;
                 }
                 catch (const std::exception& e) {
                     std::ostringstream error;
@@ -610,25 +687,19 @@ namespace HartreeFock {
                     error<<". "<<e.what();
                     throw std::runtime_error(error.str());
                 }
-            };
+            });
             for (Eigen::Index i=0; i<n; ++i) {
-                HFDerivatives gp,gm;
-                const auto plus=displacement(i,h,semi ? &gp : nullptr);
-                const auto minus=displacement(i,-h,semi ? &gm : nullptr);
-                if (values.gradient.size()) values.gradient[i]=(plus.totalHartree-minus.totalHartree)/(2.*h);
-                if (values.dipole.size()) values.dipole.col(i)=(plus.dipole-minus.dipole)/(2.*h);
-                if (semi) values.hessian.col(i)=(gp.gradient-gm.gradient)/(2.*h);
-                else if (values.hessian.size()) {
-                    values.hessian(i,i)=((plus.totalHartree-center.totalHartree)+
-                        (minus.totalHartree-center.totalHartree))/(h*h);
-                    for (Eigen::Index j=0; j<i; ++j) {
-                        const double pp=displacement(i,h,nullptr,j,h).totalHartree;
-                        const double pm=displacement(i,h,nullptr,j,-h).totalHartree;
-                        const double mp=displacement(i,-h,nullptr,j,h).totalHartree;
-                        const double mm=displacement(i,-h,nullptr,j,-h).totalHartree;
-                        values.hessian(i,j)=values.hessian(j,i)=((pp-pm)-(mp-mm))/(4.*h*h);
-                    }
-                }
+                const double plus=energies[2*i],minus=energies[2*i+1];
+                if (values.gradient.size()) values.gradient[i]=(plus-minus)/(2.*h);
+                if (values.dipole.size()) values.dipole.col(i)=(moments.col(2*i)-moments.col(2*i+1))/(2.*h);
+                if (semi) values.hessian.col(i)=(gradients.col(2*i)-gradients.col(2*i+1))/(2.*h);
+                else if (values.hessian.size()) values.hessian(i,i)=
+                    ((plus-center.totalHartree)+(minus-center.totalHartree))/(h*h);
+            }
+            for (std::size_t p=0;p<pairs.size();++p) {
+                const auto [i,j]=pairs[p];
+                const auto* e=energies.data()+singles+4*p;
+                values.hessian(i,j)=values.hessian(j,i)=((e[0]-e[1])-(e[2]-e[3]))/(4.*h*h);
             }
             return values;
         }

@@ -212,17 +212,52 @@ namespace HartreeFock::EOM {
     }
 
     // 1/2 sum_ef <ab||ef> X_ijef is self-adjoint on the ordered tensors.
-    void Equations::ladder(Vector& dst, const Vector& src) const
+    // For the ground-state residual only, dress != nullptr means X=tau.
+    // In this case share the packed tau between the two virtual-pair
+    // contractions and compute only the i<j sector consumed by pack().
+    // The Jacobian and its adjoint still use every ordered hole pair.
+    void Equations::ladder(Vector& dst, const Vector& src, Vector* dress) const
     {
-        for (const auto& block : ladders) {
+        const int o=s.o, v=s.v;
+        for (int sector=0;sector<3;++sector) {
+            const auto& block=ladders[sector];
             const int n = int(block.pairs.size());
             if (!n) continue;
-            Eigen::MatrixXd in(n, s.o * s.o);
-            for (int ij = 0; ij < in.cols(); ++ij) {
-                const double* x = src.data() + ij * s.v * s.v;
+            std::vector<int> holes;
+            for (int i=0;i<o;++i) for (int j=0;j<o;++j)
+                if (!dress || (i<j && s.alpha(i)+s.alpha(j)==sector))
+                    holes.push_back(i*o+j);
+            if (holes.empty()) continue;
+            Eigen::MatrixXd in(n, holes.size());
+            for (int h = 0; h < in.cols(); ++h) {
+                const double* x = src.data() + holes[h] * v * v;
                 for (int p = 0; p < n; ++p) {
                     const auto [a, b] = block.pairs[p];
-                    in(p, ij) = .5 * (x[a * s.v + b] - x[b * s.v + a]);
+                    in(p, h) = .5 * (x[a * v + b] - x[b * v + a]);
+                }
+            }
+            if (dress) {
+                // Dress[ijma] = 1/2 sum_ef tau[ijef] <ma||ef>.
+                // Both tensors are antisymmetric in e,f. Restore all i,j
+                // because Dress feeds both the residual and the Jacobian.
+                std::vector<int> rows;
+                for (int m=0;m<o;++m) for (int a=0;a<v;++a)
+                    if (s.alpha(m)+s.alpha(o+a)==sector) rows.push_back(m*v+a);
+                Eigen::MatrixXd integrals(n,rows.size());
+                for (int k=0;k<integrals.cols();++k) {
+                    const double* g=value[Ovvv].data()+rows[k]*v*v;
+                    for (int p=0;p<n;++p) {
+                        const auto [e,f]=block.pairs[p];
+                        integrals(p,k)=g[e*v+f];
+                    }
+                }
+                const Eigen::MatrixXd dressed=integrals.transpose()*in;
+                for (int h=0;h<dressed.cols();++h) {
+                    const int ij=holes[h], ji=(ij%o)*o+ij/o;
+                    for (int k=0;k<dressed.rows();++k) {
+                        (*dress)[ij*o*v+rows[k]]=dressed(k,h);
+                        (*dress)[ji*o*v+rows[k]]=-dressed(k,h);
+                    }
                 }
             }
             const int step = block.cache.size() ? n : 128;
@@ -232,15 +267,102 @@ namespace HartreeFock::EOM {
                 Eigen::MatrixXd out(count, in.cols());
                 if (block.cache.size()) out.noalias() = block.cache * in;
                 else out.noalias() = ladderTile(block, start, count) * in;
-                for (int ij = 0; ij < out.cols(); ++ij) {
-                    double* y = dst.data() + ij * s.v * s.v;
+                for (int h = 0; h < out.cols(); ++h) {
+                    double* y = dst.data() + holes[h] * v * v;
                     for (int p = 0; p < count; ++p) {
                         const auto [a, b] = block.pairs[start + p];
-                        y[a * s.v + b] += out(p, ij);
-                        y[b * s.v + a] -= out(p, ij);
+                        y[a * v + b] += out(p, h);
+                        y[b * v + a] -= out(p, h);
                     }
                 }
             }
+        }
+    }
+
+    // Occupied-virtual pairs conserve spin transfer d = spin(i)-spin(a).
+    // Each of the two ring contractions is a product of three independent
+    // blocks. Keep W complete for subsequent tangent and adjoint actions.
+    void Equations::ringResiduals()
+    {
+        const int o=s.o, v=s.v;
+        std::array<std::vector<std::pair<int,int>>,3> transfer;
+        for (int i=0;i<o;++i) for (int a=0;a<v;++a)
+            transfer[1+s.alpha(i)-s.alpha(o+a)].emplace_back(i,a);
+        auto ijab=[o,v](int i,int j,int a,int b) { return ((i*o+j)*v+a)*v+b; };
+        auto mbej=[o,v](int m,int b,int e,int j) { return ((m*v+b)*v+e)*o+j; };
+        for (int d=-1;d<=1;++d) {
+            s.check();
+            const auto& plus=transfer[1+d];
+            const auto& minus=transfer[1-d];
+            const int p=int(plus.size()), q=int(minus.size());
+            if (!p || !q) continue;
+            // W[mbej] -= sum_nf Mix[jnfb] <mn||ef>.
+            // (j,b) and (m,e) have transfer d, (n,f) has -d.
+            Eigen::MatrixXd left(p,q),right(q,p),w(p,p);
+            for (int k=0;k<q;++k) {
+                const auto [n,f]=minus[k];
+                for (int r=0;r<p;++r) {
+                    const auto [j,b]=plus[r];
+                    left(r,k)=value[Mix][ijab(j,n,f,b)];
+                }
+            }
+            for (int c=0;c<p;++c) {
+                const auto [m,e]=plus[c];
+                for (int k=0;k<q;++k) {
+                    const auto [n,f]=minus[k];
+                    right(k,c)=value[Oovv][ijab(m,n,e,f)];
+                }
+                for (int r=0;r<p;++r) {
+                    const auto [j,b]=plus[r];
+                    w(r,c)=value[Wmbej][mbej(m,b,e,j)];
+                }
+            }
+            w.noalias()-=left*right;
+            // Both[ijab] = sum_me T2[imae] W[mbej].
+            for (int c=0;c<p;++c) {
+                const auto [m,e]=plus[c];
+                for (int r=0;r<p;++r) {
+                    const auto [j,b]=plus[r];
+                    value[Wmbej][mbej(m,b,e,j)]=w(r,c);
+                }
+                for (int k=0;k<q;++k) {
+                    const auto [i,a]=minus[k];
+                    right(k,c)=value[T2][ijab(i,m,a,e)];
+                }
+            }
+            left.noalias()=w*right.transpose();
+            for (int k=0;k<q;++k) {
+                const auto [i,a]=minus[k];
+                for (int r=0;r<p;++r) {
+                    const auto [j,b]=plus[r];
+                    value[Both][ijab(i,j,a,b)]=left(r,k);
+                }
+            }
+        }
+        // Product[imea] = T1[ie] T1[ma]. Contract in two stages using
+        // the unused tangent workspace of shape o*o*o*v.
+        auto& tmp=work[Dress];
+        tmp.setZero();
+        contract(tmp,"mibj",1.,value[T1],"ie",value[Ovvo],"mbej");
+        contract(value[Both],"ijab",-1.,value[T1],"ma",tmp,"mibj");
+    }
+
+    // R2 is a terminal result. Apply the last eight permutations only
+    // at the independent determinant coordinates read by pack().
+    void Equations::permuteResiduals()
+    {
+        const int o=s.o,v=s.v;
+        const auto& both=value[Both];
+        const auto& ab=value[SwapAB];
+        const auto& ij=value[SwapIJ];
+        for (int k=s.singles;k<s.size();++k) {
+            const auto [i,a,j,b]=s.states[k];
+            const int x=(i*o+j)*v*v, y=(j*o+i)*v*v;
+            const int u=a*v+b, w=b*v+a;
+            double& r=value[R2][x+u];
+            r+=both[x+u]; r-=both[y+u]; r-=both[x+w]; r+=both[y+w];
+            r+=ab[x+u]; r-=ab[x+w];
+            r+=ij[x+u]; r-=ij[y+u];
         }
     }
 
@@ -285,9 +407,18 @@ namespace HartreeFock::EOM {
         evaluated = false;
         unpack(amplitudes, value[T1], value[T2], false);
         for (int k = Product; k < Count; ++k) value[k].setZero();
-        for (const auto& t : terms)
+        const bool blocked=s.useSpinBlocks() && value[Tau].size();
+        for (const auto& t : terms) {
+            if (blocked) {
+                if (t.out==Wmbej && t.left==Mix) { ringResiduals(); continue; }
+                if (t.out==Both) continue;  // already computed with Wmbej
+                if (t.out==Dress) { ladder(value[R2],value[Tau],&value[Dress]); continue; }
+                if (t.out==R2 && (t.left==Both || t.left==SwapAB || t.left==SwapIJ)) continue;
+            }
             contract(value[t.out], t.z, t.scale, value[t.left], t.x, value[t.right], t.y);
-        if (value[Tau].size()) ladder(value[R2], value[Tau]);
+        }
+        if (blocked) permuteResiduals();
+        else if (value[Tau].size()) ladder(value[R2], value[Tau]);
         evaluated = true;
         return pack(value[R1], value[R2], true);
     }

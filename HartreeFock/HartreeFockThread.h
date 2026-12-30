@@ -93,6 +93,9 @@ public:
 	HartreeFockThread(const Options& options, CHartreeFockDoc* doc, int firstIndex = 0, int endIndex = 0);
 	~HartreeFockThread() override;
 
+	// Only these counters are read by the UI before joining the worker.
+	std::atomic_int pointsProcessed{0};
+	std::atomic<const wchar_t*> spectrumStage{L"Hartree-Fock reference"};
 	std::vector<std::tuple<double, double, double>> results;
 	std::vector<HartreeFock::CISequencePoint> trackedResults;
 	std::optional<SpectrumRun> spectrumRun;

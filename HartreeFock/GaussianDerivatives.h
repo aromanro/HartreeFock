@@ -19,7 +19,8 @@ namespace HartreeFock::Deriv {
             position(Eigen::MatrixXd::Zero(3,d)) {}
     };
 
-    // Worker-local workspace. The input molecule must remain alive and fixed.
+    // Worker-local workspace. AO indices always refer to the raw Cartesian
+    // shells. The input molecule must remain alive and fixed.
     class BasisDerivatives {
     public:
         explicit BasisDerivatives(const Systems::Molecule&);

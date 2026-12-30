@@ -167,6 +167,7 @@ namespace Chemistry {
 	void Basis::Load(std::istream& input)
 	{
 		std::vector<Systems::AtomWithShells> parsed;
+		bool pure = false;
 		ShellBlock block;
 		auto finishBlock = [&]()
 		{
@@ -190,7 +191,15 @@ namespace Chemistry {
 					token.front() = static_cast<char>(std::toupper(static_cast<unsigned char>(token.front())));
 					for (size_t i = 1; i < token.size(); ++i)
 						token[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(token[i])));
-					if (token == "Basis" || token == "End") continue;
+					if (token == "Basis") {
+						while (fields >> token) {
+							for (char& ch : token) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+							if (token == "SPHERICAL") pure = true;
+							if (token == "CARTESIAN") pure = false;
+						}
+						continue;
+					}
+					if (token == "End") continue;
 					const unsigned int z = ChemUtils::GetZForAtom(token);
 					if (!z) throw std::runtime_error("Unknown element or unsupported directive '" + token + "'");
 
@@ -222,6 +231,7 @@ namespace Chemistry {
 			throw std::runtime_error("Line " + std::to_string(lineNumber) + ": " + error.what());
 		}
 		atoms = std::move(parsed);
+		spherical = pure;
 	}
 
 
@@ -232,7 +242,7 @@ namespace Chemistry {
 
 		if (!file) return;
 
-		file << "BASIS \"ao basis\" PRINT" << std::endl;
+		file << "BASIS \"ao basis\" " << (spherical ? "SPHERICAL" : "CARTESIAN") << " PRINT" << std::endl;
 
 		for (const Systems::AtomWithShells& atom : atoms)
 			SaveAtom(file, atom);

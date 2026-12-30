@@ -77,6 +77,7 @@ the boundary regression. The other existing CTest groups use `--ci`, `--mrpt2`,
 
 | CTest group | Console switch | Main checks |
 |---|---|---|
+| `hartreefock_spherical` | `--spherical` | Pure D–H shells, SP and Cartesian counts, all four ERI indices, rotations, charges, CCSD(T), CIS tracking, derivatives, MP2 dipoles and relativistic operators |
 | `hartreefock_gaussian` | `--gaussian` | Gaussian center derivatives through second order, shifted powers, Coulomb centers, ERI permutations and Boys table growth |
 | `hartreefock_response` | `--response` | RHF and UHF response, Cartesian gradients, Hessians and permanent dipole Jacobians |
 | `hartreefock_polarizability` | `--polarizability` | Static and damped tensors, absolute cross sections, direct TDHF vs full state sum, finite fields, boron zero modes, hydrogen isotropy, resonance handling and CSV |

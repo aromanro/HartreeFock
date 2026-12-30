@@ -23,6 +23,7 @@ namespace HartreeFock::EOM {
     class Space {
     public:
         explicit Space(RestrictedHartreeFock& hf);
+        Space(RestrictedHartreeFock& hf, unsigned workspaceMiB);
         explicit Space(UnrestrictedHartreeFock& hf);
 
         int o = 0, v = 0;
@@ -33,6 +34,7 @@ namespace HartreeFock::EOM {
         std::array<Eigen::MatrixXd, 3> dipole;
 
         int size() const { return static_cast<int>(states.size()); }
+        bool useSpinBlocks() const { return restricted && o*v>=256; }
         int alpha(int p) const { return spins[p]; }
         double eps(int p) const { return energies[p]; }
         void check() const;
@@ -55,7 +57,8 @@ namespace HartreeFock::EOM {
 
     private:
         void initialize(const SpinOrbitalSpace& orbitals, MOIntegrals& integrals,
-            const Eigen::MatrixXd& up, const Eigen::MatrixXd& down, const Eigen::MatrixXd* const axes[]);
+            const Eigen::MatrixXd& up, const Eigen::MatrixXd& down, const Eigen::MatrixXd* const axes[],
+            unsigned workspaceMiB = 2048);
         const std::atomic_bool& stop;
         std::vector<int> spins, pairs, singlesMap, doublesMap;
         std::vector<double> energies;

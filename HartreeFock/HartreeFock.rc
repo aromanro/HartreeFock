@@ -211,8 +211,9 @@ FONT 8, "MS Shell Dlg", 400, 0, 0x1
 BEGIN
     GROUPBOX        "Atomic orbitals",IDC_STATIC,7,5,389,84
     LTEXT           "&Basis set",IDC_STATIC,16,21,51,9
-    COMBOBOX        IDC_BASIS_SET,71,18,170,150,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "",IDC_BASIS_INFO,250,21,138,17
+    COMBOBOX        IDC_BASIS_SET,71,18,108,150,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    COMBOBOX        IDC_ANGULAR_BASIS,184,18,80,68,CBS_DROPDOWNLIST | WS_TABSTOP
+    LTEXT           "",IDC_BASIS_INFO,270,20,119,19
     LTEXT           "Elements",IDC_STATIC,16,41,51,9
     LTEXT           "",IDC_BASIS_ELEMENTS,71,41,317,22
     LTEXT           "Auto &diffuse",IDC_STATIC,16,67,51,9
@@ -317,6 +318,7 @@ BEGIN
 END
 
 #include "PropertyDialog.rc2"
+#include "InfraredOptionsDialog.rc2"
 #include "PolarizabilityDialog.rc2"
 
 IDD_SPECTRUM DIALOGEX 0, 0, 268, 333

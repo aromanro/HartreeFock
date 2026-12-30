@@ -113,12 +113,13 @@ namespace HartreeFock {
         const Eigen::Vector3d center = (mass[0]*x.head<3>() + mass[1]*x.tail<3>()) / mass.sum();
         const double charge = double(s.molecule.atoms[0].Z)+s.molecule.atoms[1].Z
             -s.molecule.ElectronsNumber();
-        SurfacePoint prior;
-        for (Eigen::Index i = 0; i < n; ++i) {
-            checkCancel(cancel);
-            x.head<3>() = center - axis*(r[i]*mass[1]/mass.sum());
-            x.tail<3>() = center + axis*(r[i]*mass[0]/mass.sum());
-            auto p = EvaluateSurface(s,x,i ? &prior : nullptr,cancel);
+        auto coordinates=[&](Eigen::Index i) {
+            VectorXd position(6);
+            position.head<3>() = center - axis*(r[i]*mass[1]/mass.sum());
+            position.tail<3>() = center + axis*(r[i]*mass[0]/mass.sum());
+            return position;
+        };
+        auto record=[&](Eigen::Index i,const SurfacePoint& p) {
             curve.field.include(p.field);
             curve.stateOverlap[i] = p.stateOverlap;
             if (excited) {
@@ -141,8 +142,42 @@ namespace HartreeFock {
                 curve.approximateDipole = p.dipoleSource == DipoleSource::ReferenceHF ||
                     p.dipoleSource == DipoleSource::ParentCI;
             }
-            prior = std::move(p);
+        };
+        // A tracked CI root, transported active space or seeded SCF needs
+        // the preceding solution. An unseeded ground-state solve only uses
+        // it to verify the occupied-space overlap, which can be done later.
+        const bool tracked=excited || s.seedFromAnchor || (s.method && IsCI(*s.method));
+        const int workers=tracked ? 1 : SurfaceJobCount(s.jobs,n,SurfaceJobBytes(s));
+        auto spec=s;
+        spec.progress={};
+        if (workers>1) spec.jobs=1; // no nested field-probe pool
+        const char* stage=tracked ? "Tracking diatomic states" : "Diatomic geometries";
+        if (s.progress) s.progress(stage,0,n);
+        SurfacePoint prior;
+        // Bounded batches avoid retaining a whole curve of SCF wavefunctions.
+        const Eigen::Index batch=workers>1 ? 2*workers : 1;
+        for (Eigen::Index start=0;start<n;start+=batch) {
+            const auto count=(std::min)(n-start,batch);
+            std::vector<SurfacePoint> samples(count);
+            RunSurfaceJobs(workers,count,0.,stage,{},cancel,
+                [&](std::size_t k,const std::atomic_bool* stop) {
+                    samples[k]=EvaluateSurface(spec,coordinates(start+k),
+                        workers==1 && start ? &prior : nullptr,stop);
+                });
+            for (Eigen::Index k=0;k<count;++k) {
+                checkCancel(cancel);
+                auto& point=samples[k];
+                if (workers>1 && start+k) {
+                    point.stateOverlap=OccupiedSurfaceOverlap(prior,point,cancel);
+                    if (!(point.stateOverlap>=s.minimumOverlap))
+                        throw std::runtime_error("Lost occupied HF subspace.");
+                }
+                record(start+k,point);
+                prior=std::move(point);
+                if (s.progress) s.progress(stage,start+k+1,n);
+            }
         }
+        checkCancel(cancel);
         return curve;
     }
 

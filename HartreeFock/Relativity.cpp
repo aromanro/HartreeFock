@@ -18,9 +18,10 @@ namespace HartreeFock {
     {
         CI::check(&hf.terminate);
         const int n = hf.numberOfOrbitals;
-        CI::checkedBytes(64.*n*n,limit);
         const auto now = Spectral::ElectronicSpectrum::captureReference(hf);
         const auto* mol = hf.integralsRepository.getMolecule();
+        const int cart = mol->CartesianCount();
+        CI::checkedBytes(64.*cart*cart,limit);
         const auto& r = hf.GetMomentMatrix();
         const auto& s = hf.GetOverlapMatrix().matrix;
         if (mol->CountNumberOfContractedGaussians() != unsigned(n) ||
@@ -36,14 +37,25 @@ namespace HartreeFock {
         // the live centers before combining cached AOs with new operators.
         Deriv::BasisDerivatives kernel(*mol);
         const auto& field = mol->ElectricField;
+        const MatrixXd t = mol->spherical ? mol->CartesianTransform() : MatrixXd{};
         int i = 0;
-        for (const auto& atom : mol->atoms) for (const auto& shell : atom.shells)
-            for (const auto& chi : shell.basisFunctions) {
+        for (const auto& atom : mol->atoms) {
+            const int end = i+atom.CountNumberOfContractedGaussians(mol->spherical);
+            for (; i<end; ++i) {
                 CI::check(&hf.terminate);
-                const auto pair = kernel.pair(i,i,false);
-                const auto& center = chi.center;
-                const double overlap = pair.overlap.value;
-                const double core = pair.core.value + overlap*(field*center);
+                // Only Cartesian components of this AO enter its diagonal.
+                double overlap = 0., core = 0.;
+                auto add = [&](int j,int k,double weight) {
+                    const auto pair = kernel.pair(j,k,false);
+                    overlap += weight*pair.overlap.value;
+                    core += weight*pair.core.value;
+                };
+                if (!mol->spherical) add(i,i,1.);
+                else for (int j=0; j<cart; ++j) if (t(j,i))
+                    for (int k=0; k<=j; ++k) if (t(k,i))
+                        add(j,k,(j==k ? 1. : 2.)*t(j,i)*t(k,i));
+                const auto& center = atom.position;
+                core += overlap*(field*center);
                 auto close = [](double a,double b) {
                     return std::abs(a-b) <= 1.e-9*(1.+std::abs(a));
                 };
@@ -52,8 +64,8 @@ namespace HartreeFock {
                     !close(r.matrixY(i,i),center.Y*overlap) ||
                     !close(r.matrixZ(i,i),center.Z*overlap))
                     throw std::invalid_argument("Geometry or basis changed since HF initialization");
-                ++i;
             }
+        }
 
         auto channel = [&](const MatrixXd& c,const MatrixXd& density,
                            const std::vector<bool>& mask,unsigned electrons,double occupancy) {
@@ -161,11 +173,11 @@ namespace HartreeFock {
         const SpinOrbitOptions& options, const std::atomic_bool* cancel)
     {
         CI::check(cancel);
-        const int n = molecule.CountNumberOfContractedGaussians();
+        const int n = molecule.CartesianCount();
         if (n <= 0 || molecule.atoms.empty() ||
             molecule.atoms.size() > std::size_t((std::numeric_limits<int>::max)()/3))
             throw std::invalid_argument("Spin-orbit integrals require a nonempty basis");
-        CI::checkedBytes(8.*(5.*n*n+molecule.atoms.size()), options.workspaceBytes ?
+        CI::checkedBytes(8.*((molecule.spherical ? 6. : 5.)*n*n+molecule.atoms.size()), options.workspaceBytes ?
             options.workspaceBytes : CIWorkspaceLimit({}));
         SpinOrbitIntegrals out;
         RelativityDetail::selectCharges(molecule,options,out);
@@ -186,7 +198,9 @@ namespace HartreeFock {
                     }
             }
         }
+        const MatrixXd t = molecule.spherical ? molecule.CartesianTransform() : MatrixXd{};
         for (auto& axis : out.K) {
+            if (molecule.spherical) axis = (t.transpose()*axis*t).eval();
             const double norm = axis.norm();
             const double skew = (axis + axis.transpose()).norm() / (std::max)(1.,norm);
             if (!std::isfinite(norm) || !(skew <= 1.e-11))
@@ -220,10 +234,10 @@ namespace HartreeFock {
         {
             CI::check(&hf.terminate);
             const auto* mol = hf.integralsRepository.getMolecule();
-            const int n = hf.numberOfOrbitals;
-            if (!hf.converged || !std::isfinite(hf.GetTotalEnergy()) || !mol || n <= 0 ||
-                mol->CountNumberOfContractedGaussians() != static_cast<unsigned int>(n))
+            if (!hf.converged || !std::isfinite(hf.GetTotalEnergy()) || !mol || hf.numberOfOrbitals <= 0 ||
+                mol->CountNumberOfContractedGaussians() != static_cast<unsigned int>(hf.numberOfOrbitals))
                 throw std::invalid_argument("Scalar corrections require a converged all-electron reference");
+            const int n = mol->CartesianCount();
             CI::checkedBytes(64.*n*n,CIWorkspaceLimit({}));
             Deriv::BasisDerivatives integrals(*mol);
             constexpr double a2 = fineStructureConstant*fineStructureConstant;
@@ -241,6 +255,11 @@ namespace HartreeFock {
                 for (const auto& atom : mol->atoms) for (const auto& shell : atom.shells)
                     for (const auto& chi : shell.basisFunctions) values[i++] = aoValue(chi,nucleus.position);
                 ao.darwin.noalias() += (.5*std::acos(-1.)*a2*nucleus.Z)*values*values.transpose();
+            }
+            if (mol->spherical) {
+                const MatrixXd t = mol->CartesianTransform();
+                ao.massVelocity = (t.transpose()*ao.massVelocity*t).eval();
+                ao.darwin = (t.transpose()*ao.darwin*t).eval();
             }
             if (!ao.massVelocity.allFinite() || !ao.darwin.allFinite())
                 throw std::runtime_error("Non-finite scalar relativistic operator");

@@ -12,6 +12,30 @@ namespace HartreeFock {
     // Default keeps absorption for fixed-geometry SOC and photons for emission jobs.
     enum class Observation { Absorption, Photons, Power, Default };
     enum class RadialModel { DVR, Compare, Fitted };
+    // Gas-cell settings are display-only. The symmetric CO2 grid and optional
+    // correction instead determine the electronic calculation, copied into
+    // PropertyJob when starting a new job.
+    enum class InfraredSignal { AbsorbedFraction, Transmission, Absorbance };
+    struct InfraredOptions {
+        bool enabled = false, naturalCO2 = false, sincSquared = false;
+        bool co2SelfWidth = false;
+        bool co2StateWidths = false, co2LineMixing = false, co2InNitrogen = false;
+        InfraredSignal signal = InfraredSignal::AbsorbedFraction;
+        double temperatureK = 296.75, pressureBar = 1.02, moleFraction = 1.;
+        double lengthMm = 30.28, hwhmCmPerAtm = .056154633623578414;
+        double resolutionCm = 1., sampleStepCm = .1;
+        bool co2Grid = false;
+        int correctionBasis = -1; // GUI basis catalog entry, negative for MP2 alone
+        std::string fieldPath, correctionPath; // UTF-8, empty for an electronic calculation
+    };
+    double CO2SelfWidth(double temperatureK);
+    InfraredOptions CO2CellPreset();
+    void ValidateInfraredOptions(const InfraredOptions&);
+    struct CO2GridOptions {
+        std::optional<Chemistry::Basis> correction;
+        std::string correctionName;
+        std::string fieldPath, correctionPath;
+    };
     struct PropertyJob {
         PropertyTask task = PropertyTask::Derivatives;
         SurfaceSpec surface;
@@ -24,6 +48,8 @@ namespace HartreeFock {
         int levels = 3, populatedLevels = 1, maxJ = 10;
         int upperLevels = 0; // zero keeps the original equal radial level counts
         ForceFieldOptions forceField;
+        std::optional<CO2GridOptions> co2Grid;
+        int jobs = 0; // 0 selects a worker count from CPU and memory availability
     };
 
     // Expensive, geometry-dependent data. Keep separate from display and
@@ -38,6 +64,9 @@ namespace HartreeFock {
         std::optional<DiatomicCurve> curve;
         std::optional<PhosphorescenceResult> phosphorescence;
         std::optional<AnharmonicField> forceField;
+        std::optional<NormalModes> co2Modes;
+        double mp2RadiusBohr = 0.;
+        std::string archiveDescription;
     };
     struct PropertyDisplay {
         Spectral::SpectrumUnit unit = Spectral::SpectrumUnit::InverseCentimeter;
@@ -61,7 +90,9 @@ namespace HartreeFock {
         RotorModel rotor;
         RadialModel radialModel = RadialModel::DVR;
         AnharmonicOptions anharmonic;
+        InfraredOptions infrared;
         Spectral::CISAlgorithm radialAlgorithm = Spectral::CISAlgorithm::Automatic;
+        int jobs = 0; // independent of electronic settings for a display-only replot
     };
     struct MolecularBands {
         // Vibrational overlap sums before energy filtering, independent of display thresholds.
@@ -85,8 +116,12 @@ namespace HartreeFock {
     };
 
     PropertyResult CalculateProperties(const PropertyJob&, const std::atomic_bool* cancel=nullptr,
-        const std::function<void(const OptimizationStep&)>& progress={});
+        const std::function<void(const OptimizationStep&)>& optimizationProgress={},
+        const PropertyProgress& progress={});
     PropertyOutput PresentProperties(const PropertyResult&, const PropertyDisplay&,
-        const std::atomic_bool* cancel=nullptr);
+        const std::atomic_bool* cancel=nullptr, const PropertyProgress& progress={});
+    // Eligibility for automatic VCI rotation. The complete force field and
+    // ordering of the four vibrational modes are checked separately.
+    bool SupportsCO2Rotation(const Systems::Molecule&,const Eigen::VectorXd& massesU={});
     std::string GeometryXYZ(const Systems::Molecule&,GeometryUnit);
 }

@@ -12,6 +12,7 @@ namespace Chemistry {
 	{
 	public:
 		std::vector<Systems::AtomWithShells> atoms;
+		bool spherical = false; // NWChem header preference, overridable on Molecule
 
 		const Systems::AtomWithShells* FindAtomByZ(unsigned z) const;
 		bool Supports(unsigned first, unsigned second) const { return FindAtomByZ(first) && FindAtomByZ(second); }

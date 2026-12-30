@@ -153,6 +153,9 @@ namespace HartreeFock {
                 overlap(i,j) = sum;
             }
         }
+        // The two geometries may use different contractions or angular bases.
+        if (left.spherical) overlap = (left.CartesianTransform().transpose()*overlap).eval();
+        if (right.spherical) overlap = (overlap*right.CartesianTransform()).eval();
         if (!overlap.allFinite()) throw std::runtime_error("Non-finite cross-geometry overlap");
         return overlap;
     }
