@@ -55,9 +55,18 @@ def check(process):
         assert status.startswith("Saved result"), status
         return result
 
-    ui.PostMessageW(frame, COMMAND, ids["ID_COMPUTATION_OPTIONS"], 0)
-    sheet = wait(lambda: next((h for h in windows(process) if ui.IsWindowVisible(h)
-                               and read(h) == "Options"), None), "options sheet")
+    def computation_options():
+        ui.PostMessageW(frame, COMMAND, ids["ID_COMPUTATION_OPTIONS"], 0)
+        return wait(lambda: next((h for h in windows(process) if ui.IsWindowVisible(h)
+                                  and read(h) == "Options"), None), "options sheet")
+
+    def properties():
+        ui.PostMessageW(frame, COMMAND, ids["ID_COMPUTATION_PROPERTIES"], 0)
+        h = dialog_with("IDC_PROP_XYZ")
+        wait(lambda: read(item(h, "IDC_PROP_STATUS")), "initialization")
+        return h
+
+    sheet = computation_options()
     molecule = send(sheet, 0x476)  # PSM_GETCURRENTPAGEHWND
     for mode, label in [(1, "spherical"), (2, "Cartesian")]:
         select(molecule, "IDC_ANGULAR_BASIS", mode)
@@ -66,9 +75,7 @@ def check(process):
     assert send(item(send(sheet, 0x476), "IDC_POSTHF_METHOD"), 0x146) == 11
     close(sheet, 2)
 
-    ui.PostMessageW(frame, COMMAND, ids["ID_COMPUTATION_PROPERTIES"], 0)
-    dialog = dialog_with("IDC_PROP_XYZ")
-    wait(lambda: read(item(dialog, "IDC_PROP_STATUS")), "initialization")
+    dialog = properties()
     jobs = item(dialog, "IDC_PROP_JOBS")
     assert send(jobs, 0x147) == 0  # default Auto
     requested = min(2, send(jobs, 0x146) - 1)
@@ -87,15 +94,68 @@ def check(process):
         assert f"{count} AOs" in calculate()
     print("Basis file, Cartesian and spherical orbital counts passed")
 
+    # Each new calculation must use the current Auto diffuse option, even
+    # though reopening Properties also brings back the previous result.
+    for layers, count in [(1, 45), (0, 32)]:
+        close(dialog, 2)
+        sheet = computation_options()
+        send(sheet, 0x465, 0)
+        select(send(sheet, 0x476), "IDC_DIFFUSE_LAYERS", layers)
+        close(sheet, 1)
+        dialog = properties()
+        assert read(item(dialog, "IDC_PROP_STATUS")).startswith("Saved result")
+        assert ("+ 1 diffuse layer" in read(dialog)) == bool(layers), read(dialog)
+        assert not ui.IsWindowEnabled(item(dialog, "IDC_PROP_REPLOT"))
+        report = calculate()
+        assert f"{count} AOs" in report, report[:250]
+        if layers:
+            # Unchecking the archive alone should reproduce the preset. An
+            # explicit change to either basis selector restores Auto diffuse.
+            for name, mode in [("IDC_PROP_BASIS", 23), ("IDC_PROP_ANGULAR_BASIS", 2)]:
+                send(item(dialog, "IDC_PROP_CO2_PRESET"), CLICK)
+                assert not ui.IsWindowEnabled(item(dialog, name))
+                cell = options()
+                assert send(item(cell, "IDC_IR_USE_ARCHIVE"), GETCHECK)
+                send(item(cell, "IDC_IR_USE_ARCHIVE"), CLICK)
+                close(cell, 1)
+                # The parent applies the settings after the modal window closes.
+                wait(lambda: ui.IsWindowEnabled(item(dialog, name)),
+                     f"{name} enabled for a fresh CO2 calculation", 5)
+                assert "diffuse layer" not in read(dialog), read(dialog)
+                select(dialog, name, mode)
+                assert "+ 1 diffuse layer" in read(dialog), read(dialog)
+            print("Changing the CO2 preset basis restores Auto diffuse")
+    print("Auto diffuse changes after a saved result passed")
+
     select(dialog, "IDC_PROP_BASIS", 0)
     select(dialog, "IDC_PROP_TASK", 3)  # harmonic IR
     assert "Gas cell" not in calculate()
     print("Harmonic calculation passed")
+    select(dialog, "IDC_PROP_PROFILE", 2)  # Lorentzian
+    select(dialog, "IDC_PROP_AXIS", 1)
+    normal = {"TEMP": "246.75", "WIDTH": "3.25", "FLOOR": "0.001", "MERGE": "0.003"}
+    for name, value in normal.items():
+        put(dialog, "IDC_PROP_" + name, value)
     cell = options()
     assert not ui.IsWindowEnabled(item(cell, "IDC_IR_CO2_GRID"))
     send(item(cell, "IDC_IR_MEASURE"), CLICK)
     put(cell, "IDC_IR_PRESSURE", "0.7")
     put(cell, "IDC_IR_TEMPERATURE", "309")
+    send(item(cell, "IDC_IR_CAPTURE"), CLICK)
+    close(cell, 1)
+    # A CO2-only width on H-F must be rejected before starting a worker.
+    previous = read(item(dialog, "IDC_PROP_RESULT"))
+    ui.PostMessageW(ui.GetDlgItem(dialog, 1), CLICK, 0, 0)
+    error = wait(lambda: next((h for h in windows(process) if ui.IsWindowVisible(h)
+                               and (label := ui.GetDlgItem(h, 65535))
+                               and "Calculated CO2 widths" in read(label)), None),
+                 "CO2 width validation")
+    assert not ui.IsWindowVisible(item(dialog, "IDC_PROP_PROGRESS"))
+    assert read(item(dialog, "IDC_PROP_RESULT")) == previous
+    ui.PostMessageW(error, CLOSE, 0, 0)
+    wait(lambda: error not in windows(process), "closing CO2 width warning")
+    cell = options()
+    send(item(cell, "IDC_IR_CAPTURE"), CLICK)
     close(cell, 1)
     first = calculate(True)
     assert "309 K" in first and "0.7 bar" in first and "Gas cell, Absorbed fraction" in first
@@ -105,6 +165,16 @@ def check(process):
     close(cell, 1)
     updated = calculate(True)
     assert "1.5 bar" in updated and "Gas cell, Transmission" in updated
+    for fresh in (False, True):
+        if fresh:
+            assert "Gas cell, Transmission" in calculate()
+        close(dialog, 2)
+        dialog = properties()
+        assert send(item(dialog, "IDC_PROP_PROFILE"), 0x147) == 2
+        assert send(item(dialog, "IDC_PROP_AXIS"), 0x147) == 1
+        for name, value in normal.items():
+            assert read(item(dialog, "IDC_PROP_" + name)) == value, name
+    print("Early CO2 width validation and preservation of ordinary plot controls passed")
     select(dialog, "IDC_PROP_ANGULAR_BASIS", 2)
     assert not ui.IsWindowEnabled(item(dialog, "IDC_PROP_REPLOT"))
     print("Pressure, temperature, signal and display-only replot passed")
@@ -116,7 +186,8 @@ def check(process):
     cell = options()
     send(item(cell, "IDC_IR_MEASURE"), CLICK)
     close(cell, 1)
-    assert ui.IsWindowVisible(item(dialog, "IDC_PROP_IR_UNITS"))
+    wait(lambda: ui.IsWindowVisible(item(dialog, "IDC_PROP_IR_UNITS")),
+         "IR units visible after turning off gas measurement", 5)
     select(dialog, "IDC_PROP_IR_UNITS", 1)
     assert "Line intensities use km/mol" in calculate(True)
     print("Radial gas-cell and absolute intensity replot passed")
@@ -197,7 +268,8 @@ def check(process):
     send(item(cell, "IDC_IR_USE_ARCHIVE"), CLICK)
     select(cell, "IDC_IR_CORRECTION", 0)  # MP2 only
     close(cell, 1)
-    assert not ui.IsWindowEnabled(item(dialog, "IDC_PROP_REPLOT"))
+    wait(lambda: not ui.IsWindowEnabled(item(dialog, "IDC_PROP_REPLOT")),
+         "Replot disabled after switching from saved fields to a fresh grid", 5)
     # A small fresh grid exercises the worker without recomputing the reference study.
     select(dialog, "IDC_PROP_BASIS", 0)
     previous = read(item(dialog, "IDC_PROP_RESULT"))
@@ -223,6 +295,9 @@ def check(process):
 
 if __name__ == "__main__":
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Free App\GUI tests\Hartree Fock\options") as key:
-        winreg.SetValueEx(key, "DiffuseLayers", 0, winreg.REG_DWORD, 0)
-        winreg.SetValueEx(key, "AngularBasis", 0, winreg.REG_DWORD, 0)
+        # Use a basis with eligible diffuse shells on the Molecule page too.
+        for name, value in {"Atom1": "H", "Atom2": "F", "TwoAtom1": 0, "Basis": 23,
+                            "AlphaElectrons": 5, "BetaElectrons": 5,
+                            "DiffuseLayers": 0, "AngularBasis": 0}.items():
+            winreg.SetValueEx(key, name, 0, winreg.REG_SZ if isinstance(value, str) else winreg.REG_DWORD, value)
     run_gui(check, env={**os.environ, "HARTREEFOCK_TEST_PROFILE": "1"})

@@ -11,7 +11,7 @@ The [follow-up collision study](collisions.md) keeps this electronic model and a
 1. Open **Computation → Structure and spectroscopy** and click **CO2 preset**. This fills the form with the spherical calculation and the gas cell. The status shows whether the precomputed fields are available.
 2. With the bundled fields selected, press **Calculate** to solve the vibrational problem and plot absorption. To inspect the two combination bands, enter `3500, 3850` in **Range** and press **Replot**. Try `2240, 2480` for the asymmetric stretch or `560, 740` for the bend.
 3. **IR options** changes pressure, temperature, absorber fraction, path, pressure width, instrument and signal. **Replot** reuses the electronic fields. The [gas-cell controls](../../VIBRATIONS.md#gas-cell-spectra) also work on other molecules with an appropriate broadening coefficient.
-4. To recompute from scratch, clear **Use saved fields**, select MP2/aug-cc-pVTZ and the aug-cc-pVDZ correction, and choose **Spherical** or **Cartesian**. **Calculate** starts a substantial electronic calculation. The grid uses independent SCF solves, a fixed finite-difference protocol and all four modes. Each correction worker can use several GB of RAM. To compare with MP2 alone, clear the correction or omit its saved file.
+4. To recompute the preset from scratch, clear **Use saved fields** and leave both basis selectors unchanged. That keeps spherical MP2/aug-cc-pVTZ and the aug-cc-pVDZ correction without extra diffuse layers. Changing the MP2 basis or angular convention restores the **Auto diffuse** setting for the MP2 basis. To reproduce the Cartesian control, turn **Auto diffuse** off and choose **Cartesian**. Check the title bar before pressing **Calculate**. The electronic grid uses independent SCF solves, a fixed finite-difference protocol and all four modes. Each correction worker can use several GB of RAM. To compare with MP2 alone, clear the correction or omit its saved file.
 
 The saved fields are [MP2](spherical/mp2.field) and [CCSD(T) minus MP2](spherical/delta.field). The previous Cartesian files are [MP2](mp2-avtz-full.field) and [its correction](ccsd-t-minus-mp2-avdz.field). An archived field fixes its own electronic model. The `spectrum`, `origins`, `diagnose` and `bend` commands read that convention from the field headers. Pair each MP2 field with a correction in the same convention. To change the electronic basis, choose another archive or recompute the fields.
 
@@ -37,6 +37,27 @@ The table gives cold ¹²C¹⁶O₂ band origins in cm⁻¹ at a vibrational con
 The lower and upper partners mix the symmetric stretch and bending overtone, each combined with the asymmetric stretch. Their midpoint is now 1.15 cm⁻¹ low. Their splitting, 97.13 cm⁻¹ versus 101.94 observed, is less accurate than the Cartesian 102.64. The cold intensities change from 10.00 and 7.52 to 7.15 and 9.87 km/mol. The shift in intensity toward the upper partner is visible in the measured spectrum.
 
 The main bend improvement starts in the electronic potential. At MP2, the harmonic bend drops from 713.50 to 667.89 cm⁻¹ when the extra Cartesian trace functions are removed. A pure d shell has five components and omits the s-like radial polynomial x²+y²+z². A pure f shell has seven components and omits three p-like traces. The [earlier controlled tests](basis-audit.md) identified oxygen d shells interacting with oxygen core correlation as the dominant source here. The corrected spherical harmonic bend is 671.40 cm⁻¹. Anharmonic mixing lowers that to 669.45. Plain spherical MP2 happens to be closer for this one bend. The Δ correction improves the other three bands substantially. This single composite result does not establish convergence of core correlation or of the basis set.
+
+## Asymmetric stretch strength
+
+The [historical comparisons](cartesian-mp2.md) and the [later thermal comparison](dz-correction.md#checking-strengths-independently-of-the-gas-path) use different references. Both concern the fundamental near 2349 cm⁻¹. Neither value sets the intensity scale of our spectra.
+
+| Comparison | Reference | Spherical MP2 + correction | Difference from reference |
+|---|---:|---:|---:|
+| Fundamental intensity (km/mol), using our cold ¹²C¹⁶O₂ result | 665.0 | 622.03 | −6.46% |
+| ¹²C¹⁶O₂ ground-band sum at 296 K, including natural abundance (10⁻¹⁸ cm/molecule) | 92.0 | 93.81 | +1.97% |
+
+The first row uses the [NIST CCCBDB tabulation](https://cccbdb.nist.gov/exp2x.asp?casno=124389&charge=0), which cites [Davies and Orville-Thomas (1969)](https://doi.org/10.1016/0022-2860(69)80052-9). The entry supplies no temperature, integration window or intensity uncertainty. The second row compares directly with the **calculated** sum of 129 lines in the 00011–00001 band in [Zak et al., Table 1](https://arxiv.org/pdf/1601.05334#page=24). It excludes hot bands starting in excited vibrational states.
+
+At 296 K our [cold strength](spherical/origins.csv) of 622.0285 km/mol becomes 574.0072 km/mol before isotope weighting. The ratio 0.922799 includes the ground-state population and stimulated emission. For this comparison we use [Zak et al.'s ¹²C¹⁶O₂ fraction](https://arxiv.org/pdf/1601.05334#page=35) of 0.98420. Multiplying 574.0072 by 0.98420 and by 10⁵ cm/km, then dividing by Avogadro's constant, gives 9.381 × 10⁻¹⁷ cm/molecule. The gas-cell calculation keeps its usual four-isotope mixture.
+
+Converting Zak's sum back with the same thermal factor gives an **estimated cold strength of 610 km/mol**, about **8.3% below** the CCCBDB value. This estimate uses our thermal populations. The published tabulation lacks the detail needed to attribute the remaining difference to a particular cause. The sign of our apparent error therefore depends on which reference we use.
+
+To reproduce the 296 K check after [building the example](README.md#reproduce-from-the-saved-calculations), run the following from the repository root. Read the `626` transition from lower level 0 at 2343.8382 cm⁻¹ in `obj/stretch-transitions.csv`. The corresponding cold value is in `obj/stretch-bands.csv` under `626,8,asym`. The 8 cm⁻¹ plotting width has no effect on either intensity.
+
+```powershell
+& $exe spectrum examples/co2/spherical/mp2.field obj/stretch examples/co2/spherical/delta.field 296 8 --spherical
+```
 
 ## Absolute absorption
 

@@ -1,6 +1,8 @@
 # Predicting the gas-phase CO₂ infrared spectrum
 
-Use **spherical MP2/aug-cc-pVTZ with a CCSD(T) minus MP2 correction in spherical aug-cc-pVDZ** for the current comparison. Both weak combination bands fall within 4 cm⁻¹ of their reference positions. The asymmetric stretch is 5.32 cm⁻¹ low. The electronic energies, dipoles, vibrational levels and rotational contours come from this project, with no adjustment to measured frequencies or intensities.
+The current comparison uses **spherical MP2/aug-cc-pVTZ with a CCSD(T) minus MP2 correction in spherical aug-cc-pVDZ**. Both weak combination bands fall within 4 cm⁻¹ of their reference positions. The asymmetric stretch is 5.32 cm⁻¹ low. **The agreement partly reflects error cancellation.** The [basis audit](basis-audit.md) found that changing the treatment of core electrons moved the combination bands by tens of cm⁻¹. Basis-set convergence remains unproven.
+
+The electronic energies, dipoles, vibrational levels and rotational contours come from this project, with no adjustment to measured frequencies or intensities.
 
 ![Measured CO₂ spectra compared with the Cartesian and spherical calculations in three spectral regions](spherical/comparison.png)
 
@@ -17,11 +19,13 @@ These are cold ¹²C¹⁶O₂ band origins in cm⁻¹, computed with a four-mode
 
 The bend is closer at spherical MP2 alone. Adding the correction improves the stretch and both combination bands. The [basis audit](basis-audit.md) traces most of the high Cartesian bend to oxygen d functions and core correlation.
 
+The cold asymmetric-stretch strength is 6.5% below the older tabulation for the fundamental. At 296 K the ground-band sum is about 2% above an independent calculation at that temperature. The [strength comparison](spherical.md#asymmetric-stretch-strength) explains the different conventions and the remaining discrepancy.
+
 ## Gas cells and rotational structure
 
 The first figure compares the bend with the NIST/EPA trace after normalizing each bend curve to its own peak. The following two studies compare absolute absorption using the experimental conditions. Rotational branches shift the maxima of these warm spectra away from the cold origins above.
 
-**Pure CO₂ at 296.75 K and 1.02 bar.** The [collision study](collisions.md) assumes a **30.28 mm** path, based on the [cell design](cell.md). It compares a uniform width, rotational-state-dependent widths and line mixing. Mixing gives a combination-band equivalent width of 83.76 cm⁻¹ against 83.62 cm⁻¹ measured. The band edges still differ.
+**Pure CO₂ at 296.75 K and 1.02 bar.** The [collision study](collisions.md) assumes a **30.28 mm** path, based on the [cell design](cell.md). Rotational-state-dependent widths give the lowest RMS transmission error. Adding line mixing brings the combination-band equivalent width closer to the measured 83.62 cm⁻¹, from 84.02 to 83.76 cm⁻¹. It also raises the RMS error from 8.99 to 9.06 percentage points over the pair and from 3.49 to 3.62 over the full spectrum.
 
 ![Comparison of CO₂ collision models for the combination pair, asymmetric stretch and bend](collisions/comparison.png)
 

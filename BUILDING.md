@@ -1,6 +1,7 @@
 # Build and test the numerical library
 
-Requires MSVC with MFC installed, CMake 3.24 or newer, and Eigen 5. Native x64
+Requires MSVC with MFC installed, CMake 3.24 or newer, and Eigen 5. The
+numerical library and its tests use C++20 in both build systems. Native x64
 builds use AVX2 and require an AVX2-capable CPU. The CMake target propagates the
 same Eigen headers and AVX2 settings to its clients to preserve allocation ABI.
 
@@ -76,7 +77,7 @@ the boundary regression. The other existing CTest groups use `--ci`, `--mrpt2`,
 
 | CTest group | Console switch | Main checks |
 |---|---|---|
-| `hartreefock_spherical` | `--spherical` | Spherical and Cartesian H–F RHF and MP2 energies against PySCF, pure D–H shells, SP and Cartesian counts, all four ERI indices, rotations, charges, CCSD(T), CIS tracking, derivatives, MP2 dipoles and relativistic operators |
+| `hartreefock_spherical` | `--spherical` | Direct and packed RHF for spherical and Cartesian H–F, RHF and MP2 energies against PySCF, pure D–H shells, SP and Cartesian counts, all four ERI indices, rotations, charges, CCSD(T), CIS tracking, derivatives, MP2 dipoles and relativistic operators |
 | `hartreefock_gaussian` | `--gaussian` | Gaussian center derivatives through second order, shifted powers, Coulomb centers, ERI permutations and Boys table growth |
 | `hartreefock_response` | `--response` | RHF and UHF response, Cartesian gradients, Hessians and permanent dipole Jacobians |
 | `hartreefock_polarizability` | `--polarizability` | Static and damped tensors, absolute cross sections, direct TDHF vs full state sum, finite fields, boron zero modes, hydrogen isotropy, resonance handling and CSV |
@@ -119,8 +120,10 @@ tests](tests/README.md#windows-dialogs) one at a time in an interactive Windows
 session. They share a private test profile. Keep Python assertions enabled.
 
 Run `python -B tests/spherical_ir_smoke.py` to check basis-file defaults,
-Cartesian and spherical overrides, orbital counts and the CO₂ preset. The
-test uses the packaged fields to replot gas-cell spectra with changes to
+Cartesian and spherical overrides, orbital counts after changing Auto diffuse
+and the CO₂ preset. It checks that H–F rejects calculated CO₂ widths before
+the calculation starts and that reopening a gas-cell result preserves the
+ordinary plot settings. It uses the packaged fields to replot spectra with changes to
 temperature, pressure, composition, broadening and line mixing. It also
 starts a fresh calculation and checks progress, cancellation and retention
 of the previous chart.

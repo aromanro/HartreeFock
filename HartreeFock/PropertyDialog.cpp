@@ -25,11 +25,21 @@ struct PropertyInputs
 	std::vector<std::pair<int, bool>> checks;
 	HartreeFock::CISettings ci, socCI;
 	int diffuseLayers = 0;
+	bool presetBasis = false;
+};
+
+// Gas measurements override the ordinary plotting controls. Keep the text
+// separately so a gas-cell run never parses or replaces hidden preferences.
+struct PlotControls
+{
+	int axis, profile, irUnits;
+	CString grouping, floor, width, temperature;
 };
 
 struct PropertySession
 {
 	PropertyInputs inputs;
+	PlotControls plotControls{};
 	std::shared_ptr<const HartreeFock::PropertyResult> raw;
 	HartreeFock::PropertyDisplay display;
 	HartreeFock::PropertyOutput output;
@@ -464,7 +474,7 @@ namespace {
 		std::shared_ptr<PropertySession> saved;
 		HartreeFock::CISettings ci, socCI;
 		HartreeFock::InfraredOptions irOptions;
-		int diffuseLayers = options.diffuseLayers;
+		bool presetBasis = false;
 		RotorModel rotor;
 		ForceFieldOptions forceField;
 		AnharmonicOptions anharmonic;
@@ -587,12 +597,19 @@ namespace {
 
 		bool savedFields() const { return irOptions.co2Grid && !irOptions.fieldPath.empty(); }
 
+		int diffuseLayers() const
+		{
+			// Electronic jobs follow the current options. The CO2 preset
+			// specifies its own basis and imported fields are already fixed.
+			return savedFields() || (presetBasis && irOptions.co2Grid) ? 0 : options.diffuseLayers;
+		}
+
 		void updateBasis()
 		{
 			basis = BasisSets::catalog[index(IDC_PROP_BASIS)].name;
 			if (const auto* selected = document.GetBasis(index(IDC_PROP_BASIS)))
 				basis += spherical(*selected) ? L" (spherical)" : L" (Cartesian)";
-			if (diffuseLayers) basis.AppendFormat(L" + %d diffuse layer(s)", diffuseLayers);
+			if (diffuseLayers()) basis.AppendFormat(L" + %d diffuse layer(s)", diffuseLayers());
 			if (savedFields()) {
 				const auto directory = presetDirectory();
 				// Imported grids carry their own electronic basis. Never label them
@@ -621,8 +638,15 @@ namespace {
 				result.checks.emplace_back(id, checked(id));
 			result.ci = ci;
 			result.socCI = socCI;
-			result.diffuseLayers = diffuseLayers;
+			result.diffuseLayers = diffuseLayers();
+			result.presetBasis = presetBasis;
 			return result;
+		}
+
+		PlotControls plotControls()
+		{
+			return { index(IDC_PROP_AXIS), index(IDC_PROP_PROFILE), index(IDC_PROP_IR_UNITS),
+				value(IDC_PROP_MERGE), value(IDC_PROP_FLOOR), value(IDC_PROP_WIDTH), value(IDC_PROP_TEMP) };
 		}
 
 		BOOL OnInitDialog() override
@@ -679,11 +703,12 @@ namespace {
 				const auto& d = saved->display;
 				irOptions = d.infrared;
 				select(IDC_PROP_JOBS, d.jobs);
-				diffuseLayers = in.diffuseLayers;
+				presetBasis = in.presetBasis;
 				updateBasis();
-				select(IDC_PROP_AXIS, int(d.unit));
-				select(IDC_PROP_PROFILE, int(d.profile));
-				select(IDC_PROP_IR_UNITS, d.absoluteIR ? 1 : 0);
+				const auto& plot = saved->plotControls;
+				select(IDC_PROP_AXIS, plot.axis);
+				select(IDC_PROP_PROFILE, plot.profile);
+				select(IDC_PROP_IR_UNITS, plot.irUnits);
 				select(IDC_PROP_RADIAL_SOLVER, int(d.radialAlgorithm));
 				select(IDC_PROP_RADIAL_MODEL, int(d.radialModel));
 				updateHint();
@@ -705,10 +730,10 @@ namespace {
 					const auto cm = d.rangeEV.fromEV(Spectral::SpectrumUnit::InverseCentimeter);
 					SetDlgItemText(IDC_PROP_WINDOW, Parse::format<double>({ cm.lower, cm.upper }, 0).c_str());
 				}
-				if (d.groupingCm) SetDlgItemText(IDC_PROP_MERGE, Parse::format<double>({ *d.groupingCm }, 0).c_str());
-				SetDlgItemText(IDC_PROP_FLOOR, Parse::format<double>({ d.stickThreshold }, 0).c_str());
-				SetDlgItemText(IDC_PROP_WIDTH, Parse::format<double>({ d.widthCm }, 0).c_str());
-				SetDlgItemText(IDC_PROP_TEMP, Parse::format<double>({ d.temperatureK }, 0).c_str());
+				SetDlgItemText(IDC_PROP_MERGE, plot.grouping);
+				SetDlgItemText(IDC_PROP_FLOOR, plot.floor);
+				SetDlgItemText(IDC_PROP_WIDTH, plot.width);
+				SetDlgItemText(IDC_PROP_TEMP, plot.temperature);
 				SetDlgItemText(IDC_PROP_POPULATIONS, Parse::format(d.populations, 0).c_str());
 				if (d.massesU.size())
 					SetDlgItemText(IDC_PROP_MASSES, Parse::format<double>(
@@ -741,6 +766,7 @@ namespace {
 			}
 			// Changing electronic models must never silently re-enable a costly correction.
 			if (t != Task::AnharmonicIR || methods[methodIndex()] != Method::MP2) irOptions.co2Grid = false;
+			if (!irOptions.co2Grid) presetBasis = false;
 			if (t != Task::AnharmonicIR)
 				irOptions.naturalCO2 = irOptions.co2StateWidths = irOptions.co2LineMixing = irOptions.co2InNitrogen = false;
 			if (t == Task::RadialIR) irOptions.co2SelfWidth = false;
@@ -833,7 +859,7 @@ namespace {
 		{
 			if (!saved) return false;
 			const auto& job = saved->raw->job;
-			if (diffuseLayers != saved->inputs.diffuseLayers) return false;
+			if (diffuseLayers() != saved->inputs.diffuseLayers) return false;
 			for (const auto& [id, original] : saved->inputs.selections)
 				if ((id == IDC_PROP_BASIS || id == IDC_PROP_ANGULAR_BASIS) && index(id) != original)
 					return false;
@@ -939,7 +965,7 @@ namespace {
 			fillObservables(HartreeFock::Observation::Absorption);
 			select(IDC_PROP_BASIS, BasisSets::augVTZIndex);
 			select(IDC_PROP_ANGULAR_BASIS, int(Options::AngularBasis::Spherical));
-			diffuseLayers = 0;
+			presetBasis = true;
 			select(IDC_PROP_UNIT, 0);
 			SetDlgItemInt(IDC_PROP_SPIN_A, 0);
 			SetDlgItemInt(IDC_PROP_SPIN_B, 0);
@@ -966,6 +992,7 @@ namespace {
 			const bool newGrid = !irOptions.co2Grid;
 			const bool newMixture = !irOptions.enabled || !irOptions.naturalCO2;
 			if (!EditInfraredOptions(this, irOptions, anh && methods[methodIndex()] == Method::MP2, task())) return;
+			if (!irOptions.co2Grid) presetBasis = false;
 			const bool needVCI = anh && irOptions.enabled && (irOptions.naturalCO2 || irOptions.co2StateWidths);
 			if (needVCI) CheckDlgButton(IDC_PROP_ROTATE, BST_CHECKED);
 			applyInfrared((newGrid && irOptions.co2Grid) ||
@@ -1142,9 +1169,9 @@ namespace {
 			auto m = HartreeFock::ReadXYZ(input, *basisSet, unit(),
 				number<int>(IDC_PROP_SPIN_A, "Invalid alpha count."), number<int>(IDC_PROP_SPIN_B, "Invalid beta count."));
 			m.spherical = spherical(*basisSet);
-			if (diffuseLayers) {
+			if (const int layers = diffuseLayers()) {
 				unsigned added = 0;
-				for (auto& atom : m.atoms) added += Chemistry::Basis::AddDiffuseLayers(atom, diffuseLayers);
+				for (auto& atom : m.atoms) added += Chemistry::Basis::AddDiffuseLayers(atom, layers);
 				if (!added) throw std::invalid_argument("No eligible diffuse shells. Change the basis options.");
 				m.Init();
 			}
@@ -1494,6 +1521,8 @@ namespace {
 			if (worker.valid() || (replot && !canReplot())) return;
 			auto next = std::make_shared<PropertySession>();
 			next->inputs = replot ? saved->inputs : inputs();
+			next->plotControls = replot && saved->raw->job.task != task() && saved->display.infrared.enabled
+				? saved->plotControls : plotControls();
 			next->display = displaySettings(replot ? saved->raw->job.task : task(),
 				replot ? saved->raw->job.derivatives.hessian != Derivative::None : index(IDC_PROP_HESS) != 0,
 				replot ? saved->raw->job.derivatives.dipoleJacobian != Derivative::None : index(IDC_PROP_DIPOLE) != 0);
@@ -1539,7 +1568,12 @@ namespace {
 							soc ? "Saved spin-orbit calculation. " :
 							radial ? "Saved diatomic scan. " : "Saved Cartesian derivatives. ")
 							+ "Spectrum unavailable.\n" + e.what() + "\n"
-							+ (anh && display.resolveRotation ? "Turn off Resolve rotation and choose Replot to inspect the vibrational bands."
+							+ (display.infrared.enabled && display.resolveRotation ?
+								"To inspect vibrational bands, clear Measure a gas spectrum in IR options, "
+								"keep the electronic grid unchanged, then turn off Resolve rotation and choose Replot."
+								: display.infrared.enabled ? "Check IR options and the plot range, then choose Replot. "
+									"Clear Measure a gas spectrum in IR options to inspect the underlying bands."
+								: anh && display.resolveRotation ? "Turn off Resolve rotation and choose Replot to inspect the vibrational bands."
 								: anh ? "Adjust the solver or quanta in Anharmonic settings and choose Replot."
 								: soc ? "Check the SOC populations, temperature and plot settings and choose Replot."
 								: next->raw->job.task == Task::RadialEmission ? "Adjust the DVR solver or level counts and choose Replot."
@@ -1717,11 +1751,10 @@ namespace {
 				saved->display.observable != HartreeFock::Observation::Default)
 				fillObservables(saved->display.observable);
 			CString status;
-			status.Format(L"Saved result   |   %s", saved->basis.GetString());
+			status = saved->needsReplot ? L"Saved result   |   Adjust settings and replot" : L"Saved result";
 			if (saved->display.infrared.enabled && saved->display.infrared.naturalCO2)
 				status += L"   |   Natural CO2";
-			else status.AppendFormat(L"   |   %zu lines", output.lines.size());
-			if (saved->needsReplot) status += L"   |   Adjust settings and replot";
+			else if (!saved->needsReplot) status.AppendFormat(L"   |   %zu lines", output.lines.size());
 			if (output.anharmonic && saved->display.anharmonic.method == AnharmonicMethod::VCI) {
 				const auto& s = *output.anharmonic;
 				status.AppendFormat(L"   |   %s", solverName(s.algorithm));
@@ -1760,7 +1793,7 @@ namespace {
 			const bool plotted = saved->plotted;
 			if (saved->binnedSticks) status += L"   |   Peak per display bin";
 			if (!plotted && !output.ordinate.empty()) status += L"   |   No visible intensity";
-			SetDlgItemText(IDC_PROP_STATUS, status);
+			SetDlgItemText(IDC_PROP_STATUS, status + L"   |   " + saved->basis);
 			// Give numeric results the full pane when there is no chart.
 			auto plotWindow = GetDlgItem(IDC_PROP_PLOT);
 			CRect reportBounds = originalReport;
@@ -1840,6 +1873,8 @@ namespace {
 		{
 			const int id = LOWORD(w);
 			if (HIWORD(w) == CBN_SELCHANGE && (id == IDC_PROP_BASIS || id == IDC_PROP_ANGULAR_BASIS)) {
+				// An explicit basis choice ends the CO2 preset's Auto diffuse override.
+				presetBasis = false;
 				updateBasis();
 				enable();
 			}

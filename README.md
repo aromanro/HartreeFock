@@ -25,6 +25,8 @@ Eigen 5 is also used. It worked with an older version as well, but I recommend u
 
 ### SCF basis and atomic symmetry
 
+With **Use a lot of memory (faster)!** enabled, restricted Hartree–Fock can reuse a packed matrix for successive Fock builds from 10 basis functions upward. For spherical CO₂/aug-cc-pVDZ (69 functions) the matrix adds about 22 MiB per active calculation. Turn this option off to use direct contraction. Unrestricted calculations and iterations with an active atomic symmetry projection skip this RHF optimization.
+
 **Computation > Options > Hartree-Fock** saves two independent settings for restricted and unrestricted calculations. Start a new calculation to apply them.
 
 * **Use an orthonormal SCF basis** is off by default. Try it for convergence problems with diffuse functions. For each geometry, the solver factors the overlap as S = LLᵀ and uses X = L⁻ᵀ to transform the core and all four indices of the electron repulsion integrals. It iterates the densities, occupation tracking and DIIS in this basis. All basis functions are retained. The solver rejects a numerically dependent basis or a failed metric check. The transformation takes O(N⁵) work and requires a second packed integral table plus temporary storage per worker. For large scans, reduce the thread count if memory is tight.
@@ -485,6 +487,8 @@ The two extra-layer choices extend d-aug-cc-pVDZ for spatially diffuse excited s
 For each element and angular momentum, the generator takes the two smallest distinct exponents `a < b`. Both must occur as uncontracted functions. Layer `k` uses `a * (a / b)^k`, with the same seven significant digits as the BSE export. The generator treats S and P in combined SP shells separately and skips ineligible channels. A molecule can have extra functions on just one element. If no shells qualify for the calculation, choose another basis or switch Auto diffuse off.
 
 The setting is saved and applies to new atomic and molecular spectra, bond scans and the isolated atoms used for binding energies. The **H (even-tempered)** target always uses its original 79 functions. **Replot last** reuses the original spectrum. To use the separate three-p-shell preset for `6-311++G**`, turn Auto diffuse off.
+
+**Structure and spectroscopy** uses the current Auto diffuse setting even when it opens on a saved result. If the layer count changed, use **Calculate** to compute the new basis. **Replot** becomes available again when the basis matches the saved calculation. Imported fields keep their original basis. Clearing **Use saved fields** alone keeps the CO₂ preset's basis without extra layers. Changing the basis set or angular convention then restores Auto diffuse.
 
 Start with small systems when using d-aug-cc-pVTZ. The integral transformation uses compact storage. The coupled-cluster methods need additional integrals and amplitude arrays that grow rapidly with basis size. A state limit does not reduce those allocations.
 

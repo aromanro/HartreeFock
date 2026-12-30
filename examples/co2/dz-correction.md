@@ -64,6 +64,8 @@ The longer path multiplies optical depth by ten. Absorption is bounded by 100%, 
 
 The [thermal transition strengths](dzcc-strengths.csv) can be checked before applying a gas column or instrument function. As an independent comparison, [Zak et al., Table 1](https://arxiv.org/pdf/1601.05334#page=24) give room-temperature line-list sums for the most abundant isotopologue. The following numbers are in 10⁻¹⁸ cm/molecule, including natural abundance and the population of the vibrational ground state. The reference uses 296 K and our model uses 296.75 K. The reference strengths only enter this comparison.
 
+The [comparison of stretch references](spherical.md#asymmetric-stretch-strength) converts the 296 K line sum to an approximate cold intensity and explains the residual difference from the older CCCBDB value.
+
 | Band | Independent calculation | Δ6-31+G\* | Δaug-cc-pVDZ |
 |---|---:|---:|---:|
 | Asymmetric stretch | 92.0 | 94.78 | 94.62 |

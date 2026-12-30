@@ -62,7 +62,7 @@ The [Dammann et al. gas cell, condition 1](https://doi.org/10.1016/j.jqsrt.2024.
 
 The corrected TZ curve improves the combination-window RMS error relative to corrected DZ. Its lower combination overlaps part of the observed upper band. The window also cuts off part of the uncorrected TZ upper band. The errors in the table score the entire trace inside each fixed window, including saturation and the wings.
 
-The gas cell does not cover the bend. The [NIST/EPA gas spectrum](https://webbook.nist.gov/cgi/cbook.cgi?ID=C124389&Index=0&Type=IR-SPEC) is a separate shape check. Its temperature and gas column are unspecified. As in the [original comparison](README.md), I assumed 296 K and an 8 cm⁻¹ Gaussian response, and divided each bend trace by its own peak for this plot only. The MP2 shape RMS error increases from 28.06% to 33.13% of peak. The absolute gas-cell scores above use no normalization.
+The gas cell does not cover the bend. The [NIST/EPA gas spectrum](https://webbook.nist.gov/cgi/cbook.cgi?ID=C124389&Index=0&Type=IR-SPEC) is a separate shape check. Its temperature and gas column are unspecified. As in the [original comparison](cartesian-mp2.md#measurement-and-scoring), I assumed 296 K and an 8 cm⁻¹ Gaussian response, and divided each bend trace by its own peak for this plot only. The MP2 shape RMS error increases from 28.06% to 33.13% of peak. The absolute gas-cell scores above use no normalization.
 
 ![Peak-normalized NIST/EPA bend and calculated contours, with and without the correction](tz-bend.png)
 

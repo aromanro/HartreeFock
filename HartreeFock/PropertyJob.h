@@ -123,5 +123,7 @@ namespace HartreeFock {
     // Eligibility for automatic VCI rotation. The complete force field and
     // ordering of the four vibrational modes are checked separately.
     bool SupportsCO2Rotation(const Systems::Molecule&,const Eigen::VectorXd& massesU={});
+    // Both the natural mixture and the symmetric grid start with 16O-12C-16O.
+    bool SupportsNaturalCO2(const Systems::Molecule&,const Eigen::VectorXd& massesU={});
     std::string GeometryXYZ(const Systems::Molecule&,GeometryUnit);
 }

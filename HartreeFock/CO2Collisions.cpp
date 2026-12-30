@@ -85,14 +85,20 @@ double CO2CollisionRates::coupling(int j,int u,int l,int v) const {
     return std::sqrt(std::sqrt(a.at(j).up*b.at(u).up*a.at(j+2).down*b.at(u+2).down));
 }
 
+void ValidateCO2CollisionTemperature(double T) {
+    if(!(T>0. && T<=5000.))
+        throw std::invalid_argument("J-dependent CO2 widths require a positive temperature up to 5000 K.");
+    if(kB*T<1.e-10) throw std::invalid_argument("Temperature below CO2 collision model range.");
+}
+
 static CO2CollisionRates collisions(double T,double B,int maxJ,int maxL,Stop cancel,int order,
                                     const NitrogenPartner* nitrogen) {
     check(cancel);
-    if(!(T>0. && T<=5000. && std::isfinite(T) && B>.1 && B<1.) || maxJ<0 || maxJ>2048 ||
+    ValidateCO2CollisionTemperature(T);
+    if(!(B>.1 && B<1.) || maxJ<0 || maxJ>2048 ||
        maxL<0 || maxL>32 || order<4 || order>160)
-        throw std::invalid_argument("Check CO2 temperature (up to 5000 K), rotational constants and collision grid.");
+        throw std::invalid_argument("Check CO2 rotational constants and collision grid.");
     const double kT=kB*T, rotational=B/cmPerHartree;
-    if(kT<1.e-10) throw std::invalid_argument("Temperature below CO2 collision model range.");
     // Identical capture law to the original gas-cell model. A captured
     // trajectory destroys phase. Only glancing trajectories add transfer.
     const double mu=nitrogen ? 1822.888486209/(1./44.0095+1./28.006148) : reducedMass;

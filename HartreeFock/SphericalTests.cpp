@@ -139,12 +139,21 @@ namespace {
             m.spherical=spherical;
             m.Init();
             require(m.CountNumberOfContractedGaussians()==count,"H-F aug-cc-pVDZ AO count");
-            RestrictedHartreeFock hf;
+            struct Probe : RestrictedHartreeFock {
+                bool hasFockRows() const { return bool(fockRows); }
+            } hf;
+            hf.integralsRepository.SetUseLotsOfMemory(false);
             hf.UseDIIS=true;
             hf.normalIterAfterDIIS=0;
             hf.Init(&m);
-            hf.Calculate();
-            require(hf.converged && std::abs(hf.GetTotalEnergy()-energy)<1.e-8,
+            const double direct=hf.Calculate();
+            require(hf.converged && !hf.hasFockRows(),"Expected direct H-F RHF in low-memory mode");
+            // Restart from the initial guess, reusing the same AO integrals.
+            hf.integralsRepository.SetUseLotsOfMemory(true);
+            const double packed=hf.Calculate();
+            require(hf.converged && hf.hasFockRows() && std::abs(direct-packed)<1.e-9,
+                    "Packed H-F RHF is unavailable or disagrees with direct contraction");
+            require(std::abs(packed-energy)<1.e-8,
                     "H-F RHF energy differs from PySCF");
             require(std::abs(hf.CalculateMp2Energy()-correlation)<1.e-7,
                     "H-F MP2 correlation differs from PySCF");

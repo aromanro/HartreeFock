@@ -547,7 +547,11 @@ namespace HartreeFock {
 		fock = core;
 		if (beta) *betaFock = core;
 
-		if (!beta && !project && numberOfOrbitals >= 96 && integralsRepository.UsesLotsOfMemory()
+		// Including setup of the packed rows, 10-AO N2/STO-3G and H2/6-31+G**
+		// took 4-7x less SCF time in native Release (AO and orthonormal).
+		// Smaller systems save little and can spend more time on setup.
+		constexpr int minPackedRHF = 10;
+		if (!beta && !project && numberOfOrbitals >= minPackedRHF && integralsRepository.UsesLotsOfMemory()
 			&& density == density.transpose()) {
 			if (!fockRows) {
 				try {

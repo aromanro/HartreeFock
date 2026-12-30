@@ -206,9 +206,19 @@ void ConfigureInfraredJob(HartreeFock::PropertyJob& job,const HartreeFock::Infra
     if(job.task!=PropertyTask::Infrared && job.task!=PropertyTask::AnharmonicIR &&
        job.task!=PropertyTask::RadialIR) return;
     ValidateInfraredOptions(options);
-    if(options.enabled && (options.naturalCO2 || options.co2StateWidths) && (job.task!=PropertyTask::AnharmonicIR ||
-        !SupportsCO2Rotation(job.surface.molecule,job.massesU)))
-        throw std::invalid_argument("Natural CO2 or J-dependent widths require anharmonic IR of symmetric O-C-O with VCI rotation.");
+    if(options.enabled) {
+        const auto& molecule=job.surface.molecule;
+        if(options.co2SelfWidth && !SupportsCO2Rotation(molecule))
+            throw std::invalid_argument("Calculated CO2 widths require neutral, symmetric linear O-C-O. "
+                                        "For another molecule, enter a manual width in IR options.");
+        if(options.naturalCO2 && (job.task!=PropertyTask::AnharmonicIR ||
+           !SupportsNaturalCO2(molecule,job.massesU)))
+            throw std::invalid_argument("Natural CO2 requires anharmonic IR of 16O-12C-16O. "
+                                        "Clear Masses to use the reference isotopes.");
+        if(options.co2StateWidths && (job.task!=PropertyTask::AnharmonicIR ||
+           !SupportsCO2Rotation(molecule,job.massesU)))
+            throw std::invalid_argument("J-dependent widths require anharmonic IR of symmetric O-C-O with VCI rotation.");
+    }
     if(!options.co2Grid) return;
     if(job.task!=PropertyTask::AnharmonicIR || job.surface.method!=PostHFMethod::MP2)
         throw std::invalid_argument("Choose MP2 and anharmonic IR or disable the symmetric CO2 grid.");

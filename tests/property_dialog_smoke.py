@@ -661,6 +661,11 @@ def check(process):
     assert "VCI eigensolver Davidson-Liu" in partial and "Partial VCI spectrum" in partial
     assert "Partial VCI, 8/35 levels" in read(control("STATUS"))
     assert "Estimated omitted population" in read(control("STATUS"))
+    status = control("STATUS")
+    assert send(status, 0xBA) >= 2  # EM_GETLINECOUNT, wrapped status text
+    if send(status, 0xBA) > 2:
+        send(status, 0xB6, 0, 1)  # EM_LINESCROLL
+        assert send(status, 0xCE) > 0  # EM_GETFIRSTVISIBLELINE
     main_spectrum("Lowest 8 levels")
     send(ui.GetDlgItem(dialog, 2), CLICK)
     wait(lambda: dialog not in windows(process), "closing anharmonic IR", 5)

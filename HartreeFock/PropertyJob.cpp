@@ -210,7 +210,11 @@ namespace {
             const auto& iso=co2::isotopes[i];
             std::ostringstream msg;
             msg.precision(text.precision());
-            const auto masses=Eigen::Vector3d(primary.modes.massesU[0],iso.carbon,iso.oxygen);
+            // A typed 16O mass may be rounded. Select exchange symmetry from
+            // the isotope table and use the same mass for both 16O nuclei.
+            const bool equivalentEnds=iso.oxygen==co2::isotopes[0].oxygen;
+            const double oxygen16=primary.modes.massesU[0];
+            const Eigen::Vector3d masses(oxygen16,iso.carbon,equivalentEnds ? oxygen16 : iso.oxygen);
             const double mass=masses.sum(),fraction=iso.fraction/abundance;
             double kept=0.,discarded=0.,omitted=0.;
             auto append=[&](const LinearRovibrationalLine& line) {
@@ -227,7 +231,7 @@ namespace {
                 const auto model=ReweightLinearTriatomic(x,primary.modes,primary.field,masses);
                 const auto warm=AnharmonicInfrared(model.field,d.anharmonic,d.temperatureK,halt);
                 omitted=warm.omittedPopulation;
-                const auto lines=LinearRovibrationalBands(model.modes,model.field,warm,d.temperatureK,masses[0]==masses[2]);
+                const auto lines=LinearRovibrationalBands(model.modes,model.field,warm,d.temperatureK,equivalentEnds);
                 for(const auto& line:lines) append(line);
                 gasLines(partial[i],model,lines,d,fraction,1.e-10,halt);
             }
@@ -261,8 +265,8 @@ namespace {
         if(d.resolveRotation) {
             if(o.method!=AnharmonicMethod::VCI || !SupportsCO2Rotation(result.geometry,modes.massesU) ||
                result.forceField->modes!=std::vector<int>{0,1,2,3})
-                throw std::invalid_argument("Anharmonic rotation requires neutral, linear O-C-O with equal bonds, "
-                    "two 16O ends, 12C or 13C and all four modes in order. Select VCI or turn off Resolve rotation.");
+                throw std::invalid_argument("Anharmonic rotation requires VCI, neutral linear O-C-O with equal bonds, "
+                    "two 16O ends, 12C or 13C and all four modes in order.");
             if(d.rotor.custom() || d.evenSpinWeight!=1. || d.oddSpinWeight!=1.)
                 throw std::invalid_argument("CO2 VCI calculates its own rotor constants and nuclear exchange symmetry.");
             co2=result.co2Modes ? IsotopicField{modes,*result.forceField}
@@ -664,6 +668,7 @@ void ValidateInfraredOptions(const InfraredOptions& p) {
         throw std::invalid_argument("Select N2 balance gas for CO2 in nitrogen or enter a manual mixture width.");
     if((p.co2LineMixing && !p.co2StateWidths) || (p.co2StateWidths && !p.co2SelfWidth))
         throw std::invalid_argument("Line mixing needs J-dependent widths with calculated CO2 broadening.");
+    if(p.co2StateWidths) ValidateCO2CollisionTemperature(p.temperatureK);
     if(p.signal!=InfraredSignal::Transmission && p.signal!=InfraredSignal::AbsorbedFraction &&
        p.signal!=InfraredSignal::Absorbance)
         throw std::invalid_argument("Choose an infrared detector signal.");
@@ -682,6 +687,11 @@ bool SupportsCO2Rotation(const Systems::Molecule& m,const Eigen::VectorXd& masse
     const auto x=CoordinatesBohr(m);
     const double r=.5*(x.tail<3>()-x.head<3>()).norm();
     return r>0. && std::isfinite(r) && (.5*(x.head<3>()+x.tail<3>())-x.segment<3>(3)).norm()<=1.e-4*r;
+}
+
+bool SupportsNaturalCO2(const Systems::Molecule& m,const Eigen::VectorXd& massesU) {
+    return SupportsCO2Rotation(m,massesU) &&
+           (!massesU.size() || massesU.isApprox(IsotopeMasses(m),1.e-10));
 }
 
 std::string GeometryXYZ(const Systems::Molecule& m,GeometryUnit unit) {
@@ -722,8 +732,7 @@ PropertyResult CalculateProperties(const PropertyJob& j,Stop cancel,
         const auto& grid=*j.co2Grid;
         if(j.task!=PropertyTask::AnharmonicIR || s.method!=PostHFMethod::MP2 ||
            s.quantity!=CIScanQuantity::GroundTotal || !s.restricted || s.scalarCorrection ||
-           !SupportsCO2Rotation(result.geometry,j.massesU) ||
-           (j.massesU.size() && !j.massesU.isApprox(IsotopeMasses(result.geometry),1.e-10)))
+           !SupportsNaturalCO2(result.geometry,j.massesU))
             throw std::invalid_argument("The symmetric grid requires ground-state RHF MP2 of neutral linear "
                 "16O-12C-16O in that order, equal bonds, no external field or scalar correction.");
         if(grid.correction && !grid.correction->Supports(6,8))
@@ -899,8 +908,7 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
             throw std::invalid_argument("Gas cell spectra require harmonic, anharmonic or radial infrared intensities.");
         if(cell.naturalCO2 && (!anharmonic || !display.resolveRotation ||
            display.anharmonic.method!=AnharmonicMethod::VCI ||
-           !SupportsCO2Rotation(result.geometry,result.job.massesU) ||
-           (result.job.massesU.size() && !result.job.massesU.isApprox(IsotopeMasses(result.geometry),1.e-10))))
+           !SupportsNaturalCO2(result.geometry,result.job.massesU)))
             throw std::invalid_argument("For natural CO2 use all four modes of 16O-12C-16O and resolve VCI rotation.");
         if(cell.co2SelfWidth && !SupportsCO2Rotation(result.geometry))
             throw std::invalid_argument("The self-capture width is specific to neutral symmetric O-C-O.");

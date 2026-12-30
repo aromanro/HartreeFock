@@ -3,6 +3,9 @@
 #include "LinearRovibrational.h"
 
 namespace HartreeFock {
+    // Also used by gas-cell input validation before any electronic work.
+    void ValidateCO2CollisionTemperature(double temperatureK);
+
     // All rate coefficients below are HWHM equivalents in cm^-1 per atm.
     // The energy zero of each rotor ladder is immaterial.
     struct CO2Transfer {

@@ -7,7 +7,7 @@ import subprocess
 import numpy as np
 
 import cell
-from compare import HERE
+from compare import HERE, WINDOWS
 
 CASES = {'constant': [], 'rotational': ['--j-widths'], 'mixed': ['--mixing']}
 FIELDS = HERE / 'spherical'
@@ -63,6 +63,14 @@ def score(archive, work, dest):
     prev = np.genfromtxt(FIELDS/'transmission.csv', delimiter=',', names=True)
     np.testing.assert_allclose(models['constant'][use],prev['T_spherical'],rtol=0,atol=1.e-7)
     cell.write_scores(dest/'scores.csv', x, measured, models, tau, mesh)
+    # Compare every curve at each peak's actual sample. The individual
+    # minima in scores.csv need not occur at the same wavenumber.
+    lo, hi, _ = next(w for w in WINDOWS if w[2] == 'Combination bands')
+    region = (x >= lo) & (x <= hi)
+    absorption = 100 * (1 - np.column_stack([measured, *models.values()])[region])
+    print('Combination peaks (% absorbed): cm_inv measured', *models)
+    for i in np.unique(absorption.argmax(axis=0)):
+        print(f'{x[region][i]:.6f}', *(f'{value:.4f}' for value in absorption[i]))
     np.savetxt(dest/'transmission.csv', np.column_stack([x,*models.values()])[use], delimiter=',',
                fmt='%.10g', comments='', header='cm_inv,'+','.join('T_'+name for name in models))
     with (dest/'scores.csv').open() as fp:

@@ -14,7 +14,7 @@ The composite potential is
 V = V(MP2, aug-cc-pVDZ) + V(CCSD(T), B) − V(MP2, B)
 ```
 
-The same expression applies to the dipole. Each correction is computed in a common basis B, on the same displaced geometries and RHF determinants for both correlation methods. The sum is relaxed before solving the four-mode vibrational problem. The [original calculation](README.md) describes the potential, thermal populations, isotope mixture, rotation and instrument model. No measured frequencies, intensities, widths or rotational parameters were optimized.
+The same expression applies to the dipole. Each correction is computed in a common basis B, on the same displaced geometries and RHF determinants for both correlation methods. The sum is relaxed before solving the four-mode vibrational problem. The [original calculation](cartesian-mp2.md#what-the-simulation-computes) describes the potential, thermal populations, isotope mixture, rotation and instrument model. No measured frequencies, intensities, widths or rotational parameters were optimized.
 
 | Role | Basis | Cartesian functions | What was calculated |
 |---|---|---:|---|
@@ -57,6 +57,8 @@ The envelope scores are RMS differences in percent of peak on the original 4 cm�
 
 The bend's origin moves closer to experiment relative to MP2 alone, but the bend remains visibly too narrow and the window RMS error increases slightly. The corrected combinations show four branch peaks displaced to lower wavenumbers. At the same time the dipole correction improves the two integrated fundamental strengths compared with MP2. The independent experimental strengths come from [NIST CCCBDB](https://cccbdb.nist.gov/exp2x.asp?casno=124389&charge=0).
 
+The stretch errors here depend on the older tabulated intensity. See the [comparison with the 296 K line sum](spherical.md#asymmetric-stretch-strength).
+
 | Integrated strength in km/mol | Reference | MP2 base | Δ 6-31G\* | Δ 6-31+G\* |
 |---|---:|---:|---:|---:|
 | Bend, both components | 54.2 | 41.54 | 49.90 | 50.36 |
@@ -73,7 +75,7 @@ The bend's origin moves closer to experiment relative to MP2 alone, but the bend
 
 ## Reproduce the comparison
 
-Follow the [build and plotting commands](README.md#reproduce-from-the-saved-calculations). The comparison script reads the saved electronic fields, calculates all curves and band positions, then opens the experimental trace for scoring. The original MP2 field uses Cartesian functions. To regenerate its two corrections in the same convention, use the Release executable from the repository root.
+Follow the [build and plotting commands](cartesian-mp2.md#reproduce-from-the-saved-calculations). The comparison script reads the saved electronic fields, calculates all curves and band positions, then opens the experimental trace for scoring. The original MP2 field uses Cartesian functions. To regenerate its two corrections in the same convention, use the Release executable from the repository root.
 
 ```powershell
 $exe = './obj/co2-build/examples/co2/Release/hartreefock_co2.exe'

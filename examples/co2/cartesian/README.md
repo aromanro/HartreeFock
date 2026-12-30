@@ -27,7 +27,7 @@ The close match for the combination pair partly reflects **cancellation of error
 
 ## Integrated intensities
 
-The experimental intensities come from an independent compilation. The table sums both degenerate bend components and compares band areas in km/mol. The tabulation gives no uncertainty for these two intensities. [NIST CCCBDB](https://cccbdb.nist.gov/exp2x.asp?casno=124389&charge=0)
+The experimental intensities come from [NIST CCCBDB](https://cccbdb.nist.gov/exp2x.asp?casno=124389&charge=0). The table sums both degenerate bend components and compares band areas in km/mol. The tabulation gives no uncertainty for these two intensities. See the [stretch reference comparison](../spherical.md#asymmetric-stretch-strength) for the discrepancy with the later 296 K line sum.
 
 | Band | Experimental | Calculated | Relative error |
 |---|---:|---:|---:|

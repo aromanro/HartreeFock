@@ -1,4 +1,6 @@
 #include "PropertyJob.h"
+#include "IsotopicField.h"
+#include "LinearRovibrational.h"
 #include "VibrationalSolverPolicy.h"
 #include <algorithm>
 #include <filesystem>
@@ -433,7 +435,12 @@ namespace {
         raw.job.surface.maxIterations=0; // Replot must use the stored tensors.
         auto carbon13=IsotopeMasses(raw.geometry);
         carbon13[1]=13.00335483507;
-        if(!SupportsCO2Rotation(raw.geometry) || !SupportsCO2Rotation(raw.geometry,carbon13))
+        const Eigen::Vector3d typedMasses(15.99491462,12.,15.99491462);
+        const Eigen::Vector3d rounded(15.995,12.,15.995);
+        if(!SupportsCO2Rotation(raw.geometry) || !SupportsCO2Rotation(raw.geometry,carbon13) ||
+           !SupportsNaturalCO2(raw.geometry) || !SupportsNaturalCO2(raw.geometry,typedMasses) ||
+           SupportsNaturalCO2(raw.geometry,carbon13) || SupportsNaturalCO2(raw.geometry,rounded) ||
+           !SupportsCO2Rotation(raw.geometry,rounded))
             throw std::runtime_error("Neutral CO2 rotor eligibility");
         carbon13[2]=17.999;
         auto charged=raw.geometry;
@@ -533,6 +540,36 @@ namespace {
            mixed.report.find("627   ")==std::string::npos ||
            mixed.report.find("Beer-Lambert")==std::string::npos)
             throw std::runtime_error("Missing CO2 gas-cell mixture or detector spectrum");
+
+        // Locate neighboring 636 R lines with exchange selection switched
+        // off. The ground state permits only even J for two spin-zero 16O
+        // nuclei. Checking band area alone misses a redistribution to odd J.
+        const auto x=CoordinatesBohr(raw.geometry);
+        const auto primary=SymmetrizeLinearTriatomic(x,m,f);
+        carbon13[2]=carbon13[0];
+        const auto model=ReweightLinearTriatomic(x,primary.modes,primary.field,carbon13);
+        const auto warm=AnharmonicInfrared(model.field,d.anharmonic,d.infrared.temperatureK);
+        const auto probes=LinearRovibrationalBands(model.modes,model.field,warm,d.infrared.temperatureK,false,11);
+        raw.job.massesU=typedMasses;
+        const auto typed=PresentProperties(raw,d);
+        raw.job.massesU.resize(0);
+        for(int j:{10,11}) {
+            const LinearRovibrationalLine* probe=nullptr;
+            for(const auto& l:probes)
+                if(l.lower==0 && l.upperL==0 && l.lowerJ==j && l.upperJ==j+1 && (!probe || l.weight>probe->weight))
+                    probe=&l;
+            if(!probe) throw std::runtime_error("Missing 636 R-branch probe");
+            auto area=[&](const PropertyOutput& spectrum) {
+                double sum=0.;
+                for(const auto& l:spectrum.lines)
+                    if(std::abs(l.energyHartree*Spectral::wavenumberPerHartree-probe->wavenumberCm)<1.e-5)
+                        sum+=l.weight;
+                return sum;
+            };
+            const double reference=area(mixed),entered=area(typed);
+            if(j%2 ? (reference!=0. || entered!=0.) : !(reference>0. && std::abs(entered/reference-1.)<1.e-6))
+                throw std::runtime_error("Typed 16O masses changed 636 exchange symmetry or line strength");
+        }
         d.infrared.naturalCO2=false;
         d.infrared.signal=InfraredSignal::Transmission;
         d.infrared.lengthMm=.001;
@@ -556,6 +593,14 @@ namespace {
         d.infrared.co2StateWidths=true;
         d.infrared.co2LineMixing=true;
         d.infrared.lengthMm=4970.;
+        auto hot=d.infrared;
+        hot.temperatureK=5000.;
+        ValidateInfraredOptions(hot);
+        hot.temperatureK=5001.;
+        bool rejected=false;
+        try { ValidateInfraredOptions(hot); }
+        catch(const std::invalid_argument&) { rejected=true; }
+        if(!rejected) throw std::runtime_error("J-dependent CO2 temperature accepted above 5000 K");
         const auto diluted=PresentProperties(raw,d);
         if(diluted.report.find("N2 balance gas")==std::string::npos ||
            diluted.plot.points.size()!=thin.plot.points.size())

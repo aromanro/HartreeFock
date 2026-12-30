@@ -1,6 +1,6 @@
 # CO₂ self broadening, line mixing and the bend
 
-**Rotationally dependent widths recover most of the missing combination-band absorption.** The measured equivalent width is 83.62 cm⁻¹. A uniform collision width gives 69.80, individual widths give 84.02, and coupling the lines gives 83.76. The last result is 0.17% high. This close agreement applies to an integral over both bands. The individual lines and band edges still differ visibly.
+**Rotationally dependent widths recover most of the missing combination-band absorption.** The measured equivalent width is 83.62 cm⁻¹. A uniform collision width gives 69.80, individual widths give 84.02, and coupling the lines gives 83.76. The last result is 0.17% high for the integral over both bands. The strongest calculated peak with mixing is 7.47 cm⁻¹ below the measured peak, and the RMS transmission error is slightly higher than with individual widths alone.
 
 ![Measured and computed combination bands and asymmetric stretch with three collision models, plus the predicted bend and calculated half-widths](collisions/comparison.png)
 
@@ -19,9 +19,21 @@ RMS transmission errors are in percentage points of incident light. The last two
 | Weak bands, 4600–5400 | 0.789 | **0.766** | 0.769 |
 | All 19,498 samples, 1900–6600 | 3.93 | **3.49** | 3.62 |
 
-**Line mixing improves the absorbed areas but worsens RMS error relative to J-dependent widths alone.** The stretch area changes from 117.39 to 124.97 to 121.43 cm⁻¹, against 120.22 measured. Mixing reduces excessive absorption well into the high-frequency wing. It leaves the sharp edge too far to the left. The previous cold stretch origin was 5.32 cm⁻¹ low. The model includes no adjustable shifts. Overall mean absolute error falls from 0.909 to 0.875 to 0.817 percentage points. See [all metrics](collisions/scores.csv) and [predicted transmissions on the reference grid](collisions/transmission.csv).
+**Line mixing improves the integrated areas of the combination pair and the asymmetric stretch, but increases RMS error in every window relative to J-dependent widths alone.** The stretch area changes from 117.39 to 124.97 to 121.43 cm⁻¹, against 120.22 measured. Mixing reduces excessive absorption in the high-frequency wing. The sharp edge remains too far to the left. The cold stretch origin is 5.32 cm⁻¹ low. The model includes no adjustable shifts. For the weak bands, mixing slightly increases the absolute area error from 0.53 to 0.55 cm⁻¹. Overall mean absolute error falls from 0.909 to 0.875 to 0.817 percentage points. See [all metrics](collisions/scores.csv) and [predicted transmissions on the reference grid](collisions/transmission.csv).
 
-The equivalent width is the integral of 1 − T over wavenumber. It can change even though the transition dipoles and total integrated line strengths stay fixed. A saturated line center already absorbs almost everything. Redistributing some of that opacity to the less saturated regions between lines increases the total absorbed flux. At the strongest combination-band sample the peak absorbed fraction changes from 74.68% to 85.08% to 85.32%, compared with 85.54% measured.
+The equivalent width is the integral of 1 − T over wavenumber. It can change even though the transition dipoles and total integrated line strengths stay fixed. A saturated line center already absorbs almost everything. Redistributing some of that opacity to the less saturated regions between lines increases the total absorbed flux.
+
+### Combination peaks at the same wavenumbers
+
+Each row gives the percentage of incident light absorbed, 100 × (1 − T), at one sample on the experimental grid. Bold values mark each column's maximum in 3500–3850 cm⁻¹. The wavenumbers are rounded for display. The [comparison script](collision_comparison.py) prints these rows with the scores.
+
+| Wavenumber (cm⁻¹) | Measured | Uniform width | J-dependent widths | J-dependent widths + mixing |
+|---:|---:|---:|---:|---:|
+| 3722.17 | 70.26% | 73.57% | **85.07%** | **85.32%** |
+| 3727.47 | 81.15% | **74.68%** | 84.66% | 84.84% |
+| 3729.64 | **85.54%** | 63.33% | 76.16% | 76.42% |
+
+At the measured maximum the mixed calculation underestimates absorption by 9.12 percentage points. At its own maximum it overestimates absorption by 15.05 points. These differences use the unrounded samples. The similar maximum heights conceal the displacement.
 
 ## Why the bend has wings
 

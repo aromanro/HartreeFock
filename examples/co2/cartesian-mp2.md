@@ -49,7 +49,7 @@ Most of the improvement comes from changing the electronic basis. At the larger 
 
 ### Independent intensity check
 
-The cold band strengths are in km/mol. The bend sums both degenerate components. The reference strengths come from a separate [NIST CCCBDB compilation](https://cccbdb.nist.gov/exp2x.asp?casno=124389&charge=0). They were never used to rescale the predictions.
+The calculated cold band strengths are in km/mol. The bend sums both degenerate components. The reference strengths come from the [NIST CCCBDB compilation](https://cccbdb.nist.gov/exp2x.asp?casno=124389&charge=0). The [stretch reference comparison](spherical.md#asymmetric-stretch-strength) explains how the 665.0 km/mol entry differs from the later 296 K line sum. Neither reference was used to rescale the predictions.
 
 | Band | Reference | Original MP2 | Larger MP2 | With CCSD(T) correction |
 |---|---:|---:|---:|---:|
