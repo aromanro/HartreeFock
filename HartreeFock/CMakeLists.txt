@@ -27,6 +27,8 @@ add_library(hartreefock_numerics STATIC
   HermanWallis.cpp
   AnharmonicField.cpp
   Anharmonic.cpp
+  CoupledRotation.cpp
+  CoupledLinear.cpp
   LinearRovibrational.cpp
   InfraredMeasurement.cpp
   CO2Collisions.cpp

@@ -3,6 +3,7 @@
 #include "Quadrupole.h"
 #include "Bend.h"
 #include "CO2Collisions.h"
+#include "CoupledLinear.h"
 #include "GeneralCollision.h"
 #include "SphericalCheck.h"
 #include "DirectTDHF.h"
@@ -39,7 +40,7 @@ const char* usage =
     "hartreefock_co2 quadrupole basis.nw minimum.field output.csv --spherical\n"
     "hartreefock_co2 bend mp2.field delta.field output-prefix\n"
     "Append --j-widths or --mixing (includes J-dependent widths) to spectrum or preset. Pure CO2 by default.\n"
-    "hartreefock_co2 preset basis.nw mp2.field delta.field output.csv [lo_cm hi_cm] [--moment-correction basis.nw] --spherical\n"
+    "hartreefock_co2 preset basis.nw mp2.field delta.field output.csv [lo_cm hi_cm] [--moment-correction basis.nw] [--coupled] --spherical\n"
     "hartreefock_co2 mp2|delta|dipole basis.nw output.field [jobs]\n"
     "hartreefock_co2 harmonic basis.nw mp2.field output-prefix [jobs]\n"
     "hartreefock_co2 full basis.nw minimum.field output-prefix [jobs]\n"
@@ -52,7 +53,8 @@ const char* usage =
     "hartreefock_co2 origins mp2.field output.csv [delta.field|- [cutoff]]\n"
     "hartreefock_co2 dispersion basis.nw mp2.field output.csv\n"
     "hartreefock_co2 spectrum mp2.field output-prefix [delta.field|- [T_K FWHM_cm [atm HWHM_cm_per_atm mol_per_cm2]]]\n"
-    "    [--grid samples.txt] [--mesh-step max_step_cm] [--thin] [--branches]\n"
+    "    [--grid samples.txt] [--mesh-step max_step_cm] [--thin] [--branches] [--coupled states [--no-coriolis]]\n"
+    "--coupled resolves rotation and vibration together in a contracted VCI basis.\n"
     "--branches writes separate P/Q/R monochromatic absorbances at nonzero column, FWHM=0.\n"
     "    [--nitrogen mole_fraction B_cm abs_theta_au cross_C6_au] [--j-widths | --mixing]\n"
     "For nitrogen use total pressure, CO2 column, and --j-widths or --mixing.\n"
@@ -458,7 +460,7 @@ AnharmonicOptions options(int basis,int lower,int upper) {
 // Exercise the exact property-job and display path used by the desktop preset.
 // The comparison script independently convolves the fine transmission mesh.
 void preset(const std::string& path,const char* base,const char* correction,const char* output,double lo,double hi,
-            const char* momentBasis) {
+            const char* momentBasis,bool coupled) {
     Chemistry::Basis basis;
     basis.Load(path);
     PropertyJob job;
@@ -485,6 +487,7 @@ void preset(const std::string& path,const char* base,const char* correction,cons
         cell.co2LineMixing=mixing;
     }
     display.resolveRotation=true;
+    display.coupled.enabled=coupled; // auto state count as in the dialog
     display.anharmonic=options(8,3,6);
     if(!(lo>=0. && hi>lo)) throw std::invalid_argument("Check preset wavenumber range.");
     display.rangeEV=Spectral::SpectrumRange{lo,hi}.toEV(Spectral::SpectrumUnit::InverseCentimeter);
@@ -632,7 +635,7 @@ std::vector<InfraredLine> rigid(const NormalModes& m,const Bands& bands,double k
 
 void simulate(const Grid& base,const Grid* delta,const std::string& prefix,const InfraredMeasurement& p,
               const std::vector<double>& grid,bool thin,const std::optional<NitrogenPartner>& nitrogen,double xN2,
-              bool branches,const co2_response::Data* response) {
+              bool branches,const co2_response::Data* response,const std::optional<CoupledRotation>& coupling) {
     CO2 molecule;
     molecule.radius=base.radius;
     const auto t=delta ? molecule.combine(base.t,delta->radius,delta->t) : base.t;
@@ -665,17 +668,33 @@ void simulate(const Grid& base,const Grid* delta,const std::string& prefix,const
         for(const auto& line:warm.lines) {
             const double area=line.weight*IRKmPerMolFactor;
             expected+=area;
-            if(area>=floor) hot<<iso.name<<','<<line.lower<<','<<line.upper<<','<<line.wavenumberCm<<','<<area<<'\n';
+            if(!coupling && area>=floor)
+                hot<<iso.name<<','<<line.lower<<','<<line.upper<<','<<line.wavenumberCm<<','<<area<<'\n';
         }
-        const auto lines=LinearRovibrationalBands(model.modes,model.field,warm,p.temperatureK,masses[0]==masses[2]);
+        const bool same=masses[0]==masses[2];
+        const auto lines=coupling
+            ? CoupledLinearBands(model.modes,model.field,warm,x,p.temperatureK,same,*coupling)
+            : LinearRovibrationalBands(model.modes,model.field,warm,p.temperatureK,same);
         const double fraction=iso.fraction/abundance;
         double retained=0.,discarded=0.;
+        Eigen::MatrixXd areas;
+        if(coupling) areas.setZero(warm.levels.size(),warm.levels.size());
         for(const auto& line:lines) {
             const double area=line.weight*IRKmPerMolFactor;
+            if(!(area>=0. && std::isfinite(area))) throw std::runtime_error("Invalid rotational strength.");
+            if(coupling) areas(line.lower,line.upper)+=area;
             if(area<floor) { discarded+=area; continue; }
             retained+=area;
         }
-        if(std::abs(retained-expected)>1.e-6*expected)
+        if(coupling) {
+            // J-dependent eigenvectors change absolute strengths. Write their sums
+            // next to the original parent gaps, for the optical-depth check.
+            expected=areas.sum();
+            for(int i=0;i<areas.rows();++i) for(int j=0;j<areas.cols();++j)
+                if(areas(i,j)>=floor) hot<<iso.name<<','<<i<<','<<j<<','
+                    <<warm.levels[j].energyCm-warm.levels[i].energyCm<<','<<areas(i,j)<<'\n';
+        }
+        if(!(expected>0.) || std::abs(retained-expected)>1.e-6*expected)
             throw std::runtime_error("Excessive area lost during rotational splitting or pruning.");
         const auto r=LinearRotorConstants(model.modes,model.field);
         std::optional<CO2CollisionRates> rates,foreign;
@@ -817,6 +836,8 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(command=="preset") {
+        const bool coupled=std::string_view(argv[argc-1])=="--coupled";
+        if(coupled) --argc;
         const char* momentBasis=nullptr;
         if(argc>=8 && std::string_view(argv[argc-2])=="--moment-correction") {
             momentBasis=argv[argc-1];
@@ -825,7 +846,7 @@ int main(int argc,char** argv) try {
         if(argc!=6 && argc!=8) throw std::invalid_argument(usage);
         spherical=archive(argv[3]).spherical();
         preset(argv[2],argv[3],argv[4],argv[5],argc==8 ? number(argv[6]) : 1900.,argc==8 ? number(argv[7]) : 6600.,
-               momentBasis);
+               momentBasis,coupled);
         return 0;
     }
     if(command=="optimize") {
@@ -942,9 +963,21 @@ int main(int argc,char** argv) try {
         std::optional<co2_response::Data> response;
         double xN2=0.;
         bool thin=false,branches=false;
+        std::optional<CoupledRotation> coupling;
         for(int i=end;i<argc;++i) {
             const std::string_view arg=argv[i];
             if(arg=="--grid" && !gridPath && i+1<argc) gridPath=argv[++i];
+            else if(arg=="--coupled" && !coupling && i+1<argc) {
+                const double states=number(argv[++i]);
+                if(states<2 || states>maxAnharmonicStates || std::floor(states)!=states)
+                    throw std::invalid_argument("Check the number of coupled VCI states.");
+                coupling.emplace();
+                coupling->states=int(states);
+                // The electronic geometry remains centrosymmetric for all four isotopes.
+                coupling->permanentDipole.setZero();
+                coupling->progress=p.progress;
+            }
+            else if(arg=="--no-coriolis" && coupling && coupling->coriolis) coupling->coriolis=false;
             else if(arg=="--molecular" && !response && !nitrogen && i+1<argc)
                 response=co2_response::load(argv[++i]);
             else if(arg=="--n2-fraction" && response && !xN2 && i+1<argc) {
@@ -986,7 +1019,7 @@ int main(int argc,char** argv) try {
         if(response && (!base.spherical() || std::abs(base.radius-response->co2RadiusBohr)>1.e-10))
             throw std::invalid_argument("Use the matching spherical CO2 response and electronic field.");
         simulate(base,delta ? &*delta : nullptr,argv[3],p,grid,thin,nitrogen,xN2,branches,
-                 response ? &*response : nullptr);
+                 response ? &*response : nullptr,coupling);
     } else throw std::invalid_argument(usage);
     return 0;
 } catch(const std::exception& e) {

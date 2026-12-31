@@ -1,6 +1,7 @@
 #include "InfraredMeasurement.h"
 
 #include <cmath>
+#include <complex>
 #include <limits>
 #include <numbers>
 #include <stdexcept>
@@ -60,6 +61,36 @@ namespace {
         const auto grouped=SampleInfrared(many,grid,p);
         for (std::size_t j=0; j<grid.size(); ++j)
             near(grouped[j],sum[j],1.e-11,"Grouped pressure wings");
+    }
+
+    void nearlyCoincidentPoles()
+    {
+        using C=std::complex<double>;
+        InfraredMeasurement p;
+        p.pressureAtm=1.;
+        // A remote line and an unresolved doublet in the same block.
+        // Their width difference vanishes and their transfer is tiny.
+        for(double split:{0.,1.e-10}) for(double rate:{1.e-9,1.e-14}) {
+            const std::vector<InfraredLine> lines{
+                {2204.,.5,30.,.12},{2300.,.9,30.,.1,rate},{2300.+split,1.3,30.,.1,rate}};
+            const auto poles=InfraredPoles(lines,p);
+            C area=0.;
+            for(const auto& l:poles) area+=C(l.absorption,l.dispersion);
+            if(!(std::abs(area-2.7)<1.e-12)) throw std::runtime_error("Unresolved lines lost intensity.");
+            for(double x:{2204.,2299.95,2300.,2300.15}) {
+                // Evaluate d^T(x-H)^-1 d directly by eliminating the two
+                // outer rows. The larger link is small but still measurable.
+                const C u(x-2204.,.12), v(x-2300.,.1), w(x-lines[2].wavenumberCm,.1);
+                const C link(0.,-rate);
+                const C d=std::sqrt(.9)-link*(std::sqrt(.5)/u+std::sqrt(1.3)/w);
+                const C direct=.5/u+1.3/w+d*d/(v-link*link*(1./u+1./w));
+                C mixed=0.;
+                for(const auto& l:poles)
+                    mixed+=C(l.absorption,l.dispersion)/C(x-l.centerCm,l.hwhmCm);
+                if(!(std::abs(mixed-direct)<1.e-10*std::abs(direct)))
+                    throw std::runtime_error("Unresolved lines disagree with the direct relaxation response.");
+            }
+        }
     }
 
     void transmission()
@@ -164,6 +195,7 @@ void RunInfraredMeasurementTests()
 {
     dopplerAndInstrument();
     pressureProfiles();
+    nearlyCoincidentPoles();
     transmission();
     triangularResponse();
     parallelSampling();

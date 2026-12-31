@@ -156,7 +156,8 @@ def score(archive, work, dest, models=MODELS):
                 out.writerow([case,name,f'{error:.6g}',f'{widths(work,case,name):.6g}' if check else ''])
 
 
-def figure(dest, filename, title, caption, panels):
+def figure(dest, filename, title, caption, panels, *,
+           keys=('T_special_mixed', 'T_general_mixed'), labels=('Specialized', 'General')):
     gp = f"""
 set encoding utf8
 set term pngcairo size 1700,1650 font 'Segoe UI,16' noenhanced background '#ffffff'
@@ -177,28 +178,27 @@ set style line 4 lc rgb '#52667b' lw 2
 set arrow 1 from screen .082,.921 to screen .119,.921 nohead ls 1
 set label 3 'Measured' at screen .13,.921 tc rgb '#08776e'
 set arrow 2 from screen .31,.921 to screen .347,.921 nohead ls 2
-set label 4 'Specialized' at screen .358,.921 tc rgb '#a43272'
+set label 4 '{labels[0]}' at screen .358,.921 tc rgb '#a43272'
 set arrow 3 from screen .55,.921 to screen .587,.921 nohead ls 3
-set label 5 'General' at screen .598,.921 tc rgb '#304a9d'
+set label 5 '{labels[1]}' at screen .598,.921 tc rgb '#304a9d'
 set label 6 'Both with line mixing' at screen .968,.921 right tc rgb '#41596b'
 set label 7 'Wavenumber (cm⁻¹)' at screen .525,.025 center tc rgb '#41596b'
 """
     for i, (name, lo, hi, top, step, x, obs, sample, curves, dots) in enumerate(panels):
         a = 100*(1-obs)
-        b = 100*(1-curves['T_special_mixed'])
-        c = 100*(1-curves['T_general_mixed'])
+        b, c = (100*(1-curves[key]) for key in keys)
         d = c-b
         z = curves['cm_inv']
         delta = np.max(abs(d[(z>=lo)&(z<=hi)]))
-        scale = next(v*10**np.floor(np.log10(delta)) for v in [1,2,3,4,5,8,10]
-                     if v*10**np.floor(np.log10(delta))>=delta)
+        decade = 10.**np.floor(np.log10(delta)) if delta else 1.
+        scale = next(v*decade for v in [1,2,3,4,5,8,10] if v*decade>=delta)
         measured = 'p ls 1 pt 7 ps 1.25' if dots else 'l ls 1'
-        rms = [100*np.sqrt(np.mean((sample[key]-obs)**2)) for key in ('T_special_mixed','T_general_mixed')]
+        rms = [100*np.sqrt(np.mean((sample[key]-obs)**2)) for key in keys]
         y = .879-.28*i
         gp += block('source',x,a)+block('model',z,b,c,d)
         gp += f"""
 set label 11 '{name}' at screen .082,{y} tc rgb '#102f45' font 'Segoe UI Semibold,18'
-set label 12 'RMS error (pp)     Specialized  {rms[0]:.3f}      General  {rms[1]:.3f}' at screen .968,{y} right tc rgb '#41596b'
+set label 12 'RMS error (pp)     {labels[0]}  {rms[0]:.3f}      {labels[1]}  {rms[1]:.3f}' at screen .968,{y} right tc rgb '#41596b'
 set tmargin at screen {y-.017}
 set bmargin at screen {y-.154}
 set xrange [{lo}:{hi}]
@@ -210,7 +210,7 @@ plot $model u 1:3 w l ls 3, '' u 1:2 w l ls 2, $source u 1:2 w {measured}
 unset label
 unset arrow
 unset ylabel
-set label 13 'General − specialized (pp)' at screen .968,{y-.165} right font 'Segoe UI,13' tc rgb '#52667b'
+set label 13 '{labels[1]} − {labels[0].lower()} (pp)' at screen .968,{y-.165} right font 'Segoe UI,13' tc rgb '#52667b'
 set tmargin at screen {y-.18}
 set bmargin at screen {y-.224}
 set xtics {step} nomirror scale 0 tc rgb '#41596b' font 'Segoe UI,14'
@@ -222,7 +222,7 @@ unset label
     render(dest, gp+'unset multiplot\n')
 
 
-def draw(dest, archive):
+def draw(dest, archive, **style):
     x,t = cell.measured(archive)
     pure = np.genfromtxt(dest/'transmission.csv', delimiter=',', names=True)
     panels = []
@@ -232,7 +232,7 @@ def draw(dest, archive):
         np.testing.assert_allclose(p['cm_inv'],x[sel],rtol=0.,atol=1.e-6)
         top,step = {3500:(100,50),2240:(100,40),4600:(12,100)}[lo]
         panels.append((name,lo,hi,top,step,x[sel],t[sel],p,p,False))
-    figure(dest,'pure','Pure CO₂ absorption','296.75 K    /    1.02 bar    /    30.28 mm',panels)
+    figure(dest,'pure','Pure CO₂ absorption','296.75 K    /    1.02 bar    /    30.28 mm',panels, **style)
     sample = np.genfromtxt(dest/'bend'/'comparison.csv', delimiter=',', names=True)
     curves = np.genfromtxt(dest/'bend'/'prediction.csv', delimiter=',', names=True)
     panels = []
@@ -240,7 +240,7 @@ def draw(dest, archive):
         s,p = sample[sample['case']==case],curves[curves['case']==case]
         name = f'Cell {case}    /    {temp} K    /    {atm:g} atm    /    {length:g} m'
         panels.append((name,580,770,60 if case==11 else 100,20,s['cm_inv'],s['T_measured'],s,p,True))
-    figure(dest,'bend','CO₂ bend in nitrogen','1% CO₂    /    99% N₂    /    Bulanin measurements',panels)
+    figure(dest,'bend','CO₂ bend in nitrogen','1% CO₂    /    99% N₂    /    Bulanin measurements',panels, **style)
 
 
 if __name__ == '__main__':

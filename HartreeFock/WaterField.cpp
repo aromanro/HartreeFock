@@ -279,7 +279,7 @@ namespace {
     }
 }
 
-Model assemble(const SurfaceSpec& s,const Grid& mp,const Grid* delta) {
+Model assemble(const SurfaceSpec& s,const Grid& mp,const Grid* delta,const Eigen::VectorXd& massesU) {
     if(s.molecule.atoms.size()!=3 || s.molecule.atoms[0].Z!=8 ||
         s.molecule.atoms[1].Z!=1 || s.molecule.atoms[2].Z!=1)
         throw std::invalid_argument("Water fields require O H H in that order.");
@@ -322,10 +322,10 @@ Model assemble(const SurfaceSpec& s,const Grid& mp,const Grid* delta) {
     dm(0,4)-=.5*model.dipole/g.x;
     dm(0,7)+=.5*model.dipole/g.x;
     auto& modes=model.modes;
-    modes=AnalyzeVibrations(m,jac.transpose()*h*jac,dm);
+    modes=AnalyzeVibrations(m,jac.transpose()*h*jac,dm,massesU);
     if(modes.frequenciesCm.size()!=3 || !(modes.frequenciesCm.minCoeff()>0.) ||
-       !modes.frequenciesCm.allFinite() || modes.exchangeAxis<0)
-        throw std::runtime_error("H2O minimum requires three real frequencies and equivalent protons.");
+       !modes.frequenciesCm.allFinite() || (!massesU.size() && modes.exchangeAxis<0))
+        throw std::runtime_error("Check the water minimum, frequencies and isotope masses.");
 
     // Dimensionless normal coordinates displace all three atoms. For each
     // distortion rotate the half H-H vector onto x, then undo the rotation

@@ -18,6 +18,9 @@ namespace HartreeFock {
         int lowerJ, upperJ, lowerL, upperL; // absolute vibrational angular momenta
         double wavenumberCm, weight; // same integrated units as AnharmonicLine
         int lowerParity, upperParity; // e = +1, f = -1
+        // Relative optical sign along the same branch and e/f ladder.
+        // Coupled eigenstates are phased against their VCI parents.
+        int phase = 1;
     };
 
     // Supply the complete four-mode VCI field and its spectrum at the

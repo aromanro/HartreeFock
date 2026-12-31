@@ -239,7 +239,7 @@ void AppendCO2Lines(std::vector<InfraredLine>& out,const std::vector<LinearRovib
             return r.width(t.lowerJ,t.upperJ,t.lowerL,t.upperL);
         });
         if(mix && prev && key(*prev)==key(t) && prev->lowerJ+2==t.lowerJ)
-            l.transferFromPrevious=average([&](const auto& r) {
+            l.transferFromPrevious=t.phase*prev->phase*average([&](const auto& r) {
                 return r.coupling(prev->lowerJ,prev->upperJ,t.lowerL,t.upperL);
             });
         out.push_back(l);

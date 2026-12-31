@@ -1,6 +1,7 @@
 #include "Anharmonic.h"
 #include "HermanWallis.h"
 #include "WaterCoupling.h"
+#include "CoupledRotation.h"
 #include "VibrationalSolverPolicy.h"
 #include "CISolver.h"
 #include "CI.h"
@@ -580,9 +581,9 @@ NormalModes VCIRotorBands(const NormalModes& m,const AnharmonicField& f,const An
     return bands;
 }
 
-water::Operators water::project(const NormalModes& m,const AnharmonicField& f,
-    const AnharmonicSpectrum& s,const std::array<Eigen::Matrix3d,3>& u,
-    const WaterCoupling& options,const std::atomic_bool* cancel)
+static detail::RotationOperators projectOperators(const NormalModes& m,const AnharmonicField& f,
+    const AnharmonicSpectrum& s,const std::vector<Eigen::Matrix3d>& u,int n,
+    const CoupledRotation& options,Stop cancel)
 {
     AnharmonicOptions o;
     o.method=AnharmonicMethod::VCI;
@@ -591,38 +592,36 @@ water::Operators water::project(const NormalModes& m,const AnharmonicField& f,
     o.populatedQuanta=0;
     o.maxStates=static_cast<int>(s.levels.size());
     validate(f,o,0.);
-    if (m.exchangeAxis!=1 || !f.rotationalCm.isApprox(m.rotationalCm) ||
-        !options.permanentDipole.allFinite() || options.states<5 || options.states>maxAnharmonicStates ||
-        options.jobs<0 ||
-        options.inertiaOrder<2 || options.inertiaOrder>8 || options.inertiaOrder%2)
-        throw std::invalid_argument("Check H2O axes, VCI angular momentum, dipole and coupled rotor limits.");
-    // Allow large vibrational convergence tests for low J while bounding
-    // the largest dense product space, including the final R branch.
-    const int n=(std::min)(o.maxStates,options.states);
-    if (n*(2*options.maxJ+3)>5000)
-        throw std::length_error("Reduce the number of coupled water states or the lower J limit.");
+    if (!f.rotationalCm.isApprox(m.rotationalCm) || !options.permanentDipole.allFinite() ||
+        options.jobs<0 || options.inertiaOrder<2 || options.inertiaOrder>8 || options.inertiaOrder%2)
+        throw std::invalid_argument("Check VCI angular momentum, dipole and coupled rotor limits.");
+    const int modes=int(u.size());
+    const int shells=o.basisQuanta+1+options.inertiaOrder/2;
+    double products=1.;
+    for (int k=1;k<=modes;++k) products*=double(shells+k)/k;
+    if (products*(240.*n+600.*modes)>double(CIWorkspaceLimit({})))
+        throw std::length_error("Coupled rotation exceeds workspace. Reduce the basis, states or inertia order.");
     const Basis basis(f.frequenciesCm,o.basisQuanta+1+options.inertiaOrder/2,cancel);
     const int size=int(s.basis.rows()), rows=int(basis.keys.size());
-    if (size!=basis.sizes[o.basisQuanta]) throw std::invalid_argument("Incomplete water VCI basis.");
-    for (int i=0;i<size;++i) for (int k=0;k<3;++k)
+    if (size!=basis.sizes[o.basisQuanta]) throw std::invalid_argument("Incomplete VCI basis.");
+    for (int i=0;i<size;++i) for (int k=0;k<modes;++k)
         if (s.basis(i,k)!=number(basis.keys[i],k))
-            throw std::invalid_argument("Unexpected water VCI product order.");
+            throw std::invalid_argument("Unexpected VCI product order.");
     const MatrixXd v=s.coefficients.leftCols(n);
-    Operators out;
-    out.muA=out.muB=MatrixXd::Zero(n,n);
+    detail::RotationOperators out;
+    for (auto& mu:out.mu) mu.setZero(n,n);
     for (int a=0;a<3;++a) {
         MatrixXd mu=projectedDipole(f,basis,a,v);
         mu.diagonal().array()+=options.permanentDipole[a];
-        out.muA+=m.axes(a,0)*mu;
-        out.muB+=m.axes(a,1)*mu;
+        for (int i=0;i<3;++i) out.mu[i]+=m.axes(a,i)*mu;
     }
 
     // Form the inverse Eckart tensor as (1+U)^-2, with U linear
     // in the coordinates. Apply powers before projection. A path from
-    // the VCI space to i*pi_c V (up to two extra quanta) in eight steps
+    // the VCI space to i*pi V (up to two extra quanta) in eight steps
     // can reach at most five shells beyond the basis.
     std::vector<Eigen::Triplet<double>> entries;
-    for (int k=0;k<3;++k) {
+    for (int k=0;k<modes;++k) {
         const auto q=basis.matrix({{{k},1,1.}},rows,rows);
         for (int j=0;j<rows;++j) for (Sparse::InnerIterator it(q,j);it;++it)
             for (int a=0;a<3;++a) for (int b=0;b<3;++b)
@@ -630,6 +629,7 @@ water::Operators water::project(const NormalModes& m,const AnharmonicField& f,
     }
     Sparse U(3*rows,3*rows);
     U.setFromTriplets(entries.begin(),entries.end());
+    std::vector<Eigen::Triplet<double>>().swap(entries);
     MatrixXd power=MatrixXd::Zero(3*rows,3*n);
     for (int a=0;a<3;++a) power.block(a*rows,a*n,size,n)=v;
     MatrixXd inverse=power;
@@ -638,16 +638,96 @@ water::Operators water::project(const NormalModes& m,const AnharmonicField& f,
         power=U*power;
         inverse+=(d%2 ? -1.-d : 1.+d)*power;
     }
-    out.A=m.rotationalCm[0]*v.transpose()*inverse.topLeftCorner(size,n);
-    out.B=m.rotationalCm[1]*v.transpose()*inverse.block(rows,n,size,n);
-    out.C=m.rotationalCm[2]*v.transpose()*inverse.block(2*rows,2*n,size,n);
-    out.AB=std::sqrt(m.rotationalCm[0]*m.rotationalCm[1])*v.transpose()*inverse.block(0,n,size,n);
-    // In the right-handed (a,b,a cross b) frame, pi_c = -i L.
-    // Antisymmetrize <C v | L v> to implement the anticommutator.
-    const MatrixXd cl=m.axes.determinant()*m.rotationalCm[2]*inverse.bottomRightCorner(rows,n).transpose()
-        *(angularMomentum(f,basis,2,size)*v);
-    out.coriolis=cl-cl.transpose();
+    power.resize(0,0);
+    // Keep the full tensor in {B,L}, even for a planar molecule. L
+    // connects levels up to two shells above the contracted basis.
+    for (auto& c:out.coriolis) c.setZero(n,n);
+    for (int b=0;b<3;++b) {
+        check(cancel);
+        MatrixXd lv;
+        if (options.coriolis && m.rotationalCm[b]) lv=angularMomentum(f,basis,b,size)*v;
+        for (int a=0;a<3;++a) {
+            const double scale=std::sqrt(m.rotationalCm[a]*m.rotationalCm[b]);
+            const auto part=inverse.block(b*rows,a*n,rows,n);
+            const MatrixXd projected=scale*v.transpose()*part.topRows(size);
+            out.B[a][b]=.5*(projected+projected.transpose());
+            if (lv.size() && scale) {
+                const MatrixXd cross=scale*part.transpose()*lv;
+                out.coriolis[a]+=cross-cross.transpose();
+            }
+            if (!out.B[a][b].allFinite() || !out.coriolis[a].allFinite() || !out.mu[a].allFinite())
+                throw std::domain_error("Nonfinite coupled rotor operator.");
+        }
+    }
     return out;
+}
+
+detail::RotationOperators detail::ProjectRotation(const NormalModes& m,const AnharmonicField& f,
+    const AnharmonicSpectrum& s,const VectorXd& x,const CoupledRotation& options,Stop cancel)
+{
+    check(cancel);
+    const int count=int(s.levels.size()),size=int(s.basis.rows()),d=int(f.frequenciesCm.size());
+    if (count<2 || count>maxAnharmonicStates || size<count || size>maxVCIBasisStates ||
+        d<1 || d>maxAnharmonicModes || s.basis.cols()!=d || s.basis.minCoeff()<0 ||
+        s.basis.maxCoeff()>16 || s.coefficients.rows()!=size || s.coefficients.cols()!=count ||
+        !s.coefficients.allFinite() || options.states<2 || options.states>maxAnharmonicStates ||
+        m.modes.cols()!=d || d!=3*m.massesU.size()-(m.rotor==Rotor::Linear ? 5 : 6) ||
+        (!f.modes.empty() && f.modes.size()!=size_t(d)) || !m.frequenciesCm.allFinite() ||
+        !(m.modes.transpose()*m.modes).isIdentity(1.e-6))
+        throw std::invalid_argument("Coupled rotation requires a complete set of normal modes and valid VCI states.");
+    for (int i=0;i<count;++i)
+        if (!std::isfinite(s.levels[i].energyCm) || (i && s.levels[i].energyCm<s.levels[i-1].energyCm) ||
+            !(s.levels[i].population>=0. && s.levels[i].population<=1.))
+            throw std::invalid_argument("Check VCI level energies, ordering and populations.");
+    int n=(std::min)(count,options.states);
+    while (n<count && s.levels[n].energyCm-s.levels[n-1].energyCm<=1.e-6) ++n;
+    const auto v=s.coefficients.leftCols(n);
+    if (!(v.transpose()*v).isIdentity(1.e-6))
+        throw std::invalid_argument("Coupled rotation requires orthonormal VCI states.");
+    // G = dB/dQ = -2 sqrt(B_e) U sqrt(B_e) sqrt(omega).
+    // For linear molecules the axial row and column stay zero.
+    const auto gradients=rotationGradients(m,x);
+    const auto root=m.massesU.cwiseSqrt().eval();
+    MatrixXd r=Eigen::Map<const MatrixXd>(x.data(),3,m.massesU.size());
+    const Vector3d center=r*m.massesU/m.massesU.sum();
+    r.colwise()-=center;
+    r=r*root.asDiagonal();
+    for (int i=0;i<d;++i) {
+        const Eigen::Map<const MatrixXd> mode(m.modes.col(i).data(),3,root.size());
+        const Eigen::Matrix3d cross=r*mode.transpose();
+        if ((mode*root).norm()>1.e-6*root.norm() ||
+            (cross-cross.transpose()).norm()>1.e-6*r.norm())
+            throw std::invalid_argument("Coupled rotation requires mass-weighted Eckart displacements.");
+    }
+    std::vector<Eigen::Matrix3d> u(d,Eigen::Matrix3d::Zero());
+    for (int k=0;k<d;++k) {
+        const int mode=f.modes.empty() ? k : f.modes[k];
+        if (mode<0 || mode>=d || !(std::abs(f.frequenciesCm[k]-m.frequenciesCm[mode])<1.e-6))
+            throw std::invalid_argument("Coupled rotor and field modes do not match.");
+        for (int a=0;a<3;++a) for (int b=0;b<3;++b) {
+            const double scale=m.rotationalCm[a]*m.rotationalCm[b];
+            if (scale) u[k](a,b)=-.5*gradients[mode](a,b)*std::sqrt(wavenumberPerHartree/(f.frequenciesCm[k]*scale));
+        }
+    }
+    return projectOperators(m,f,s,u,n,options,cancel);
+}
+
+water::Operators water::project(const NormalModes& m,const AnharmonicField& f,
+    const AnharmonicSpectrum& s,const std::array<Eigen::Matrix3d,3>& u,
+    const WaterCoupling& options,const std::atomic_bool* cancel)
+{
+    if (m.exchangeAxis!=1 || options.states<5 || options.states>maxAnharmonicStates)
+        throw std::invalid_argument("Check H2O axes and coupled rotor limits.");
+    const int n=(std::min)(int(s.levels.size()),options.states);
+    if (n*(2*options.maxJ+3)>5000)
+        throw std::length_error("Reduce the number of coupled water states or the lower J limit.");
+    CoupledRotation settings;
+    settings.jobs=options.jobs;
+    settings.inertiaOrder=options.inertiaOrder;
+    settings.permanentDipole=options.permanentDipole;
+    const auto op=projectOperators(m,f,s,{u.begin(),u.end()},n,settings,cancel);
+    return {op.B[0][0],op.B[1][1],op.B[2][2],op.B[0][1],
+            m.axes.determinant()*op.coriolis[2],op.mu[0],op.mu[1]};
 }
 
 void SetVibrationalAngularMomentum(AnharmonicField& f,const NormalModes& m)

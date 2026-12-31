@@ -8,6 +8,7 @@ import subprocess
 
 from lyman import check as check_lyman
 from rotational import check as check_rotor
+from coupled import check as check_coupled
 
 HERE = Path(__file__).resolve().parent
 BASIS = HERE.parents[1] / "HartreeFock"
@@ -88,6 +89,7 @@ def check(exe, jobs, verify_field=False):
         print(f"HF  {mode:14s} mean absolute error {mean(shifts):.6f} cm^-1, "
               f"relative strength error {mean(relative):.6f} percentage points")
     check_rotor(exe)
+    check_coupled(exe)
 
 
 if __name__ == "__main__":

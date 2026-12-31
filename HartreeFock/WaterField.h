@@ -43,5 +43,8 @@ namespace HartreeFock::water {
         AnharmonicField field;
         double energy, dipole;
     };
-    Model assemble(const SurfaceSpec&,const Grid& mp,const Grid* delta=nullptr);
+    // Optional O,H,H isotope masses in u. Rebuild the mass-weighted
+    // normal coordinates and tensors on the same electronic surface.
+    Model assemble(const SurfaceSpec&,const Grid& mp,const Grid* delta=nullptr,
+                   const Eigen::VectorXd& massesU={});
 }

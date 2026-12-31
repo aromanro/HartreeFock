@@ -21,8 +21,8 @@ using namespace HartreeFock;
 namespace {
 const char* usage =
     "hartreefock_hydrogen H basis layers [--cartesian|--spherical] [--finite-mass]\n"
-    "hartreefock_hydrogen HF basis method points T_K [--cartesian|--spherical] [--jobs n] [--save-curve path] [--finite-field] [--rotor]\n"
-    "hartreefock_hydrogen HF basis saved curve.csv T_K [--rotor]";
+    "hartreefock_hydrogen HF basis method points T_K [--cartesian|--spherical] [--jobs n] [--save-curve path] [--finite-field] [--rotor|--coupled states]\n"
+    "hartreefock_hydrogen HF basis saved curve.csv T_K [--rotor|--coupled states]";
 
 int integer(const std::string& value)
 {
@@ -81,7 +81,8 @@ void hydrogen(const Chemistry::Basis& basis, int layers, bool spherical, bool fi
 }
 
 void fluoride(const Chemistry::Basis& basis, const std::string& method, const std::string& gridOrFile,
-              double temperature, bool spherical, int jobs, const std::string& output, bool rotor, bool finiteField)
+              double temperature, bool spherical, int jobs, const std::string& output, bool rotor,
+              bool finiteField, std::optional<int> coupled)
 {
     SurfaceSpec s;
     std::istringstream input("2\nhydrogen fluoride\nH 0 0 0\nF 0 0 1.73\n");
@@ -146,6 +147,7 @@ void fluoride(const Chemistry::Basis& basis, const std::string& method, const st
               << (v.energiesHartree[1] - v.energiesHartree[0])*Spectral::wavenumberPerHartree
               << " cm^-1\n";
     if (rotor) return fluorideRotor(curve,v,temperature);
+    if (coupled) return fluorideCoupled(curve,v,temperature,*coupled);
     std::cout << "line,lower_J,upper_J,cm_inv,weight\n";
     for (const auto& t : RadialInfrared(curve, curve.reducedMass, 2, 1, 13, temperature))
         std::cout << (t.upperJ > t.lowerJ ? "R(" : "P(") << t.lowerJ << ")," << t.lowerJ << ','
@@ -160,12 +162,14 @@ int main(int argc, char** argv) try {
     const bool atom=target=="H", saved=!atom && std::string(argv[3])=="saved";
     if (!atom && (target!="HF" || argc<6)) throw std::invalid_argument(usage);
     std::optional<bool> convention;
+    std::optional<int> coupled;
     bool finiteMass=false, rotor=false, finiteField=false;
     std::string output;
     int jobs=1;
     for (int i=atom ? 4 : 6; i<argc; ++i) {
         const std::string option=argv[i];
-        if (!atom && option=="--rotor" && !rotor) rotor=true;
+        if (!atom && option=="--rotor" && !rotor && !coupled) rotor=true;
+        else if (!atom && option=="--coupled" && !rotor && !coupled && i+1<argc) coupled=integer(argv[++i]);
         else if (saved) throw std::invalid_argument(usage);
         else if (!atom && option=="--finite-field" && !finiteField) finiteField=true;
         else if (option=="--cartesian" || option=="--spherical") {
@@ -186,7 +190,7 @@ int main(int argc, char** argv) try {
         const double temperature=std::stod(argv[5],&read);
         if (read!=std::string(argv[5]).size() || !std::isfinite(temperature) || temperature<=0.)
             throw std::invalid_argument("Expected a positive temperature in kelvin.");
-        fluoride(basis, argv[3], argv[4], temperature, spherical, jobs, output, rotor, finiteField);
+        fluoride(basis, argv[3], argv[4], temperature, spherical, jobs, output, rotor, finiteField,coupled);
     }
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

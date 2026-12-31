@@ -99,6 +99,11 @@ namespace HartreeFock {
         double mp2RadiusBohr = 0.;
         std::string archiveDescription;
     };
+    struct CoupledRotorSettings {
+        bool enabled=false, coriolis=true;
+        int states=0; // 0 selects 40 for tops or all retained levels for linear molecules
+        std::optional<int> maxLowerJ;
+    };
     struct PropertyDisplay {
         Spectral::SpectrumUnit unit = Spectral::SpectrumUnit::InverseCentimeter;
         Spectral::ElectronicSpectrum::LineShape profile = Spectral::ElectronicSpectrum::LineShape::Stick;
@@ -120,6 +125,7 @@ namespace HartreeFock {
         double evenSpinWeight = 1., oddSpinWeight = 1.;
         bool absoluteIR = false; // harmonic and anharmonic integrated intensities in km/mol
         RotorModel rotor;
+        CoupledRotorSettings coupled; // all-mode VCI, replot only
         RadialModel radialModel = RadialModel::DVR;
         AnharmonicOptions anharmonic;
         InfraredOptions infrared;

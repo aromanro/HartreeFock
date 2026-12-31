@@ -128,10 +128,15 @@ temperature, pressure, composition, broadening and line mixing. It also
 starts a fresh calculation and checks progress, cancellation and retention
 of the previous chart.
 
+The [coupled rotor tests](HartreeFock/WaterRotationTests.cpp) in `--vibrations` compare the general top against the dedicated water solver line by line and exercise six modes of a nonplanar four-atom molecule. The [linear checks](HartreeFock/LinearRovibrationalTests.cpp) cover a radial two-level problem, axial symmetry of distinct ends, Coriolis shifts and amplitudes, spin parity and thermal weights.
+
 Run `python -B tests/molecular_ir_smoke.py` to calculate hydrogen fluoride
 alone and in H₂, switch Herman–Wallis intensities on harmonic and VCI replots, change the gas-cell settings and test recalculation of
-the partner response. The [molecular collision checks](MOLECULAR_COLLISIONS.md#checks)
-in `--vibrations` also exercise the numerical API without opening the app.
+the partner response. It also checks the coupled and Coriolis switches on Replot.
+The [molecular collision checks](MOLECULAR_COLLISIONS.md#checks) in `--vibrations`
+rotate H₂CO and NH₃ and check that the collision rates and mixed gas spectra
+are unchanged. The [line mixing tests](HartreeFock/InfraredMeasurementTests.cpp)
+compare nearly coincident poles with the direct relaxation response.
 
 Run `python -B tests/h2o_smoke.py` to check switching between the CO₂ and
 H₂O presets. The [water test](tests/h2o_smoke.py) uses the [packaged
@@ -139,7 +144,7 @@ water fields](examples/h2o/README.md) to calculate a gas-cell spectrum
 and replot it with the ordinary IR controls. It switches [coupled
 rotation](examples/h2o/coupled.md) on and off, checks changes to the
 correction and clears the saved fields when the atom list changes.
-The fresh grid calculation uses MP2/STO-3G to keep the test small.
+It also tests general coupled rotation and recalculates the modes for HDO on the saved electronic grid. The fresh grid calculation uses MP2/STO-3G to keep the test small.
 
 Run `python -B tests/scan_smoke.py` to check recovery from a failed scan point, neutral NO with automatic populations, cancellation during a large integral calculation and replotting a saved Structure result afterwards. As with the other Windows smoke tests, you may pass the application path as the first argument.
 

@@ -607,6 +607,13 @@ namespace {
         for(const auto& l:resolved.lines) after+=l.weight;
         if(!(before>0. && std::abs(after/before-1.)<1.e-10))
             throw std::runtime_error("VCI rotation changed the net integrated intensity");
+        d.coupled.enabled=true;
+        d.coupled.maxLowerJ=8;
+        const auto coupled=PresentProperties(raw,d);
+        if(coupled.lines.empty() || coupled.report.find("rotational Coriolis on")==std::string::npos ||
+           coupled.report.find("CO2 rovibrational lines")==std::string::npos)
+            throw std::runtime_error("Missing CO2 coupled VCI replot");
+        d.coupled={};
         d.resolveRotation=false;
         const auto vibration=PresentProperties(raw,d);
         if(!vibration.anharmonic || vibration.lines.size()!=vibration.anharmonic->lines.size() ||
@@ -777,6 +784,13 @@ namespace {
         if(waterRotation.report.find("H2O rovibrational lines")==std::string::npos ||
            waterRotation.lines.size()<=waterRotation.anharmonic->lines.size())
             throw std::runtime_error("Water VCI asymmetric-top structure missing");
+        d.coupled.enabled=true;
+        d.coupled.maxLowerJ=3;
+        const auto top=PresentProperties(raw,d);
+        if(top.lines.empty() || top.report.find("rotational Coriolis on")==std::string::npos ||
+           top.report.find("H2O rovibrational lines")==std::string::npos)
+            throw std::runtime_error("Missing general coupled top replot");
+        d.coupled={};
         d.resolveRotation=false;
         d.anharmonic.maxQuanta=3;
         d.anharmonic.populatedQuanta=2;

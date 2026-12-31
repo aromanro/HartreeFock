@@ -1,5 +1,7 @@
 #include "LinearRovibrational.h"
+#include "CoupledLinear.h"
 #include "Constants.h"
+#include <Eigen/Geometry>
 #include <cmath>
 #include <stdexcept>
 
@@ -128,6 +130,149 @@ namespace {
         catch (const std::invalid_argument&) { rejected=true; }
         require(rejected,"Accepted inconsistent terminal masses");
     }
+
+    void axialProjection() {
+        // Unequal masses and bonds, atoms in H,N,C order. Use the
+        // opposite phase for one bend and an interleaved field order.
+        Example a;
+        auto& m=a.m;
+        auto& f=a.f;
+        m.massesU<<1.,14.,12.;
+        const Eigen::Vector3d coord(0.,4.2,2.);
+        const Eigen::Vector3d root=m.massesU.cwiseSqrt();
+        const Eigen::Vector3d centered=coord.array()-coord.dot(m.massesU)/m.massesU.sum();
+        const Eigen::Vector3d radial=root.cwiseProduct(centered);
+        const Eigen::Vector3d bend=root.cross(radial).normalized();
+        const double b=Spectral::wavenumberPerHartree/(2.*radial.squaredNorm()*ElectronMassesPerU);
+        m.rotationalCm<<0.,b,b;
+        Eigen::VectorXd x=Eigen::VectorXd::Zero(9);
+        m.modes.setZero();
+        for (int i=0;i<3;++i) {
+            x[3*i]=coord[i];
+            m.modes(3*i+1,0)=bend[i];
+            m.modes(3*i+2,1)=-bend[i];
+            m.modes(3*i,2)=radial.normalized()[i];
+            m.modes(3*i,3)=bend[i];
+        }
+        m.frequenciesCm<<701.,702.,2100.,3300.;
+        f.modes={2,0,3,1};
+        f.frequenciesCm<<2100.,701.,3300.,702.;
+        f.dipole1.setZero();
+        f.dipole1(0,0)=.7;
+        f.dipole1(0,2)=.2;
+        f.dipole1(1,1)=1.;
+        f.dipole1(2,3)=-1.01;
+        f.dipole1(0,3)=.004;
+        f.cubicCm(1,5)=.3;
+        f.cubicCm(2,10)=-4.;
+        f.quarticCm(5,5)=8.;
+        f.dipole2(0,5)=.2;
+        f.dipole3(1,21)=.3;
+        const auto model=SymmetrizeAxialTriatomic(m,f);
+        const auto& g=model.field;
+        require(g.frequenciesCm[1]==g.frequenciesCm[3] && model.modes.frequenciesCm[0]==g.frequenciesCm[1] &&
+            std::abs(g.dipole1(1,1)+g.dipole1(2,3))<1.e-12 && std::abs(g.dipole1(0,3))<1.e-12 &&
+            std::abs(g.dipole1(0,0)-.7)<1.e-12 && std::abs(g.dipole1(0,2)-.2)<1.e-12 &&
+            std::abs(g.cubicCm(1,5))<1.e-12 && std::abs(g.cubicCm(2,10)+4.)<1.e-12 &&
+            std::abs(g.quarticCm(5,5)-3.*g.quarticCm(5,15))<1.e-12 &&
+            std::abs(g.dipole2(0,5)-g.dipole2(0,15))<1.e-12 &&
+            std::abs(g.dipole3(1,21)+g.dipole3(2,63))<1.e-12,"Incorrect axial triatomic projection");
+        AnharmonicOptions o;
+        o.method=AnharmonicMethod::VCI;
+        const auto s=AnharmonicInfrared(g,o,296.);
+        CoupledRotation options;
+        options.states=70;
+        options.permanentDipole=Eigen::Vector3d::UnitX();
+        const auto lines=CoupledLinearBands(model.modes,g,s,x,296.,false,options,4);
+        bool q=false,odd=false;
+        for (const auto& t:lines) if (!t.lower) {
+            if (t.lowerJ==t.upperJ && t.upperL) q=true;
+            if (t.lowerJ%2 && !t.upperL) odd=true;
+        }
+        require(q && odd,"Missing heteronuclear linear branches");
+        f.higherPotential.push_back({{0,0,0,0,0},.1});
+        bool rejected=false;
+        try { SymmetrizeAxialTriatomic(m,f); }
+        catch (const std::invalid_argument&) { rejected=true; }
+        require(rejected,"Silently truncated high-order axial potential");
+    }
+
+    void coupled() {
+        // The R(0) excited eigenvector is proportional to (1,10+sqrt(101)).
+        // Its absolute dipole includes the signed permanent contribution.
+        Eigen::Matrix2d b,mu;
+        b<<2.,.5,.5,2.;
+        mu<<1.,.1,.1,2.;
+        const auto hf=detail::CoupledDiatomicBands(Eigen::Vector2d(0.,20.),b,mu,0.,0);
+        const double ratio=10.+std::sqrt(101.),nu=4.+ratio;
+        const double dipole=(1.+.1*ratio)/std::sqrt(1.+ratio*ratio);
+        require(hf.size()==1 && std::abs(hf.front().wavenumberCm-nu)<1.e-12 &&
+            std::abs(hf.front().weight*Spectral::wavenumberPerHartree/(2.*nu)-dipole*dipole)<1.e-12,
+            "Coupled radial eigenvalue or transition amplitude");
+
+        Example x;
+        constexpr double B=.05;
+        x.m.rotationalCm<<0.,B,B;
+        SetVibrationalAngularMomentum(x.f,x.m);
+        Eigen::VectorXd geometry=Eigen::VectorXd::Zero(9);
+        geometry[6]=std::sqrt(Spectral::wavenumberPerHartree/(4.*14.*ElectronMassesPerU*B));
+        geometry[0]=-geometry[6];
+        AnharmonicOptions o;
+        o.method=AnharmonicMethod::VCI;
+        o.basisQuanta=4;
+        o.maxQuanta=2;
+        CoupledRotation options;
+        options.states=70;
+        options.jobs=1;
+        const auto s=AnharmonicInfrared(x.f,o);
+        auto bend=[&](bool coupling) {
+            options.coriolis=coupling;
+            const auto lines=CoupledLinearBands(x.m,x.f,s,geometry,0.,true,options);
+            for (const auto& t:lines) if (t.upper==1 && t.upperL==1) return t;
+            throw std::runtime_error("Missing coupled R(0) bend");
+        };
+        const auto on=bend(true),off=bend(false);
+        // In the small-B limit only the stretch and stretch + two-bend
+        // Sigma partners shift the J'=1 bending doublet's e component.
+        // The first also interferes with the bare transverse R(0) dipole.
+        const double z=std::sqrt(1900./500.),g=.5*(z+1./z),d=.5*(z-1./z);
+        const double shift=-8.*B*B*(g*g/1400.+d*d/2400.);
+        const double change=on.weight/off.weight*(off.wavenumberCm/on.wavenumberCm)-1.;
+        require(std::abs((on.wavenumberCm-off.wavenumberCm)/shift-1.)<.003 &&
+                std::abs(change/(8.*B*g/1400.)-1.)<.003,
+                "Linear Coriolis energy or signed intensity response");
+        options.coriolis=true;
+        const auto warm=AnharmonicInfrared(x.f,o,350.);
+        // With J=0 and spin-zero ends only the ground and symmetric
+        // stretch remain in the thermal sum of the populated parents.
+        const auto restricted=CoupledLinearBands(x.m,x.f,warm,geometry,350.,true,options,0);
+        const double kT=350.*BoltzmannHartreePerK*Spectral::wavenumberPerHartree;
+        const double expected=-std::expm1(-on.wavenumberCm/kT)/(1.+std::exp(-1270./kT));
+        double ratioWarm=0.;
+        for (const auto& t:restricted)
+            if (!t.lower && t.upper==1) ratioWarm+=t.weight/on.weight;
+        require(std::abs(ratioWarm-expected)<1.e-10,"Incorrect coupled linear thermal partition");
+        for (bool equivalent:{false,true}) {
+            const auto lines=CoupledLinearBands(x.m,x.f,warm,geometry,350.,equivalent,options,6);
+            bool odd=false,q=false,delta=false;
+            for (const auto& t:lines) {
+                require(t.lowerJ>=t.lowerL && t.upperJ>=t.upperL &&
+                    (t.lowerJ==t.upperJ ? -t.lowerParity : t.lowerParity)==t.upperParity &&
+                    (t.lowerL || t.lowerParity==1) && (t.upperL || t.upperParity==1) &&
+                    t.weight>0. && std::abs(t.phase)==1,"Bad coupled linear parity or intensity");
+                if (!t.lower && t.lowerJ%2) odd=true;
+                if (!t.lower && t.lowerJ==t.upperJ) q=true;
+                if (t.lowerL==1 && t.upperL==2) delta=true;
+            }
+            require(odd!=equivalent && q && delta,"Coupled linear bend, hot band or spin selection");
+        }
+        x.m.axes.col(2)*=-1.;
+        SetVibrationalAngularMomentum(x.f,x.m);
+        const auto reversed=bend(true);
+        require(std::abs(reversed.weight/on.weight-1.)<1.e-10 &&
+                std::abs(reversed.wavenumberCm-on.wavenumberCm)<1.e-9,
+                "Linear response depends on principal-axis handedness");
+    }
 }
 
 void RunLinearRovibrationalTests()
@@ -135,4 +280,6 @@ void RunLinearRovibrationalTests()
     constants();
     contours(false);
     contours(true);
+    coupled();
+    axialProjection();
 }

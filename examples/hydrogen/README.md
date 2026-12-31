@@ -10,6 +10,8 @@ For the CO₂ gas cell and comparison with measured transmission, see the [CO₂
 
 The [rotational intensity comparison](rotational.md) separates the effect of line frequency from the Herman–Wallis change in transition dipole. It checks absolute intensities with finite-field CCSD dipoles. The radial solver used for the HF tables below already solves the nuclear motion separately at each J.
 
+The [coupled rotation–vibration comparison](coupled.md) checks the general linear solver against both measured lines and the direct radial calculation. It uses the same spherical CCSD potential and dipoles as the Herman–Wallis comparison.
+
 ![Measured and calculated HF fundamental lines with the Cartesian CCSD calculation above the measured wavenumbers.](hf.png)
 
 The Cartesian CCSD calculation places all 21 observed transitions too high. The error falls from +14.41 cm⁻¹ at P(10) to +2.65 cm⁻¹ at R(10). A uniform frequency shift would leave errors in the rotational spacings. Using spherical functions in the same 6-31+G\*\* basis reduces the mean absolute position error from **8.05 to 6.12 cm⁻¹**.

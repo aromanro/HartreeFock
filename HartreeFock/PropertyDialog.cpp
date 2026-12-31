@@ -322,6 +322,7 @@ namespace {
 			  numericalRequired(requireNumerical), fixedModes(gridModes) {}
 		ForceFieldOptions field;
 		AnharmonicOptions options;
+		HartreeFock::CoupledRotorSettings coupling;
 
 	private:
 		const bool numericalRequired;
@@ -403,6 +404,9 @@ namespace {
 			GetDlgItem(IDC_ANH_RESONANCE)->EnableWindow(!vci);
 			GetDlgItem(IDC_ANH_ALGORITHM)->EnableWindow(vci);
 			GetDlgItem(IDC_ANH_MAX_STATES)->EnableWindow(vci);
+			GetDlgItem(IDC_ANH_COUPLED)->EnableWindow(vci);
+			for (int id : { IDC_ANH_CORIOLIS, IDC_ANH_COUPLED_STATES, IDC_ANH_COUPLED_J })
+				GetDlgItem(id)->EnableWindow(vci && IsDlgButtonChecked(IDC_ANH_COUPLED) == BST_CHECKED);
 			CString hint = vci ?
 				L"0 selects all levels. Enter 2 to 600 for the lowest levels.\r\n"
 				L"Above 600 basis states, limit the levels and use Automatic or Davidson-Liu.\r\n"
@@ -434,6 +438,10 @@ namespace {
 			for (const auto* label : { L"Automatic", L"Dense", L"Davidson-Liu" })
 				SendDlgItemMessage(IDC_ANH_ALGORITHM, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
 			SendDlgItemMessage(IDC_ANH_ALGORITHM, CB_SETCURSEL, static_cast<int>(options.algorithm));
+			CheckDlgButton(IDC_ANH_COUPLED, coupling.enabled);
+			CheckDlgButton(IDC_ANH_CORIOLIS, coupling.coriolis);
+			SetDlgItemInt(IDC_ANH_COUPLED_STATES, coupling.states);
+			if (coupling.maxLowerJ) SetDlgItemInt(IDC_ANH_COUPLED_J, *coupling.maxLowerJ);
 			SetDlgItemInt(IDC_ANH_MAX_STATES, options.maxStates);
 			showNumber(IDC_ANH_RESONANCE, options.resonanceCm);
 			SetDlgItemInt(IDC_ANH_BASIS, options.basisQuanta);
@@ -446,7 +454,8 @@ namespace {
 		BOOL OnCommand(WPARAM w, LPARAM l) override
 		{
 			const int id = LOWORD(w);
-			if ((HIWORD(w) == CBN_SELCHANGE && (id == IDC_ANH_SOLVER || id == IDC_ANH_ALGORITHM)) ||
+			if ((id == IDC_ANH_COUPLED && HIWORD(w) == BN_CLICKED) ||
+				(HIWORD(w) == CBN_SELCHANGE && (id == IDC_ANH_SOLVER || id == IDC_ANH_ALGORITHM)) ||
 				(HIWORD(w) == EN_CHANGE && (id == IDC_ANH_MODES || id == IDC_ANH_STEP || id == IDC_ANH_BASIS ||
 					id == IDC_ANH_FINAL || id == IDC_ANH_POPULATED || id == IDC_ANH_MAX_STATES)))
 				selectSolver();
@@ -457,6 +466,20 @@ namespace {
 		{
 			try {
 				readInputs(field, options);
+				coupling.enabled = options.method == AnharmonicMethod::VCI && IsDlgButtonChecked(IDC_ANH_COUPLED) == BST_CHECKED;
+				if (coupling.enabled) {
+					coupling.coriolis = IsDlgButtonChecked(IDC_ANH_CORIOLIS) == BST_CHECKED;
+					if (!Parse::number(value(IDC_ANH_COUPLED_STATES), coupling.states) ||
+						(coupling.states && (coupling.states < 2 || coupling.states > HartreeFock::maxAnharmonicStates)))
+						throw std::invalid_argument("Enter 2 to 600 coupled levels including ground, or 0 for automatic.");
+					coupling.maxLowerJ.reset();
+					if (!value(IDC_ANH_COUPLED_J).empty()) {
+						int limit;
+						if (!Parse::number(value(IDC_ANH_COUPLED_J), limit) || limit < 0 || limit > 10000)
+							throw std::invalid_argument("Choose a maximum lower J up to 96 for a top or 10000 for a linear molecule.");
+						coupling.maxLowerJ = limit;
+					}
+				}
 				CDialog::OnOK();
 			} catch (const std::exception& e) {
 				AfxMessageBox(CString(e.what()), MB_ICONWARNING);
@@ -483,6 +506,7 @@ namespace {
 		RotorModel rotor;
 		ForceFieldOptions forceField;
 		AnharmonicOptions anharmonic;
+		HartreeFock::CoupledRotorSettings coupling;
 		CRect originalReport;
 		bool relaxationMix = false;
 		CString basis;
@@ -733,6 +757,7 @@ namespace {
 				updateHint();
 				rotor = d.rotor;
 				anharmonic = d.anharmonic;
+				coupling = d.coupled;
 				forceField = saved->raw->job.forceField;
 				fillObservables(d.observable);
 				if (d.maxQuanta) SetDlgItemInt(IDC_PROP_QUANTA, *d.maxQuanta);
@@ -1035,7 +1060,15 @@ namespace {
 			const bool harmonic = harmonicTask(task());
 			bool available = harmonic || (anh && anharmonic.method == AnharmonicMethod::VCI && allModesSelected());
 			bool generalVCI = anh && available && !gridModes();
-			if (generalVCI && !(irOptions.enabled && irOptions.molecularWidths)) {
+			if (anh && available && irOptions.waterGrid && coupling.enabled) {
+				try {
+					const auto u = masses();
+					generalVCI = u.size() && !HartreeFock::SupportsWaterRotation(molecule(), u);
+				} catch (const std::exception&) {
+					// Masses may be incomplete while typing.
+				}
+			}
+			if (generalVCI && (coupling.enabled || !(irOptions.enabled && irOptions.molecularWidths))) {
 				// Don't expand a large pasted geometry on every edit. The
 				// calculation checks the optimized geometry independently.
 				try {
@@ -1058,9 +1091,10 @@ namespace {
 			box->ShowWindow(!radial && (!anh || available) ? SW_SHOW : SW_HIDE);
 			box->EnableWindow(available);
 			const bool general = (harmonic || generalVCI) && checked(IDC_PROP_ROTATE);
-			visible(IDC_PROP_HELP, !general);
-			visible(IDC_PROP_HERMAN_WALLIS, general);
-			GetDlgItem(IDC_PROP_HERMAN_WALLIS)->EnableWindow(general);
+			const bool hw = general && !(anh && coupling.enabled);
+			visible(IDC_PROP_HELP, !hw);
+			visible(IDC_PROP_HERMAN_WALLIS, hw);
+			GetDlgItem(IDC_PROP_HERMAN_WALLIS)->EnableWindow(hw);
 			for (int id : { IDC_PROP_WEIGHTS_LABEL, IDC_PROP_SPIN_WEIGHTS })
 				visible(id, harmonic || generalVCI || task() == Task::RadialIR);
 			GetDlgItem(IDC_PROP_SPIN_WEIGHTS)->EnableWindow(task() == Task::RadialIR || general);
@@ -1084,6 +1118,7 @@ namespace {
 			SetDlgItemText(IDC_PROP_XYZ, water ? L"3\r\nH2O\r\nO 0 0 0\r\nH 1.4 1.1 0\r\nH -1.4 1.1 0" :
 				L"3\r\nCO2\r\nO 0 0 -1.16\r\nC 0 0 0\r\nO 0 0 1.16");
 			SetDlgItemText(IDC_PROP_WINDOW, water ? L"1200, 2000" : L"1900, 6600");
+			coupling = {};
 			irOptions = water ? HartreeFock::WaterCellPreset() : HartreeFock::CO2CellPreset();
 			irOptions.waterGrid = water;
 			irOptions.co2Grid = !water;
@@ -1259,6 +1294,8 @@ namespace {
 			if (anharmonic.method == AnharmonicMethod::VCI && anharmonic.maxStates)
 				status.AppendFormat(L", %d levels", anharmonic.maxStates);
 			status += forceField.modes.empty() ? L", all modes" : L", selected modes";
+			if (coupling.enabled && anharmonic.method == AnharmonicMethod::VCI && checked(IDC_PROP_ROTATE))
+				status = coupling.coriolis ? L"Coupled VCI + Coriolis" : L"Coupled VCI, no Coriolis";
 			SetDlgItemText(IDC_PROP_ANH_STATUS, status);
 			const bool resolved = regular && checked(IDC_PROP_ROTATE);
 			GetDlgItem(IDC_PROP_ROTOR_MODEL)->EnableWindow(resolved);
@@ -1309,6 +1346,8 @@ namespace {
 				if (irOptions.co2InNitrogen) summary += L" (N2)";
 				SetDlgItemText(IDC_PROP_GAS_WIDTH, summary);
 			}
+			if (anh && coupling.enabled && checked(IDC_PROP_ROTATE))
+				SetDlgItemText(IDC_PROP_HELP, L"Change coupled levels and J in Anharmonic.");
 			if (gridModes()) {
 				for (int id : { IDC_PROP_GRAD, IDC_PROP_HESS, IDC_PROP_DIPOLE, IDC_PROP_DIPOLE_MODEL,
 					IDC_PROP_STEP, IDC_PROP_EXTRAP, IDC_PROP_SCALAR, IDC_PROP_SCF })
@@ -1512,7 +1551,10 @@ namespace {
 				}
 			}
 			if (harmonic && !dipole) return d;
-			if (anh) d.anharmonic = t == task() ? anharmonic : saved->display.anharmonic;
+			if (anh) {
+				d.anharmonic = t == task() ? anharmonic : saved->display.anharmonic;
+				d.coupled = t == task() ? coupling : saved->display.coupled;
+			}
 			if (harmonic || anh || t == Task::RadialIR) d.absoluteIR = t == task() ? index(IDC_PROP_IR_UNITS) == 1 : saved->display.absoluteIR;
 			d.unit = static_cast<Spectral::SpectrumUnit>(index(IDC_PROP_AXIS));
 			d.profile = static_cast<Shape>(index(IDC_PROP_PROFILE));
@@ -1851,7 +1893,8 @@ namespace {
 				spectrum = display.anharmonic.method == AnharmonicMethod::VCI ?
 					L"Anharmonic IR (VCI)" : L"Anharmonic IR (VPT2)";
 				if (display.resolveRotation) {
-					if (output.generalRotor) spectrum += L"  |  Rotation";
+					if (display.coupled.enabled) spectrum += display.coupled.coriolis ? L"  |  Coupled + Coriolis" : L"  |  Coupled, no Coriolis";
+					else if (output.generalRotor) spectrum += L"  |  Rotation";
 					else spectrum += HartreeFock::SupportsWaterRotation(result.raw->geometry, result.raw->job.massesU) ?
 						L"  |  H2O rotation" : L"  |  CO2 rotation";
 				}
@@ -1865,7 +1908,7 @@ namespace {
 			default: spectrum = !display.resolveRotation ? L"Harmonic IR" :
 				display.rotor.custom() ? L"Rotational IR (effective)" : L"Rotational IR"; break;
 			}
-			if (output.generalRotor && display.hermanWallis && result.raw->derivatives &&
+			if (output.generalRotor && !display.coupled.enabled && display.hermanWallis && result.raw->derivatives &&
 				result.raw->derivatives->center.dipoleSource != HartreeFock::DipoleSource::Unavailable)
 				spectrum += L"  |  Herman-Wallis";
 			chart.title = spectrum + L"   |   " + result.basis + L"   |   " + chart.YAxisLabel;
@@ -1873,7 +1916,7 @@ namespace {
 				// The preview is only a few hundred pixels wide. Keep the basis
 				// and field sources in the status and report, with cell conditions here.
 				const auto& cell = display.infrared;
-				chart.title = cell.naturalCO2 ? CString(L"Natural CO2 (VCI)") : spectrum;
+				chart.title = cell.naturalCO2 && !display.coupled.enabled ? CString(L"Natural CO2 (VCI)") : spectrum;
 				chart.title.AppendFormat(L"  |  %s  |  %.6g K   %.5g bar   %.5g mm",
 					chart.YAxisLabel.GetString(), cell.temperatureK, cell.pressureBar, cell.lengthMm);
 			} else if (display.profile != Shape::Stick) {
@@ -2023,6 +2066,7 @@ namespace {
 			SetDlgItemText(IDC_PROP_XYZ, multiline(xyz));
 			checkGridMolecule();
 			rotor = {};
+			coupling = {};
 			forceField.modes.clear();
 			for (int id : { IDC_PROP_MASSES, IDC_PROP_ZEFF, IDC_PROP_SOURCE, IDC_PROP_POPULATIONS })
 				SetDlgItemText(id, L"");
@@ -2121,9 +2165,17 @@ namespace {
 					case IDC_PROP_ANH_MODEL: {
 						AnharmonicDialog editor(forceField, anharmonic, methodIndex() != 0 || checked(IDC_PROP_SCALAR),
 							gridModes());
+						editor.coupling = coupling;
 						if (editor.DoModal() == IDOK) {
 							forceField = std::move(editor.field);
 							anharmonic = editor.options;
+							coupling = editor.coupling;
+							if (coupling.enabled) {
+								if (!allModesSelected()) {
+									coupling.enabled = false;
+									AfxMessageBox(L"Coupled rotation requires all modes. The partial field remains at J=0.", MB_ICONINFORMATION);
+								} else CheckDlgButton(IDC_PROP_ROTATE, BST_CHECKED);
+							}
 							enable();
 						}
 						return TRUE;

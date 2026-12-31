@@ -1,5 +1,6 @@
 #include "DipoleCoupling.h"
 #include "HermanWallis.h"
+#include "CoupledRotation.h"
 #include "Vibrations.h"
 #include "Molecule.h"
 #include <Eigen/Eigenvalues>
@@ -18,6 +19,39 @@ namespace HartreeFock {
     using Spectral::wavenumberPerHartree;
 
     namespace {
+        // A symmetric top has no preferred directions in its transverse
+        // inertia plane. Pin one to a nucleus so the Wang functions rotate
+        // with the molecule, including for perpendicular transition dipoles.
+        void orientTop(NormalModes& m,const MatrixXd& centered)
+        {
+            const int z=detail::topAxis(m), x=(z+1)%3, y=(z+2)%3;
+            const Vector3d axis=m.axes.col(z);
+            const MatrixXd radial=centered-axis*(axis.transpose()*centered);
+            const double radius=radial.colwise().norm().maxCoeff();
+            for (int i=0;i<radial.cols();++i) if (radial.col(i).norm()>.5*radius) {
+                m.axes.col(x)=radial.col(i).normalized();
+                m.axes.col(y)=axis.cross(m.axes.col(x));
+                break;
+            }
+        }
+
+        // Choose a reproducible basis of each degenerate harmonic subspace
+        // using the projections of body-fixed atomic displacements.
+        void orientModes(NormalModes& m)
+        {
+            const int n=int(m.modes.cols());
+            for (int first=0,end;first<n;first=end) {
+                end=first+1;
+                while (end<n && m.frequenciesCm[end]-m.frequenciesCm[first]<1.e-8) ++end;
+                if (end-first<2 || m.frequenciesCm[first]<=0.) continue;
+                auto modes=m.modes.middleCols(first,end-first);
+                MatrixXd body(modes.rows(),modes.cols());
+                for (int a=0;a<modes.rows();a+=3)
+                    body.middleRows(a,3)=m.axes.transpose()*modes.middleRows(a,3);
+                modes=(modes*detail::columnFrame(body)).eval();
+            }
+        }
+
         int pairExchangeAxis(const Systems::Molecule& molecule, const MatrixXd& centered,
             const NormalModes& m)
         {
@@ -178,6 +212,10 @@ namespace HartreeFock {
                 else if (nu < 0.) ++result.imaginary;
             }
         }
+        if (result.rotor==Rotor::Prolate || result.rotor==Rotor::Oblate) {
+            orientTop(result,positions);
+            orientModes(result);
+        }
         result.cartesianModes = invRoot.asDiagonal() * result.modes;
         if (dipoleJacobian.size()) {
             result.dipoleDerivatives = dipoleJacobian * result.cartesianModes;
@@ -216,15 +254,10 @@ namespace HartreeFock {
             MatrixXd vectors;
             Eigen::VectorXi parity;
             Eigen::VectorXi projections; // signed K in the axial model
-            std::vector<int> bLabels;
-            int label(int i) const { return bLabels.empty() ? i : bLabels[i]; }
         };
 
-        RotorBlock rotorBlock(const Vector3d& abc, int J, bool axial)
+        RotorBlock rotorBlock(const Vector3d& abc, int J, int axis, bool axial=false)
         {
-            // The quantization axis is the first component. C2 about this
-            // axis has eigenvalue (-1)^K. Solve the two invariant subspaces
-            // separately so even exactly coincident levels cannot mix.
             const double jj = J*(J+1.);
             if (axial) {
                 // Keep +K and -K distinct even at an exact degeneracy. A
@@ -243,45 +276,50 @@ namespace HartreeFock {
                 }
                 return block;
             }
-            std::array<Eigen::SelfAdjointEigenSolver<MatrixXd>,2> blocks;
-            std::vector<std::pair<double,int>> order;
-            for (int offset = 0; offset < 2; ++offset) {
-                const int n = J+1-offset;
-                if (!n) continue;
-                VectorXd diagonal(n), offDiagonal(n-1);
-                for (int i = 0; i < n; ++i) {
-                    const int k = -J+offset+2*i;
-                    diagonal[i] = abc[0]*k*k + .5*(abc[1]+abc[2])*(jj-k*k);
-                    if (i+1 < n)
-                        offDiagonal[i] = .25*(abc[1]-abc[2]) * std::sqrt((jj-k*(k+1.))*(jj-(k+1.)*(k+2.)));
+            // Simultaneously resolve K parity and reflection K <-> -K.
+            // Diagonalizing only by parity lets roundoff mix an unresolved
+            // doublet, changing its collision rates and optical phases.
+            const int size=2*J+1;
+            RotorBlock result{VectorXd(size),MatrixXd::Zero(size,size),Eigen::VectorXi(size),{}};
+            const double transverse=.5*(abc[1]+abc[2]),delta=.25*(abc[1]-abc[2]);
+            for (int first=0;first<4 && first<size;++first) {
+                // In spectroscopic order i=J+Ka-Kc each of the four Wang
+                // sectors recurs every four labels. C2 about z gives K
+                // parity, C2 about x gives (-1)^J times reflection.
+                const int ka=(first+1)/2,kc=J-first/2;
+                const int powers[]={ka,ka+kc,kc}; // a, b, c
+                const int odd=powers[axis]%2;
+                const int sign=(J+powers[(axis+1)%3])%2 ? -1 : 1;
+                const int start=odd ? 1 : sign>0 ? 0 : 2;
+                const int n=1+(J-start)/2;
+                VectorXd diagonal(n),offDiagonal(n-1);
+                for (int i=0;i<n;++i) {
+                    const int k=start+2*i;
+                    diagonal[i]=abc[0]*k*k+transverse*(jj-k*k);
+                    // The -1 to +1 element folds onto the diagonal.
+                    if (k==1) diagonal[i]+=sign*delta*jj;
+                    if (i+1<n) {
+                        offDiagonal[i]=delta*std::sqrt((jj-k*(k+1.))*(jj-(k+1.)*(k+2.)));
+                        if (!k) offDiagonal[i]*=std::sqrt(2.);
+                    }
                 }
-                auto& eig = blocks[offset];
-                // Eigen's tridiagonal entry point skips the normalization
-                // used by its dense solver. The rotor block is positive
-                // definite for J>0, so its largest entry is on the diagonal.
-                const double scale = J ? diagonal.maxCoeff() : 1.;
-                eig.computeFromTridiagonal(diagonal / scale,offDiagonal / scale);
-                if (eig.info() != Eigen::Success) throw std::runtime_error("Rotor diagonalization failed.");
-                for (int i = 0; i < n; ++i) order.emplace_back(scale * eig.eigenvalues()[i],2*i+offset);
-            }
-            std::sort(order.begin(),order.end());
-            const int size = 2*J+1;
-            RotorBlock result{VectorXd(size),MatrixXd::Zero(size,size),Eigen::VectorXi(size),{},{}};
-            // With b as quantization axis the two parity blocks interleave
-            // exactly: (-1)^(Ka+Kc) = (-1)^(J+i), i = J+Ka-Kc.
-            // Roundoff can reverse a nearly degenerate pair in the energy
-            // sort. Retain the block's labels without moving eigenvectors
-            // or changing any calculated frequencies or line strengths.
-            const bool aboutB=abc[2]>abc[0] && abc[0]>abc[1];
-            if (aboutB) result.bLabels.resize(size);
-            for (int i = 0; i < size; ++i) {
-                const auto [energy,index] = order[i];
-                if (aboutB) result.bLabels[i]=index;
-                const int offset = index%2;
-                result.energies[i] = energy;
-                result.parity[i] = (J-offset)%2 ? -1 : 1;
-                const auto column = blocks[offset].eigenvectors().col(index/2);
-                for (int k = 0; k < column.size(); ++k) result.vectors(2*k+offset,i) = column[k];
+                // Scale before Eigen's tridiagonal iteration. Normalization
+                // is skipped by this entry point of the eigensolver.
+                const double scale=J ? diagonal.maxCoeff() : 1.;
+                Eigen::SelfAdjointEigenSolver<MatrixXd> eig;
+                eig.computeFromTridiagonal(diagonal/scale,offDiagonal/scale);
+                if (eig.info()!=Eigen::Success) throw std::runtime_error("Rotor diagonalization failed.");
+                for (int i=0;i<n;++i) {
+                    const int label=first+4*i;
+                    result.energies[label]=scale*eig.eigenvalues()[i];
+                    result.parity[label]=odd ? -1 : 1;
+                    for (int t=0;t<n;++t) {
+                        const int k=start+2*t;
+                        const double v=eig.eigenvectors()(t,i)*(k ? std::sqrt(.5) : 1.);
+                        result.vectors(J+k,label)=v;
+                        if (k) result.vectors(J-k,label)=sign*v;
+                    }
+                }
             }
             return result;
         }
@@ -407,6 +445,11 @@ namespace HartreeFock {
         return std::sqrt(numerator/denominator);
     }
 
+    MatrixXd detail::RotorParents(const Vector3d& orderedConstants,int j,int axis)
+    {
+        return rotorBlock(orderedConstants,j,axis).vectors;
+    }
+
     std::vector<MultipoleLevel> MultipoleLadder(const NormalModes& m,const Vector3d& dipolePrincipal,
         const Eigen::Matrix3d& quadrupolePrincipal,int rank,int maxJ,const std::atomic_bool* cancel,int linearL)
     {
@@ -419,7 +462,7 @@ namespace HartreeFock {
         validateRotor(m.rotationalCm,linear,0.);
         checkRange(m.rotationalCm,0.,0.,maxJ+rank);
         const bool pair=m.rotor==Rotor::Asymmetric && m.exchangeAxis>=0 && m.exchangeAxis<3;
-        const int axis=pair ? m.exchangeAxis : 0;
+        const int axis=detail::topAxis(m);
         // As in the harmonic rotor, the first axis defines K and the
         // next two are the transverse axes of a right-handed frame.
         Vector3d abc,mu=Vector3d::Zero();
@@ -470,16 +513,15 @@ namespace HartreeFock {
         // A rolling window of adjacent J blocks gives the exact same
         // signed eigenvectors for forward and reverse transitions.
         std::array<RotorBlock,3> blocks;
-        for (int k=0;k<rank;++k) blocks[k]=rotorBlock(abc,k,false);
+        for (int k=0;k<rank;++k) blocks[k]=rotorBlock(abc,k,axis);
         for (int j=0;j<=maxJ;++j) {
             checkCancel(cancel);
-            blocks[(j+rank)%3]=rotorBlock(abc,j+rank,false);
+            blocks[(j+rank)%3]=rotorBlock(abc,j+rank,axis);
             const auto& lower=blocks[j%3];
             for (int i=0;i<2*j+1;++i) {
-                const int label=lower.label(i);
-                auto& level=levels[j*j+label];
+                auto& level=levels[j*j+i];
                 level.J=j;
-                level.sublevel=label;
+                level.sublevel=i;
                 level.energyCm=lower.energies[i];
                 level.exchangeParity=pair ? lower.parity[i] : 0;
             }
@@ -493,17 +535,16 @@ namespace HartreeFock {
                                            : quadrupoleAmplitudes(lower,upper,j,d,tensor);
                 const double reverse=(d%2 ? -1. : 1.)*std::sqrt((2.*j+1.)/(2.*u+1.));
                 for (int i=0;i<2*j+1;++i) {
-                    auto& source=levels[j*j+lower.label(i)];
+                    auto& source=levels[j*j+i];
                     for (int k=d ? 0 : i;k<2*u+1;++k) {
                         const Complex a(re(k,i),im(k,i));
                         const double p=std::norm(a);
                         if (p<=1.e-24) continue; // numerical zeros, as in RotationalBands
                         const double delta=upper.energies[k]-source.energyCm;
-                        const int label=upper.label(k);
-                        source.jumps.push_back({u,label,delta,p,a});
+                        source.jumps.push_back({u,k,delta,p,a});
                         if (u<=maxJ && (d || i!=k)) {
                             const Complex b=reverse*std::conj(a);
-                            levels[u*u+label].jumps.push_back({j,source.sublevel,-delta,std::norm(b),b});
+                            levels[u*u+k].jumps.push_back({j,source.sublevel,-delta,std::norm(b),b});
                         }
                     }
                 }
@@ -552,20 +593,19 @@ namespace HartreeFock {
         const Vector3d constants(abc[1],abc[2],abc[0]);
         const Vector3d mu=Vector3d::Unit(exchangeAxis==1 ? 0 : 2);
         std::vector<RotorLevel> levels((maxJ+1)*(maxJ+1));
-        auto current=rotorBlock(constants,0,false);
+        auto current=rotorBlock(constants,0,1);
         for (int j=0;j<=maxJ;++j) {
             checkCancel(cancel);
             const int size=2*j+1;
             for (int i=0;i<size;++i) {
-                const int label=current.label(i);
-                auto& state=levels[j*j+label];
+                auto& state=levels[j*j+i];
                 state.J=j;
-                state.Ka=(label+1)/2;
-                state.Kc=j-label/2;
+                state.Ka=(i+1)/2;
+                state.Kc=j-i/2;
                 state.exchangeParity=exchangeAxis==1 ? current.parity[i] : (state.Ka%2 ? -1 : 1);
                 state.energyCm=current.energies[i];
             }
-            auto next=rotorBlock(constants,j+1,false);
+            auto next=rotorBlock(constants,j+1,1);
             // Each pair needs one transform. Recover the reverse amplitude
             // by detailed balance, with the Condon-Shortley phase for a
             // real b component and its conjugate for the imaginary a one.
@@ -578,9 +618,9 @@ namespace HartreeFock {
                 const double reverse=(exchangeAxis==1 ? 1. : -1.)*(d ? -1. : 1.)
                                      *std::sqrt((2.*j+1.)/(2.*u+1.));
                 for (int i=0;i<size;++i) {
-                    auto& source=levels[j*j+current.label(i)];
+                    auto& source=levels[j*j+i];
                     for (int k=d ? 0 : i+1;k<2*u+1;++k) {
-                        const int label=target.label(k), ka=(label+1)/2, kc=u-label/2;
+                        const int ka=(k+1)/2, kc=u-k/2;
                         // The dipole preserves proton exchange. Delta Kc
                         // is odd, Delta Ka is even for a and odd for b.
                         if ((source.Kc+kc)%2==0 || (source.Ka+ka)%2!=exchangeAxis) continue;
@@ -590,7 +630,7 @@ namespace HartreeFock {
                         source.jumps.push_back({u,ka,kc,gap,a*a,a});
                         if (u<=maxJ) {
                             const double b=reverse*a;
-                            levels[u*u+label].jumps.push_back({j,source.Ka,source.Kc,-gap,b*b,b});
+                            levels[u*u+k].jumps.push_back({j,source.Ka,source.Kc,-gap,b*b,b});
                         }
                     }
                 }
@@ -698,7 +738,7 @@ namespace HartreeFock {
         double partition = 0.;
         // Quantize along the C2 exchange axis or the unique symmetry axis.
         // Apply the same right-handed permutation in every vibrational state.
-        const int axis=pair ? m.exchangeAxis : (axial && m.rotor==Rotor::Oblate ? 2 : 0);
+        const int axis=detail::topAxis(m);
         auto response=m.hermanWallis;
         if (!response.empty() && (response.size()!=bands.size() || weighting!=RotationalWeight::Absorption))
             throw std::invalid_argument("Herman-Wallis intensities need absorption weighting and one response per band.");
@@ -748,10 +788,10 @@ namespace HartreeFock {
         RotorBlock before, current, next;
         double origin = 0.;
         if (!linear) {
-            current = rotorBlock(constants,0,axial);
+            current = rotorBlock(constants,0,axis,axial);
             if (firstJ) {
                 before = std::move(current);
-                current = rotorBlock(constants,1,axial);
+                current = rotorBlock(constants,1,axis,axial);
                 for (int i = 0; i < current.energies.size(); ++i)
                     if (current.parity[i] < 0) { origin = current.energies[i]; break; }
             }
@@ -759,7 +799,7 @@ namespace HartreeFock {
         for (int J = firstJ; J <= last; ++J) {
             checkCancel(cancel);
             const double jj = J*(J+1.);
-            if (!linear) next = rotorBlock(constants,J+1,axial);
+            if (!linear) next = rotorBlock(constants,J+1,axis,axial);
             const auto population = [&](double energy, int parity) {
                 const double spin = parity < 0 ? oddSpinWeight : evenSpinWeight;
                 if (!spin) return 0.;
@@ -835,7 +875,7 @@ namespace HartreeFock {
                         const auto& upper=[&]() -> const RotorBlock& {
                             if (band.abc==constants) return d<0 ? before : (d ? next : current);
                             auto& block=model.bands.count(mode) ? overrideBlock : commonUpper[d+1];
-                            if (!block) block=rotorBlock(band.abc,upperJ,axial);
+                            if (!block) block=rotorBlock(band.abc,upperJ,axis,axial);
                             return *block;
                         }();
                         const auto [re,im]=axial ? std::pair<MatrixXd,MatrixXd>{} : topAmplitudes(current,upper,J,d,mu);
@@ -881,7 +921,7 @@ namespace HartreeFock {
                                 }
                                 if (nuLine > 0. && strength > 1.e-24*m.intensities[mode] &&
                                     (!automaticTop || prob*strength>lineFloor))
-                                    lines.push_back({mode,J,upperJ,current.label(a),upper.label(b),nuLine,prob*strength,
+                                    lines.push_back({mode,J,upperJ,a,b,nuLine,prob*strength,
                                         pair ? current.parity[a] : 0,0,k,kp,amplitude/moment});
                             }
                         }

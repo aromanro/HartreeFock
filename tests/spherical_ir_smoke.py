@@ -238,6 +238,18 @@ def check(process):
     mixed = calculate(True)
     assert "Line mixing on" in mixed and "J-dependent CO2 HWHM" in mixed
     print("CO2 width and line mixing replots passed")
+    for enable in (True, False):
+        ui.PostMessageW(item(dialog, "IDC_PROP_ANH_MODEL"), CLICK, 0, 0)
+        model = dialog_with("IDC_ANH_COUPLED")
+        send(item(model, "IDC_ANH_COUPLED"), CLICK)
+        close(model, 1)
+        wait(lambda: ("Coupled" in read(item(dialog, "IDC_PROP_ANH_STATUS"))) == enable,
+             "coupling selection restored")
+        if enable:
+            coupled = calculate(True)
+            assert "Coupled VCI rotation, 495 states" in coupled and "rotational Coriolis on" in coupled, coupled[:1100]
+            assert "Natural CO2" in coupled and "Line mixing on" in coupled
+    print("Natural CO2 coupled rotor with line mixing passed")
     put(dialog, "IDC_PROP_WINDOW", "580, 770")
     cell = options()
     send(item(cell, "IDC_IR_NITROGEN"), CLICK)

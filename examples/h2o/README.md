@@ -12,6 +12,8 @@ The [rotational convergence checks](coupled.md#asymmetric-stretch-convergence) c
 
 The [general rotor comparison](herman-wallis.md) holds the equilibrium rotational constants fixed to isolate the effect of the Herman–Wallis intensity correction on the bend and stretches.
 
+The [general coupled solver](coupled-top.md) predicts both line positions and intensities. The comparison includes a control with the Coriolis cross term off, followed by [rotational splittings in HDO, D₂O and HD¹⁸O](isotopes.md) using the same electronic surfaces.
+
 ## Equilibrium geometry
 
 The [NIST CCCBDB water geometry](https://cccbdb.nist.gov/exp2x.asp?casno=7732185&charge=0) gives the equilibrium angle and lists the O–H distance to four decimals in its distance matrix. The comparison is to the minimum of the potential, before vibrational averaging. Load [h2o.xyz](h2o.xyz) in ångströms to inspect the corrected equilibrium structure.

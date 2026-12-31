@@ -401,6 +401,18 @@
     <ClCompile Include="InfraredPoles.cpp">
       <Filter>Infrared</Filter>
     </ClCompile>
+    <ClCompile Include="CoupledLinear.cpp">
+      <Filter>Infrared</Filter>
+    </ClCompile>
+    <ClInclude Include="CoupledLinear.h">
+      <Filter>Infrared</Filter>
+    </ClInclude>
+    <ClCompile Include="CoupledRotation.cpp">
+      <Filter>Infrared</Filter>
+    </ClCompile>
+    <ClInclude Include="CoupledRotation.h">
+      <Filter>Infrared</Filter>
+    </ClInclude>
     <ClCompile Include="LinearRovibrational.cpp">
       <Filter>Infrared</Filter>
     </ClCompile>

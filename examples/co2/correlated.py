@@ -163,17 +163,18 @@ unset label
     render(dest, gp+'unset multiplot\n')
 
 
-def check_property(exe, work):
+def check_property(exe, work, *, coupled=False):
     """Run Auto on the saved optical grid using the desktop property workflow."""
     app = HERE.parents[1]/'HartreeFock'
-    path = work/'ui-composite.csv'
+    path = work/('ui-coupled.csv' if coupled else 'ui-composite.csv')
+    flags = ['--coupled'] if coupled else []
     subprocess.run([exe.resolve(), 'preset', app/'aug-cc-pvtz.1.nw', generalized.BASE,
                     generalized.CORRECTION, path, '--moment-correction', app/'aug-cc-pvdz.1.nw',
-                    '--spherical', '--mixing'], check=True)
+                    *flags, '--spherical', '--mixing'], check=True)
     x, y = np.loadtxt(path, skiprows=1, delimiter=',', unpack=True)
     if len(x)!=19585 or not np.all(np.diff(x)>0):
         raise ValueError('Unexpected desktop detector grid')
-    t, _, _ = cell.predict(work, 'pure-composite_mixed', x)
+    t, _, _ = cell.predict(work, 'pure-coupled_mixed' if coupled else 'pure-composite_mixed', x)
     print('Maximum difference from desktop absorption', np.max(abs(y-(1-t))))
     np.testing.assert_allclose(y, 1-t, atol=1.e-7, rtol=0.)
 

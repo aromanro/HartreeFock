@@ -1,4 +1,5 @@
 #include "WaterRotation.h"
+#include "CoupledRotation.h"
 #include "Constants.h"
 #include <algorithm>
 #include <array>
@@ -325,6 +326,108 @@ namespace {
         throw std::runtime_error("Invalid H2O inertia expansion order accepted.");
     }
 
+    void generalRotation(const Example& e) {
+        // With only ground-state populations the general calculation and
+        // water's specialized four-block implementation must agree in
+        // absolute units on the low bands, line by line.
+        const auto x=CoordinatesBohr(e.molecule);
+        auto f=e.field;
+        SetVibrationalAngularMomentum(f,e.modes);
+        AnharmonicOptions o;
+        o.method=AnharmonicMethod::VCI;
+        o.populatedQuanta=0;
+        const auto s=AnharmonicInfrared(f,o,294.);
+        CoupledRotation c;
+        WaterCoupling w;
+        c.permanentDipole=w.permanentDipole=Vector3d(0.,.42,.56);
+        const auto a=WaterRovibrationalBands(e.modes,f,s,294.,nullptr,IRIntensityUnit::KmPerMol,3,x,w);
+        const auto b=CoupledTopBands(e.modes,f,s,x,294.,c,nullptr,1.,3.,IRIntensityUnit::KmPerMol,3);
+        auto strongest=[&](const std::vector<RotationalLine>& lines) {
+            std::map<std::array<int,5>,RotationalLine> table;
+            for (const auto& t:lines) if (s.lines[t.mode].upper<=4 && t.weight>1.e-8)
+                table.emplace(std::array{t.mode,t.lowerJ,t.upperJ,t.lowerSublevel,t.upperSublevel},t);
+            return table;
+        };
+        const auto first=strongest(a),second=strongest(b);
+        require(first.size()==second.size() && first.size()>20,"Coupled water parent labels changed.");
+        for (const auto& [key,t]:first) {
+            const auto& u=second.at(key);
+            require(std::abs(t.wavenumberCm-u.wavenumberCm)<1.e-8 &&
+                std::abs(t.weight-u.weight)<1.e-8*(1.+t.weight) && t.exchangeParity==u.exchangeParity &&
+                t.parentPhase==u.parentPhase,"General and specialized water solvers disagree.");
+        }
+    }
+
+    void nonplanarRotation() {
+        // Four distinguishable atoms with six unequal bond springs.
+        // No planar restriction, exchange symmetry or zero principal
+        // dipole component can be assumed by the solver.
+        Systems::Molecule molecule;
+        const std::array<Vector3d,4> r{Vector3d(0.,0.,0.),Vector3d(1.7,.1,0.),
+            Vector3d(-.4,2.,.2),Vector3d(.1,-.3,1.8)};
+        Eigen::MatrixXd h=Eigen::MatrixXd::Zero(12,12);
+        for (int i=0;i<4;++i) {
+            molecule.atoms.emplace_back(std::array{7,1,6,8}[i]);
+            molecule.atoms.back().SetPosition({r[i].x(),r[i].y(),r[i].z()});
+            for (int k=0;k<i;++k) {
+                Eigen::VectorXd g=Eigen::VectorXd::Zero(12);
+                g.segment<3>(3*i)=(r[i]-r[k]).normalized();
+                g.segment<3>(3*k)=-g.segment<3>(3*i);
+                h.noalias()+=((i+2*k+1)*.063)*g*g.transpose();
+            }
+        }
+        auto m=AnalyzeVibrations(molecule,h);
+        require(m.exchangeAxis<0 && m.modes.cols()==6,"Bad asymmetric rotor fixture.");
+        const auto x=CoordinatesBohr(molecule);
+        AnharmonicField f;
+        f.frequenciesCm=m.frequenciesCm;
+        f.cubicCm.setZero(6,36);
+        f.quarticCm.setZero(36,36);
+        f.dipole1.resize(3,6);
+        for (int k=0;k<6;++k) f.dipole1.col(k)=.01*Vector3d(1.+k,1.-k,.1*k*k);
+        f.dipole2.setZero(3,36);
+        f.dipole3.setZero(3,216);
+        SetVibrationalAngularMomentum(f,m);
+        AnharmonicOptions o;
+        o.method=AnharmonicMethod::VCI;
+        o.maxQuanta=1;
+        o.populatedQuanta=0;
+        o.basisQuanta=2;
+        const auto s=AnharmonicInfrared(f,o,300.);
+        CoupledRotation opt;
+        opt.permanentDipole=Vector3d(.45,-.27,.36);
+        opt.jobs=1;
+        opt.inertiaOrder=4;
+        auto get=[&]() {return CoupledTopBands(m,f,s,x,300.,opt,nullptr,1.,1.,IRIntensityUnit::KmPerMol,2);};
+        const auto lines=get();
+        require(lines.size()>100,"Missing tetra-atomic rotation.");
+        const auto op=detail::ProjectRotation(m,f,s,x,opt);
+        for (int a=0;a<3;++a)
+            require(op.coriolis[a].norm()>1.e-6 && op.coriolis[a].isApprox(-op.coriolis[a].transpose()) &&
+                op.B[a][(a+1)%3].norm()>1.e-6,"Inactive Coriolis or off-diagonal inertia tensor.");
+        opt.jobs=2;
+        m.axes.col(1)*=-1.;
+        SetVibrationalAngularMomentum(f,m);
+        const auto flipped=get();
+        require(lines.size()==flipped.size(),"Top line count changed with a principal axis sign.");
+        for (size_t i=0;i<lines.size();++i)
+            require(std::abs(lines[i].weight-flipped[i].weight)<1.e-9 &&
+                std::abs(lines[i].wavenumberCm-flipped[i].wavenumberCm)<1.e-8,
+                "Non-planar rotor depends on handedness or threading.");
+        opt.coriolis=false;
+        const auto control=get();
+        auto moment=[](const auto& rows) {
+            double sum=0.;
+            for (const auto& l:rows) sum+=l.wavenumberCm*l.weight;
+            return sum;
+        };
+        require(std::abs(moment(control)-moment(lines))>1.e-3,"Coriolis switch did not change top spectrum.");
+        std::atomic_bool stop{true};
+        try { CoupledTopBands(m,f,s,x,300.,opt,&stop); }
+        catch (const std::runtime_error&) { return; }
+        throw std::runtime_error("General top ignored cancellation.");
+    }
+
     void checkContours(const Example& e) {
         AnharmonicOptions options;
         options.method=AnharmonicMethod::VCI;
@@ -424,6 +527,8 @@ void RunWaterRotationTests() {
     require(!SupportsWaterRotation(e.molecule,mass),"Accepted HDO as ordinary H2O.");
     checkAverages(e);
     checkCoupling(e);
+    generalRotation(e);
+    nonplanarRotation();
     e.molecule.betaElectrons=4;
     require(!SupportsWaterRotation(e.molecule),"Accepted charged water.");
     checkContours(e);

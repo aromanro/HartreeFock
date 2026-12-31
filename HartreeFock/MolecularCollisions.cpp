@@ -402,6 +402,15 @@ std::vector<InfraredLine> MolecularGasLines(const std::vector<RotationalLine>& l
         throw std::invalid_argument("Provide a positive absorber mass.");
     std::vector<InfraredLine> output;
     std::vector<impact::Component> states;
+    // Taking the phase alone promotes a roundoff-sized satellite to a
+    // full-strength mixing candidate. It can displace an allowed link
+    // in the sparse chain. Keep its absorption and width, and scale the
+    // phase threshold separately for each band, including weak bands.
+    std::map<int,double> bandArea;
+    if(mix && !rates.linear) for(const auto& l:lines) {
+        check(cancel);
+        bandArea[l.mode]+=l.weight;
+    }
     if(mix) states.reserve(lines.size());
     else output.reserve(lines.size());
     for(const auto& l:lines) {
@@ -413,7 +422,8 @@ std::vector<InfraredLine> MolecularGasLines(const std::vector<RotationalLine>& l
         if(!mix) output.push_back({l.wavenumberCm,l.weight,mass,rates.width(a,b)});
         else {
             impact::Component c{a,b};
-            if(std::abs(l.opticalAmplitude)>0.) c.phase=l.opticalAmplitude/std::abs(l.opticalAmplitude);
+            if((rates.linear || l.weight>1.e-14*bandArea.at(l.mode)) && std::abs(l.opticalAmplitude)>0.)
+                c.phase=l.opticalAmplitude/std::abs(l.opticalAmplitude);
             states.push_back(c);
         }
     }
@@ -421,7 +431,10 @@ std::vector<InfraredLine> MolecularGasLines(const std::vector<RotationalLine>& l
     auto key=[&](int i) {
         const auto& l=lines[i];
         // Odd and even J can be connected for a heteronuclear dipole.
-        return std::tuple(l.mode,l.upperJ-l.lowerJ,rates.linear ? l.upperSublevel : l.exchangeParity);
+        // Preserve the e/f ladder when both members of a bending
+        // doublet occur at the same J in the same vibrational band.
+        return std::tuple(l.mode,l.upperJ-l.lowerJ,rates.linear ? l.upperSublevel : l.exchangeParity,
+                          rates.linear ? l.upperParity : 0);
     };
     auto coupling=[&](const RotationalLine& line,const auto& a,const auto& b,const MolecularJump& first) {
         const int step=rates.levels[b.lower].J-line.lowerJ;
@@ -467,9 +480,9 @@ void AppendLinearMolecularGasLines(std::vector<InfraredLine>& output,
         const int band=bands.try_emplace(key,int(bands.size())).first->second;
         auto& line=selected.emplace_back(RotationalLine{band,t.lowerJ,t.upperJ,t.lowerL,t.upperL,
                                                       t.wavenumberCm,area*fraction});
-        // For fixed l,l', branch and parity labels the optical angular
-        // phase is common across J and cancels in a transfer rectangle.
-        line.opticalAmplitude=1.;
+        // The bare angular phase cancels along one branch. A coupled
+        // transition can change sign with J through intensity borrowing.
+        line.opticalAmplitude=double(t.phase);
     }
     if(!selected.empty()) {
         const auto gas=MolecularGasLines(selected,mass,rates,mixing,cancel);

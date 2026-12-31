@@ -1,6 +1,7 @@
 #include "InfraredMeasurement.h"
 #include "HartreeFockEigenABI.h"
 #include <Eigen/Eigenvalues>
+#include <Eigen/LU>
 #include <cmath>
 #include <complex>
 #include <stdexcept>
@@ -55,15 +56,22 @@ std::vector<InfraredPole> InfraredPoles(const std::vector<InfraredLine>& input,
         }
         Eigen::ComplexEigenSolver<Eigen::MatrixXcd> solve(h);
         if(solve.info()!=Eigen::Success) throw std::runtime_error("IR relaxation eigenproblem did not converge.");
+        // For H = V diag(z) V^-1 the residues are (d^T V)_k (V^-1 d)_k.
+        // Near coincident poles the computed columns need not be mutually
+        // transpose-orthogonal. Solve for V^-1 d rather than approximating
+        // its kth entry by (v_k^T d)/(v_k^T v_k).
+        const auto& vectors=solve.eigenvectors();
+        Eigen::FullPivLU<Eigen::MatrixXcd> basis(vectors);
+        if(!basis.isInvertible() || !(basis.rcond()>1.e-10))
+            throw std::runtime_error("Ill-conditioned IR relaxation pole.");
+        const Eigen::VectorXcd coefficients=basis.solve(dipole.cast<C>());
         C area=0.;
         for(int k=0;k<n;++k) {
             if(stop && *stop) throw std::runtime_error("Line mixing cancelled.");
-            const auto v=solve.eigenvectors().col(k);
-            const C norm=v.array().square().sum(),d=(v.transpose()*dipole).value();
             const auto z=solve.eigenvalues()[k];
-            if(!(std::abs(norm)>1.e-10 && z.imag()<0. && ref+z.real()>0.))
+            if(!(z.imag()<0. && ref+z.real()>0.))
                 throw std::runtime_error("Ill-conditioned IR relaxation pole.");
-            const C residue=d*d/norm;
+            const C residue=(vectors.col(k).transpose()*dipole).value()*coefficients[k];
             area+=residue;
             poles[first+k]={ref+z.real(),input[first].massU,-z.imag(),residue.real(),residue.imag()};
         }

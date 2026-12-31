@@ -11,6 +11,7 @@
 #include "InfraredMeasurement.h"
 #include "IsotopicField.h"
 #include "LinearRovibrational.h"
+#include "CoupledLinear.h"
 #include "SCFCancellation.h"
 #include "RestrictedHartreeFock.h"
 #include "UnrestrictedHartreeFock.h"
@@ -146,11 +147,31 @@ namespace {
         }
     }
 
+    CoupledRotation couplingOptions(const PropertyDisplay& d,bool linear,int jobs,const PropertyProgress& progress) {
+        CoupledRotation c;
+        if(d.coupled.states) c.states=d.coupled.states;
+        else if(linear) c.states=maxAnharmonicStates;
+        c.jobs=jobs;
+        c.progress=progress;
+        c.coriolis=d.coupled.coriolis;
+        return c;
+    }
+
+    std::vector<LinearRovibrationalLine> carbonLines(const IsotopicField& model,const AnharmonicSpectrum& s,
+        const Eigen::VectorXd& x,const PropertyDisplay& d,bool equivalent,int jobs,const PropertyProgress& progress,
+        Stop cancel) {
+        if(!d.coupled.enabled) return LinearRovibrationalBands(model.modes,model.field,s,d.temperatureK,equivalent);
+        // The electronic surface has zero equilibrium dipole even when
+        // isotope substitution moves the center of mass of neutral CO2.
+        return CoupledLinearBands(model.modes,model.field,s,x,d.temperatureK,equivalent,
+            couplingOptions(d,true,jobs,progress),d.coupled.maxLowerJ.value_or(-1),cancel);
+    }
+
     std::vector<LinearRovibrationalLine> co2RotationReport(PropertyOutput& out,std::ostream& text,const IsotopicField& co2,
-                           const PropertyDisplay& d,Stop cancel) {
+                           const Eigen::VectorXd& x,const PropertyDisplay& d,Stop cancel,int jobs,
+                           const PropertyProgress& progress) {
         check(cancel);
-        const auto r=LinearRotorConstants(co2.modes,co2.field);
-        auto lines=LinearRovibrationalBands(co2.modes,co2.field,*out.anharmonic,d.temperatureK);
+        auto lines=carbonLines(co2,*out.anharmonic,x,d,true,jobs,progress,cancel);
         check(cancel);
         // Keep the weakest selected line at the heap root. The full line
         // list, including every weak component, still feeds the plot.
@@ -175,9 +196,12 @@ namespace {
         }
         std::sort(selected.begin(),selected.end());
         text<<"CO2 rovibrational lines   "<<lines.size()
-            <<"   equivalent spin-zero oxygen nuclei, thermal J cutoff\n"
-            <<"Calculated constants (cm^-1)   B_e "<<r.equilibriumB<<"   D "<<r.distortionD
-            <<"   q "<<r.doublingQ<<"   alpha "<<r.alpha.transpose()<<'\n';
+            <<"   equivalent spin-zero oxygen nuclei\n";
+        if(!d.coupled.enabled) {
+            const auto r=LinearRotorConstants(co2.modes,co2.field);
+            text<<"Thermal J cutoff. Calculated constants (cm^-1)   B_e "<<r.equilibriumB<<"   D "<<r.distortionD
+                <<"   q "<<r.doublingQ<<"   alpha "<<r.alpha.transpose()<<'\n';
+        }
         if(lines.size()>limit) {
             text<<"Report lists the "<<limit<<" strongest rotational lines by integrated intensity. ";
             if(d.infrared.enabled && d.infrared.naturalCO2)
@@ -249,7 +273,7 @@ namespace {
         std::array<std::vector<InfraredLine>,count> partial;
         std::array<std::string,count> report;
         const double states=double(out.anharmonic->basis.rows());
-        RunSurfaceJobs(jobs,count,256.*1024*1024+64.*states*states,
+        RunSurfaceJobs(jobs,count,(d.coupled.enabled ? 1024. : 256.)*1024*1024+64.*states*states,
             d.infrared.co2StateWidths || d.infrared.molecularWidths ?
                 "Isotopologue spectra and collision rates" : "Isotopologue spectra",progress,cancel,
             [&](std::size_t i,Stop halt) {
@@ -278,7 +302,7 @@ namespace {
                 const auto model=ReweightLinearTriatomic(x,primary.modes,primary.field,masses);
                 const auto warm=AnharmonicInfrared(model.field,d.anharmonic,d.temperatureK,halt);
                 omitted=warm.omittedPopulation;
-                const auto lines=LinearRovibrationalBands(model.modes,model.field,warm,d.temperatureK,equivalentEnds);
+                const auto lines=carbonLines(model,warm,x,d,equivalentEnds,1,{},halt);
                 for(const auto& line:lines) append(line);
                 gasLines(partial[i],model,lines,d,fraction,1.e-10,halt,result,msg,1,{});
             }
@@ -328,11 +352,19 @@ namespace {
         const auto& o=d.anharmonic;
         const bool vpt=o.method==AnharmonicMethod::VPT2;
         std::optional<IsotopicField> co2;
-        // A symmetric grid retains its molecule-specific optical rotor,
-        // including VCI-averaged inertias, exchange weights and hot bands.
-        const bool molecular=d.resolveRotation && !result.co2Modes && !result.waterModes &&
-            ((d.infrared.enabled && d.infrared.molecularWidths) ||
-             (!SupportsWaterRotation(result.geometry,modes.massesU) && !SupportsCO2Rotation(result.geometry,modes.massesU)));
+        // Retain the grid's isotope, spin and collision conventions when
+        // replacing its optical model by the general coupled solver.
+        const bool coupled=d.resolveRotation && d.coupled.enabled;
+        const bool customWater=result.waterModes && !SupportsWaterRotation(result.geometry,modes.massesU);
+        const bool special=SupportsWaterRotation(result.geometry,modes.massesU) ||
+            SupportsCO2Rotation(result.geometry,modes.massesU);
+        const bool generalBath=d.infrared.enabled && d.infrared.molecularWidths && !coupled;
+        const bool molecular=d.resolveRotation && (customWater || (!result.co2Modes && !result.waterModes &&
+            (!special || generalBath)));
+        if(coupled && (vpt || d.rotor.custom() || (d.coupled.maxLowerJ && *d.coupled.maxLowerJ<0)))
+            throw std::invalid_argument("Choose all-mode VCI without rotor overrides for coupled rotation.");
+        if(customWater && d.resolveRotation && !coupled)
+            throw std::invalid_argument("For isotope masses on the water grid, select Couple rotation and vibration in Anharmonic.");
         const bool waterRotor=d.resolveRotation && !molecular && SupportsWaterRotation(result.geometry,modes.massesU);
         if(molecular) {
             if(d.infrared.enabled && d.infrared.co2StateWidths)
@@ -355,21 +387,55 @@ namespace {
             co2=result.co2Modes ? IsotopicField{modes,*result.forceField}
                 : SymmetrizeLinearTriatomic(CoordinatesBohr(result.geometry),modes,*result.forceField);
         }
-        const auto& f=co2 ? co2->field : *result.forceField;
+        std::optional<IsotopicField> axial;
+        if(coupled && !(result.geometry.ElectricField==Vector3D<double>{}))
+            throw std::invalid_argument("Coupled rotation requires a field-free molecule.");
+        if(coupled && molecular && modes.rotor==Rotor::Linear && modes.massesU.size()==3) {
+            axial=SymmetrizeAxialTriatomic(modes,*result.forceField);
+            text<<"Projected the two bends and field tensors onto axial symmetry. Ends treated as distinguishable.\n";
+        }
+        const auto& f=co2 ? co2->field : axial ? axial->field : *result.forceField;
         out.generalRotor=molecular;
         if(progress) progress(vpt ? "Solving VPT2" : "Solving vibrational configuration interaction",0,0);
         out.anharmonic=AnharmonicInfrared(f,o,d.temperatureK,cancel);
         const auto& s=*out.anharmonic;
         out.ordinate=d.absoluteIR ? "IR intensity (km/mol)" : "IR intensity (relative)";
         text<<"\nAnharmonic IR, "<<(vpt ? "VPT2 with resonance mixing" : "VCI")
-            <<(co2 ? ", CO2 vibration-rotation" : waterRotor ? ", H2O vibration-rotation" :
+            <<(coupled ? ", coupled rotation" : co2 ? ", CO2 vibration-rotation" : waterRotor ? ", H2O vibration-rotation" :
                molecular ? ", equilibrium rigid rotor" : ", J=0")
             <<(!vpt && !f.higherPotential.empty() ? ", local sixth-order" : ", local quartic")
             <<" potential and cubic dipole\n";
         // Keep the optical model visible even when the preview elides
         // the middle of a long VCI level and line listing.
         std::optional<WaterCoupling> coupling;
-        if(waterRotor && result.waterModes && d.infrared.waterCoupling) {
+        std::optional<CoupledRotation> general;
+        if(coupled) {
+            auto& c=general.emplace(couplingOptions(d,modes.rotor==Rotor::Linear,jobs,progress));
+            if(result.waterModes) c.permanentDipole=Eigen::Vector3d::UnitY()*result.waterDipole;
+            else if(!co2) {
+                if(!result.derivatives || result.derivatives->center.dipoleSource==DipoleSource::Unavailable)
+                    throw std::invalid_argument("Coupled rotation requires a signed equilibrium dipole.");
+                double charge=-double(result.geometry.ElectronsNumber());
+                for(const auto& atom:result.geometry.atoms) charge+=atom.Z;
+                c.permanentDipole=result.derivatives->center.dipole-charge*modes.centerBohr;
+                if(modes.rotor==Rotor::Linear) {
+                    const auto axis=modes.axes.col(0);
+                    c.permanentDipole=axis.dot(c.permanentDipole)*axis;
+                }
+            }
+            int n=(std::min)(c.states,int(s.levels.size()));
+            if(n<2) throw std::invalid_argument("Include at least two coupled VCI states.");
+            while(n<int(s.levels.size()) && s.levels[n].energyCm-s.levels[n-1].energyCm<=1.e-6) ++n;
+            text<<"Coupled VCI rotation, "<<n<<" states, inertia order "<<c.inertiaOrder
+                <<", rotational Coriolis "<<(c.coriolis ? "on" : "off")<<", lower J "
+                <<(d.coupled.maxLowerJ ? "through "+std::to_string(*d.coupled.maxLowerJ) : "thermal cutoff")
+                <<".\nLine strengths use signed mixed-state moments. The table below describes J=0.\n";
+            if(modes.massesU.size()==2) text<<"A single stretch has zero vibrational angular momentum.\n";
+            if(n<int(s.levels.size())) text<<"Both levels of bands outside the contraction use independent rotors. "
+                <<"Check convergence with more coupled levels.\n";
+            if(d.infrared.enabled && (d.infrared.waterStateWidths || d.infrared.co2StateWidths || d.infrared.molecularStateWidths))
+                text<<"Collision rates use parent rotor labels.\n";
+        } else if(waterRotor && result.waterModes && d.infrared.waterCoupling) {
             auto& c=coupling.emplace();
             c.permanentDipole=Eigen::Vector3d::UnitY()*result.waterDipole;
             c.jobs=jobs;
@@ -456,7 +522,42 @@ namespace {
                 <<"   "<<t.dipole.transpose()<<'\n';
         }
         if(s.lines.empty()) text<<"No active anharmonic transitions at these cutoffs.\n";
-        if(molecular && !s.lines.empty()) {
+        if(molecular && general && !s.lines.empty()) {
+            const auto x=CoordinatesBohr(result.geometry);
+            if(modes.rotor==Rotor::Linear) {
+                const auto lines=CoupledLinearBands(axial ? axial->modes : modes,f,s,x,d.temperatureK,false,*general,
+                    d.coupled.maxLowerJ.value_or(-1),cancel,d.evenSpinWeight,d.oddSpinWeight);
+                for(const auto& t:lines) {
+                    const double weight=t.weight*(d.absoluteIR ? IRKmPerMolFactor : 1.);
+                    const int band=t.lower*maxAnharmonicStates+t.upper;
+                    auto& line=resolved.emplace_back(RotationalLine{band,t.lowerJ,t.upperJ,t.lowerL,t.upperL,
+                        t.wavenumberCm,weight,t.lowerParity,t.upperParity});
+                    line.opticalAmplitude=double(t.phase);
+                }
+            } else {
+                resolved=CoupledTopBands(modes,f,s,x,d.temperatureK,*general,cancel,d.evenSpinWeight,d.oddSpinWeight,
+                    d.absoluteIR ? IRIntensityUnit::KmPerMol : IRIntensityUnit::Relative,d.coupled.maxLowerJ);
+            }
+            for(const auto& l:resolved) out.lines.push_back({l.wavenumberCm/Spectral::wavenumberPerHartree,l.weight});
+            text<<"Coupled rovibrational lines   "<<resolved.size()<<'\n';
+            if(!d.infrared.enabled || !d.infrared.molecularStateWidths) {
+                std::vector<std::size_t> order(resolved.size());
+                std::iota(order.begin(),order.end(),0);
+                const auto count=(std::min)(order.size(),size_t(1000));
+                std::partial_sort(order.begin(),order.begin()+count,order.end(),
+                    [&](auto i,auto j){return resolved[i].weight>resolved[j].weight;});
+                text<<"Strongest "<<count<<" components. Parent levels, lower J,sublevel   upper J,sublevel   cm^-1   "
+                    <<out.ordinate<<'\n';
+                for(std::size_t i=0;i<count;++i) {
+                    const auto& l=resolved[order[i]];
+                    const bool linear=modes.rotor==Rotor::Linear;
+                    text<<(linear ? l.mode/maxAnharmonicStates : s.lines[l.mode].lower)<<" -> "
+                        <<(linear ? l.mode%maxAnharmonicStates : s.lines[l.mode].upper)<<"   "
+                        <<l.lowerJ<<','<<l.lowerSublevel<<"   "<<l.upperJ<<','<<l.upperSublevel
+                        <<"   "<<l.wavenumberCm<<"   "<<l.weight<<'\n';
+                }
+            }
+        } else if(molecular && !s.lines.empty()) {
             if(progress) progress("Resolving VCI rigid-rotor bands",0,0);
             const auto mu=opticalDipole(result,modes,d,text);
             const auto bands=VCIRotorBands(modes,f,s,mu ? CoordinatesBohr(result.geometry) : Eigen::VectorXd{},mu,cancel);
@@ -472,8 +573,10 @@ namespace {
                 <<"\nNo rotation-vibration Coriolis mixing or centrifugal shifts of line centers.\n";
         } else if(waterRotor) {
             if(progress) progress("Resolving water asymmetric-top branches",0,0);
-            auto lines=WaterRovibrationalBands(modes,f,s,d.temperatureK,cancel,
-                d.absoluteIR ? IRIntensityUnit::KmPerMol : IRIntensityUnit::Relative,{},CoordinatesBohr(result.geometry),coupling);
+            const auto unit=d.absoluteIR ? IRIntensityUnit::KmPerMol : IRIntensityUnit::Relative;
+            auto lines=general ? CoupledTopBands(modes,f,s,CoordinatesBohr(result.geometry),d.temperatureK,
+                    *general,cancel,1.,3.,unit,d.coupled.maxLowerJ)
+                : WaterRovibrationalBands(modes,f,s,d.temperatureK,cancel,unit,{},CoordinatesBohr(result.geometry),coupling);
             std::optional<WaterCollisionRates> rates;
             if(d.infrared.enabled && d.infrared.molecularStateWidths && !lines.empty()) {
                 int last=0;
@@ -481,7 +584,7 @@ namespace {
                 const auto collisions=molecularRates(text,result,d,{modes,*result.molecularParameters,1.,3.},
                                                      last,0,cancel,jobs,progress);
                 if(progress) progress("Assembling molecular water relaxation matrix",0,0);
-                if(d.infrared.molecularLineMixing) WaterMolecularPhases(lines,modes,last,cancel);
+                if(!general && d.infrared.molecularLineMixing) WaterMolecularPhases(lines,modes,last,cancel);
                 mixture=MolecularGasLines(lines,modes.massesU.sum(),collisions,d.infrared.molecularLineMixing,cancel);
             } else if(d.infrared.enabled && d.infrared.waterStateWidths && !lines.empty()) {
                 if(progress) progress("Building water collision partner spectrum",0,0);
@@ -498,8 +601,8 @@ namespace {
             }
             text<<"H2O rovibrational lines   "<<lines.size()
                 <<"\nAsymmetric top, equilibrium A B C (cm^-1) "<<modes.rotationalCm.transpose()
-                <<"\nIndependent rotors use second-order VCI averages of inverse Eckart inertia."
-                <<"\nWeak transitions totaling at most 1e-8 of the VCI area use equilibrium constants."
+                <<(general ? "" : "\nIndependent rotors use second-order VCI averages of inverse Eckart inertia."
+                "\nWeak transitions totaling at most 1e-8 of the VCI area use equilibrium constants.")
                 <<"\nProton spin weights 1:3 for symmetric:antisymmetric rovibrational states.\n";
             for(const auto& l:lines) out.lines.push_back({l.wavenumberCm/Spectral::wavenumberPerHartree,l.weight});
             const auto count=(std::min)(lines.size(),size_t(1000));
@@ -522,7 +625,7 @@ namespace {
         }
         if(co2) {
             if(progress) progress("Resolving rotational branches",0,0);
-            auto lines=co2RotationReport(out,text,*co2,d,cancel);
+            auto lines=co2RotationReport(out,text,*co2,CoordinatesBohr(result.geometry),d,cancel,jobs,progress);
             if(d.infrared.enabled && d.infrared.naturalCO2)
                 mixture=naturalMixture(out,text,*co2,CoordinatesBohr(result.geometry),d,cancel,jobs,progress,lines,result);
             else if(d.infrared.enabled && (d.infrared.co2StateWidths || d.infrared.molecularStateWidths)) {
@@ -668,8 +771,10 @@ namespace {
             for(size_t k=0;k<count;++k) {
                 const auto& l=resolved[order[k]];
                 if(result.curve) text<<l.mode/maxRadialLevels<<" -> "<<l.mode%maxRadialLevels;
+                else if(out.anharmonic && d.coupled.enabled && rotor.rotor==Rotor::Linear)
+                    text<<l.mode/maxAnharmonicStates<<" -> "<<l.mode%maxAnharmonicStates;
                 else if(out.anharmonic) {
-                    const auto& pair=out.anharmonic->lines[l.mode];
+                    const auto& pair=out.anharmonic->lines.at(l.mode);
                     text<<pair.lower<<" -> "<<pair.upper;
                 }
                 else text<<l.mode+1;
@@ -703,8 +808,9 @@ namespace {
         p.lorentzHwhmCmPerAtm=cell.co2SelfWidth ? CO2SelfWidth(p.temperatureK) :
             cell.waterSelfWidth ? WaterSelfWidth(p.temperatureK) : cell.hwhmCmPerAtm;
         if(cell.molecularWidths) {
-            // The grid rotors already assigned a width to every line.
-            const bool assigned=cell.naturalCO2 || (cell.molecularStateWidths && (result.co2Modes || result.waterModes));
+            // Symmetry-resolved water and CO2 have already used the
+            // parent quantum numbers to assign state-dependent widths.
+            const bool assigned=cell.naturalCO2 || (cell.molecularStateWidths && !lines.empty());
             p.lorentzHwhmCmPerAtm=assigned ? 0. : molecularCell(text,result,d,out,lines,resolved,cancel,progress);
         }
         p.columnMolPerCm2=columnDensity(cell);
@@ -1170,10 +1276,9 @@ PropertyResult CalculateProperties(const PropertyJob& j,Stop cancel,
         const auto& grid=*j.waterGrid;
         if(j.co2Grid || j.task!=PropertyTask::AnharmonicIR || s.method!=PostHFMethod::MP2 ||
            s.quantity!=CIScanQuantity::GroundTotal || !s.restricted || s.scalarCorrection ||
-           !SupportsWaterRotation(result.geometry,j.massesU) || result.geometry.atoms[0].Z!=8 ||
-           (j.massesU.size() && !j.massesU.isApprox(IsotopeMasses(result.geometry),1.e-10)))
-            throw std::invalid_argument("The H2O grid requires closed-shell MP2 and bent neutral 16O-1H-1H "
-                "in that order with equal bonds, reference masses and no external field or scalar correction.");
+           !SupportsWaterRotation(result.geometry) || result.geometry.atoms[0].Z!=8)
+            throw std::invalid_argument("The water grid requires closed-shell MP2 and bent neutral O-H-H "
+                "in that order, equal bonds and no external field or scalar correction.");
         if((!grid.fieldPath.empty() && grid.correction) ||
            (grid.fieldPath.empty() && !grid.correctionPath.empty()))
             throw std::invalid_argument("Choose saved H2O fields or calculate both fields.");
@@ -1219,7 +1324,7 @@ PropertyResult CalculateProperties(const PropertyJob& j,Stop cancel,
             if(grid.correction) correction=water::sample(cc,optimum,grid.correctionName,true,cancel);
         }
         check(cancel);
-        const auto model=water::assemble(s,base,correction ? &*correction : nullptr);
+        const auto model=water::assemble(s,base,correction ? &*correction : nullptr,j.massesU);
         result.geometry=MoleculeAt(s,model.geometry.coordinates());
         result.waterEnergy=model.energy;
         result.waterDipole=model.dipole;
@@ -1443,7 +1548,7 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
             throw std::invalid_argument("For natural CO2 use all four modes of 16O-12C-16O and resolve VCI rotation.");
         if(cell.co2SelfWidth && !SupportsCO2Rotation(result.geometry))
             throw std::invalid_argument("The self-capture width is specific to neutral symmetric O-C-O.");
-        if(cell.waterSelfWidth && !SupportsWaterRotation(result.geometry,result.job.massesU))
+        if((cell.waterSelfWidth || cell.waterStateWidths) && !SupportsWaterRotation(result.geometry,result.job.massesU))
             throw std::invalid_argument("Calculated water widths require symmetric H2-16O.");
         if(cell.waterStateWidths && (!anharmonic || !result.waterModes || !result.job.waterGrid ||
            !display.resolveRotation || display.anharmonic.method!=AnharmonicMethod::VCI))

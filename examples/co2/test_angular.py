@@ -61,6 +61,13 @@ class AngularTests(unittest.TestCase):
         self.invoke("origins", MP2, self.out, "--cartesian", "--spherical", error="only one")
         self.invoke("harmonic", BASIS, CART_MP2, self.out, "--spherical", error="angular convention")
 
+    def test_coupled_limits(self):
+        for count in ("0", "1", "3.5", "601"):
+            self.invoke("spectrum", MP2, self.out, DELTA, "--coupled", count,
+                        error="number of coupled VCI states")
+        self.invoke("spectrum", MP2, self.out, DELTA, "--no-coriolis",
+                    error="--coupled states")
+
     def test_hybrid(self):
         # Exercise the hybrid header parser without new electronic calculations.
         hybrid = self.work / "hybrid.field"

@@ -393,7 +393,7 @@ void ConfigureInfraredJob(HartreeFock::PropertyJob& job,const HartreeFock::Infra
                     for(auto& atom:job.partnerBasis->atoms) Chemistry::Basis::AddDiffuseLayers(atom,diffuseLayers);
             }
         }
-        if(options.waterSelfWidth && !SupportsWaterRotation(molecule,job.massesU))
+        if((options.waterSelfWidth || options.waterStateWidths) && !SupportsWaterRotation(molecule,job.massesU))
             throw std::invalid_argument("Calculated water widths require symmetric H2-16O. "
                                         "For another molecule, select molecular widths or enter a manual width.");
         if(options.co2SelfWidth && !SupportsCO2Rotation(molecule))
@@ -414,10 +414,8 @@ void ConfigureInfraredJob(HartreeFock::PropertyJob& job,const HartreeFock::Infra
         const auto& m=job.surface.molecule;
         if(options.fieldPath.empty() && !m.spherical)
             throw std::invalid_argument("Choose spherical functions for the H2O grid.");
-        if(!SupportsWaterRotation(m,job.massesU) || m.atoms[0].Z!=8 ||
-           (job.massesU.size() && !job.massesU.isApprox(IsotopeMasses(m),1.e-10)))
-            throw std::invalid_argument("The H2O grid needs neutral, bent 16O-1H-1H in that order with equal O-H lengths. "
-                                        "Clear Masses to use the reference isotopes.");
+        if(!SupportsWaterRotation(m) || m.atoms[0].Z!=8)
+            throw std::invalid_argument("The water grid needs neutral, bent O-H-H in that order with equal O-H lengths.");
     }
     auto& grid=(options.waterGrid ? job.waterGrid : job.co2Grid).emplace();
     job.surface.dipoleMethod=DipoleMethod::RelaxedMP2;

@@ -1,7 +1,9 @@
 #pragma once
 
 #include "Constants.h"
+#include "CoupledLinear.h"
 #include "Vibrations.h"
+#include <Eigen/Eigenvalues>
 #include <Eigen/QR>
 #include <cmath>
 #include <iostream>
@@ -9,17 +11,15 @@
 #include <stdexcept>
 
 namespace {
-// Differentiate the two J=0 eigenstates with respect to X=J(J+1).
 // SolveRadial checks the physical states for confinement and resolution.
 // The response uses the full sine DVR space, including virtual box states
 // that would fail those checks as individual spectroscopic levels.
-Eigen::Vector2d radialResponse(const HartreeFock::DiatomicCurve& curve,
-                               const HartreeFock::RadialLevels& v)
+Eigen::MatrixXd radialBox(const HartreeFock::DiatomicCurve& curve)
 {
-    const int n = int(v.radiiBohr.size())-2;
+    const int n = int(curve.radiiBohr.size())-2;
     if (n>HartreeFock::maxDenseRadialPoints)
         throw std::length_error("The rotor comparison requires at most 2048 interior radial points");
-    const double h = v.radiiBohr[1]-v.radiiBohr[0];
+    const double h = curve.radiiBohr[1]-curve.radiiBohr[0];
     const double base = curve.lowerHartree.minCoeff();
     Eigen::MatrixXd sine(n,n);
     Eigen::VectorXd kinetic(n);
@@ -31,6 +31,17 @@ Eigen::Vector2d radialResponse(const HartreeFock::DiatomicCurve& curve,
     }
     Eigen::MatrixXd H = sine*kinetic.asDiagonal()*sine.transpose();
     H.diagonal().array() += curve.lowerHartree.segment(1,n).array()-base;
+    return H;
+}
+
+// Differentiate the two J=0 eigenstates with respect to X=J(J+1).
+Eigen::Vector2d radialResponse(const HartreeFock::DiatomicCurve& curve,
+                               const HartreeFock::RadialLevels& v)
+{
+    const int n = int(v.radiiBohr.size())-2;
+    const double h = v.radiiBohr[1]-v.radiiBohr[0];
+    const double base = curve.lowerHartree.minCoeff();
+    const auto H = radialBox(curve);
     const Eigen::VectorXd B = .5/curve.reducedMass/v.radiiBohr.segment(1,n).array().square();
     const Eigen::MatrixXd psi = std::sqrt(h)*v.wavefunctions.middleRows(1,n).leftCols(2);
     Eigen::Vector2d response;
@@ -51,6 +62,32 @@ Eigen::Vector2d radialResponse(const HartreeFock::DiatomicCurve& curve,
         response[i] = delta.dot(curve.permanentDipole.segment(1,n).asDiagonal()*psi.col(1-i));
     }
     return response;
+}
+
+// Contraction test of the linear solver. Project the centrifugal potential
+// and the whole signed dipole curve onto the same J=0 radial eigenstates.
+// The complete box is a change of basis for the separate radial solver.
+void fluorideCoupled(const HartreeFock::DiatomicCurve& curve,const HartreeFock::RadialLevels& v,
+                     double temperature,int states)
+{
+    using namespace HartreeFock;
+    const int n=int(curve.radiiBohr.size())-2;
+    if(states<2 || states>n) throw std::invalid_argument("Request 2 through grid size minus 2 coupled states.");
+    Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> box(radialBox(curve));
+    if(box.info()!=Eigen::Success || (box.eigenvalues().head(2).array()+curve.lowerHartree.minCoeff()
+        -v.energiesHartree.head(2).array()).abs().maxCoeff()>1.e-10)
+        throw std::runtime_error("Inconsistent J=0 energies in contracted HF basis.");
+    const auto phi=box.eigenvectors().leftCols(states);
+    const double cm=Spectral::wavenumberPerHartree;
+    const Eigen::VectorXd e=cm*(box.eigenvalues().head(states).array()-box.eigenvalues()[0]);
+    const Eigen::VectorXd b=(.5*cm/curve.reducedMass)/curve.radiiBohr.segment(1,n).array().square();
+    const Eigen::MatrixXd B=phi.transpose()*b.asDiagonal()*phi;
+    const Eigen::MatrixXd mu=phi.transpose()*curve.permanentDipole.segment(1,n).asDiagonal()*phi;
+    const auto lines=detail::CoupledDiatomicBands(e,B,mu,temperature,13);
+    std::cout << "line,lower_J,upper_J,cm_inv,weight\n";
+    for (const auto& t:lines)
+        std::cout << (t.upperJ>t.lowerJ ? "R(" : "P(") << t.lowerJ << ")," << t.lowerJ << ','
+                  << t.upperJ << ',' << t.wavenumberCm << ',' << t.weight << '\n';
 }
 
 // A controlled test of the general optical splitter. Derive both B values

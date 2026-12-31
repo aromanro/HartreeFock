@@ -1,8 +1,10 @@
 #include "MolecularCollisions.h"
+#include "CoupledRotation.h"
 #include "PropertyJob.h"
 #include "WaterCollisions.h"
 #include "CO2Collisions.h"
 #include "Constants.h"
+#include <Eigen/Geometry>
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -79,6 +81,108 @@ namespace {
     template<class F> void reject(F action) {
         try { action(); } catch(const std::invalid_argument&) { return; }
         throw std::runtime_error("Invalid molecular collision request accepted");
+    }
+
+    void orientationTest(bool ammonia) {
+        using Eigen::Vector3d;
+        using Eigen::Matrix3d;
+        using Eigen::MatrixXd;
+        // A near-prolate H2CO rotor has unresolved high-K doublets even
+        // at J=8. NH3 also has degenerate transverse axes and vibrations.
+        // Rotate the nuclei, multipoles and optical surface together.
+        const std::array<Vector3d,4> positions=ammonia ?
+            std::array{Vector3d(0.,0.,.71),Vector3d(1.72,0.,0.),
+                       Vector3d(-.86,.86*std::sqrt(3.),0.),Vector3d(-.86,-.86*std::sqrt(3.),0.)} :
+            std::array{Vector3d::Zero().eval(),Vector3d(0.,0.,2.29),
+                       Vector3d(1.78,0.,-1.10),Vector3d(-1.78,0.,-1.10)};
+        const auto atoms=ammonia ? std::array{7,1,1,1} : std::array{6,8,1,1};
+        const int last=ammonia ? 5 : 10;
+        std::vector<double> referenceLoss;
+        std::array<std::vector<double>,3> reference;
+        for(double angle:{0.,.30,.73}) {
+            const Matrix3d turn=Eigen::AngleAxisd(angle,Vector3d(.7,-.2,.1).normalized()).toRotationMatrix();
+            Systems::Molecule molecule;
+            MatrixXd h=MatrixXd::Zero(12,12),jac=MatrixXd::Zero(3,12);
+            for(int i=0;i<4;++i) {
+                const Vector3d r=turn*positions[i];
+                molecule.atoms.emplace_back(atoms[i]);
+                molecule.atoms.back().SetPosition({r.x(),r.y(),r.z()});
+                jac.block<3,3>(0,3*i)=(i ? .2 : -.6)*Matrix3d::Identity();
+                for(int k=0;k<i;++k) {
+                    Eigen::VectorXd g=Eigen::VectorXd::Zero(12);
+                    g.segment<3>(3*i)=turn*(positions[i]-positions[k]).normalized();
+                    g.segment<3>(3*k)=-g.segment<3>(3*i);
+                    h.noalias()+=(k ? .09 : .43)*g*g.transpose();
+                }
+            }
+            auto m=AnalyzeVibrations(molecule,h,jac);
+            require(ammonia ? m.rotor==Rotor::Oblate : m.exchangeAxis==0,"Invalid top orientation fixture");
+            CollisionParameters p;
+            p.dipoleAu=turn*Vector3d(0.,0.,.63);
+            p.quadrupoleAu=turn*Vector3d(-1.,-1.,2.).asDiagonal()*turn.transpose();
+            p.excitationHartree=Eigen::VectorXd::Ones(1);
+            p.oscillatorStrength=Eigen::VectorXd::Constant(1,12.);
+            p.alphaAu=p.alphaImaginaryAu(0.);
+            const auto rates=MolecularCollisions({m,p},nullptr,1.,300.,last+1,0,nullptr,2,{},4);
+            for(size_t i=0;i<rates.levels.size();++i) {
+                if(!angle) referenceLoss.push_back(rates.levels[i].loss);
+                else close(rates.levels[i].loss,referenceLoss[i],1.e-10,"Rotating a top changed a collision rate");
+            }
+            if(!ammonia) {
+                // Use a single parallel band, independent of the planar
+                // fixture's missing out-of-plane spring.
+                m.marginal=m.imaginary=0;
+                m.frequenciesCm=Eigen::VectorXd::Constant(1,1500.);
+                m.dipoleDerivatives=.01*turn.col(2);
+                m.intensities=Eigen::VectorXd::Constant(1,1.e-4);
+            }
+            InfraredMeasurement cell;
+            cell.temperatureK=300.;
+            cell.pressureAtm=1.02/1.01325;
+            cell.columnMolPerCm2=1.e-6;
+            std::vector<double> grid;
+            for(double center:m.frequenciesCm)
+                for(int i=-170;i<=170;++i) grid.push_back(std::round(center)+.5*i);
+            auto compare=[&](const std::vector<RotationalLine>& lines,int test) {
+                const auto gas=MolecularGasLines(lines,m.massesU.sum(),rates,test!=0);
+                const auto spectrum=SampleInfrared(gas,grid,cell);
+                if(!angle) {
+                    reference[test]=spectrum;
+                    if(test) require(std::any_of(gas.begin(),gas.end(),[](const auto& l) {
+                        return std::abs(l.transferFromPrevious)>1.e-4;
+                    }),"Missing mixing in orientation test");
+                } else for(size_t i=0;i<spectrum.size();++i)
+                    close(std::pow(10.,-spectrum[i]),std::pow(10.,-reference[test][i]),1.e-7,
+                        "Rotating a molecule changed the gas transmission");
+            };
+            RotorModel rotor;
+            rotor.maxLowerJ=last;
+            const auto lines=RotationalBands(m,300.,nullptr,1.,1.,IRIntensityUnit::KmPerMol,rotor);
+            compare(lines,0);
+            compare(lines,1);
+            if(!ammonia) continue;
+
+            AnharmonicField f;
+            f.frequenciesCm=m.frequenciesCm;
+            f.cubicCm.setZero(6,36);
+            f.quarticCm.setZero(36,36);
+            f.dipole1=m.dipoleDerivatives;
+            for(int k=0;k<6;++k) f.dipole1.col(k)*=std::sqrt(Spectral::wavenumberPerHartree/f.frequenciesCm[k]);
+            f.dipole2.setZero(3,36);
+            f.dipole3.setZero(3,216);
+            SetVibrationalAngularMomentum(f,m);
+            AnharmonicOptions o;
+            o.method=AnharmonicMethod::VCI;
+            o.populatedQuanta=0;
+            o.maxQuanta=1;
+            o.basisQuanta=2;
+            const auto s=AnharmonicInfrared(f,o,300.);
+            CoupledRotation opt;
+            opt.permanentDipole=p.dipoleAu;
+            opt.inertiaOrder=4;
+            compare(CoupledTopBands(m,f,s,CoordinatesBohr(molecule),300.,opt,nullptr,
+                                    1.,1.,IRIntensityUnit::KmPerMol,last),2);
+        }
     }
 
     void topTest(const Chemistry::Basis& basis) {
@@ -221,4 +325,6 @@ void RunMolecularCollisionTests(const Chemistry::Basis& basis) {
     quadrupoleLimit();
     mixtureTest(basis);
     topTest(basis);
+    orientationTest(false);
+    orientationTest(true);
 }

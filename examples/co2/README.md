@@ -4,6 +4,8 @@ The current comparison uses **spherical MP2/aug-cc-pVTZ with a CCSD(T) minus MP2
 
 The electronic energies, dipoles, vibrational levels and rotational contours come from this project, with no adjustment to measured frequencies or intensities.
 
+The [coupled rotation and vibration comparison](coupled.md) repeats the four gas cells with all 495 VCI levels. In pure CO₂ the RMS transmission error for the combination pair falls from 9.08 to 8.42 percentage points with composite collision moments and line mixing. The highest sampled peak remains 7.47 cm⁻¹ low and the integrated area moves slightly farther from the measurement.
+
 The [comparison of general and specialized collision models](generalized.md) uses the same optical lines in four gas cells. With RHF moments the general model predicts too much absorption in the combination bands. The [correlated collision comparison](correlated.md) repeats the measurements with relaxed MP2 and CCSD(T)-corrected quadrupoles calculated for both CO₂ and N₂.
 
 ![Measured CO₂ spectra compared with the Cartesian and spherical calculations in three spectral regions](spherical/comparison.png)

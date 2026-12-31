@@ -194,6 +194,28 @@ def check(process):
     vci = calculate()
     assert "State-dependent molecular HWHM" in vci and "VCI" in vci
     assert ui.IsWindowVisible(hw) and "Herman-Wallis on" in vci
+    for step in (0, 1, 2):
+        ui.PostMessageW(control("ANH_MODEL"), CLICK, 0, 0)
+        model = opened("IDC_ANH_COUPLED")
+        coupled = item(model, "IDC_ANH_COUPLED")
+        coriolis = item(model, "IDC_ANH_CORIOLIS")
+        assert bool(send(coupled, GETCHECK)) == (step != 0)
+        assert bool(ui.IsWindowEnabled(coriolis)) == (step != 0)
+        send(coriolis if step == 1 else coupled, CLICK)
+        if step == 0:
+            put(item(model, "IDC_ANH_COUPLED_J"), "7")
+        else:
+            assert read(item(model, "IDC_ANH_COUPLED_J")) == "7"
+        close(model, 1)
+        wait(lambda: bool(ui.IsWindowVisible(hw)) == (step == 2), "rotor controls updated")
+        updated = calculate(True)
+        assert "State-dependent molecular HWHM" in updated
+        if step < 2:
+            assert ("rotational Coriolis " + ("off" if step else "on")) in updated
+            assert "lower J through 7" in updated and "Herman-Wallis on" not in updated
+        else:
+            assert "Herman-Wallis on" in updated
+    print("Coupled rotation, Coriolis control and fixed-field replot passed")
     send(hw, CLICK)
     assert "Herman-Wallis off" in calculate(True)
     send(hw, CLICK)

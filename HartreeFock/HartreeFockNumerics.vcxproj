@@ -70,6 +70,8 @@
     <ClInclude Include="HermanWallis.h" />
     <ClCompile Include="AnharmonicField.cpp" />
     <ClCompile Include="Anharmonic.cpp" />
+    <ClCompile Include="CoupledLinear.cpp" />
+    <ClCompile Include="CoupledRotation.cpp" />
     <ClCompile Include="LinearRovibrational.cpp" />
     <ClCompile Include="InfraredMeasurement.cpp" />
     <ClCompile Include="CO2Collisions.cpp" />
@@ -174,6 +176,8 @@
     <ClInclude Include="CollisionImpact.h" />
     <ClInclude Include="CollisionChains.h" />
     <ClInclude Include="MolecularCollisions.h" />
+    <ClInclude Include="CoupledLinear.h" />
+    <ClInclude Include="CoupledRotation.h" />
     <ClInclude Include="LinearRovibrational.h" />
     <ClInclude Include="InfraredMeasurement.h" />
     <ClInclude Include="CO2Collisions.h" />

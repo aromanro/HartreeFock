@@ -1,5 +1,6 @@
 #include "WaterField.h"
 #include "WaterRotation.h"
+#include "CoupledRotation.h"
 #include "WaterCollisions.h"
 #include "MolecularCollisions.h"
 #include "PropertyJob.h"
@@ -282,6 +283,40 @@ std::vector<RotationalLine> generalRotor(const NormalModes& bands,const Anharmon
     return lines;
 }
 
+// Use identical detector grids, masses and state-dependent water widths
+// for the equilibrium, first-order and coupled-rotor comparisons.
+void samplePair(const std::filesystem::path& dest,bool bend,const InfraredMeasurement& p,
+                const PropertyResult& raw,const AnharmonicSpectrum& v,
+                const std::array<std::vector<RotationalLine>,2>& rotor,bool coupled) {
+    const auto& m=*raw.waterModes;
+    std::vector<double> grid;
+    if(bend) for(int i=1200;i<=2000;++i) grid.push_back(i);
+    else for(int i=3202;i<=3898;i+=4) grid.push_back(i);
+    WaterCollisionRates widths;
+    if(bend) {
+        int last=0;
+        for(const auto& model:rotor)
+            for(const auto& l:model) last=(std::max)({last,l.lowerJ,l.upperJ});
+        const auto abc=WaterRotationalConstants(m,*raw.forceField,v,CoordinatesBohr(raw.geometry)).col(0).eval();
+        widths=WaterSelfCollisions(p.temperatureK,std::abs(raw.waterDipole),abc,m.exchangeAxis,last);
+    }
+    std::array<std::vector<double>,2> values;
+    for(int i=0;i<2;++i) {
+        std::vector<InfraredLine> lines;
+        if(bend) lines=WaterGasLines(rotor[i],m.massesU.sum(),widths,false);
+        else for(const auto& l:rotor[i]) lines.push_back({l.wavenumberCm,l.weight,m.massesU.sum()});
+        values[i]=SampleInfrared(lines,grid,p);
+        if(bend) for(auto& y:values[i]) y=std::pow(10.,-y);
+    }
+    const std::string prefix=coupled ? "top-" : "hw-";
+    std::ofstream out(dest/(prefix+(bend ? "bend.csv" : "stretch.csv")));
+    out.exceptions(std::ios::failbit|std::ios::badbit);
+    if(coupled) out<<(bend ? "cm_inv,T_no_coriolis,T_coupled\n" : "cm_inv,I_no_coriolis,I_coupled\n");
+    else out<<(bend ? "cm_inv,T_rigid,T_hw\n" : "cm_inv,I_rigid,I_hw\n");
+    out<<std::setprecision(15);
+    for(size_t i=0;i<grid.size();++i) out<<grid[i]<<','<<values[0][i]<<','<<values[1][i]<<'\n';
+}
+
 void hermanWallis(const SurfaceSpec& s,const std::filesystem::path& data,const std::filesystem::path& dest,int cutoff) {
     if(cutoff<5 || cutoff>13) throw std::invalid_argument("Use 5 through 13 basis quanta for complete H2O VCI.");
     const auto raw=archived(s,data,true);
@@ -306,34 +341,103 @@ void hermanWallis(const SurfaceSpec& s,const std::filesystem::path& data,const s
         if(bands.hermanWallis.size()!=v.lines.size() || v.levels.at(1).quanta!=std::vector<int>{1,0,0})
             throw std::runtime_error("Missing intensity corrections or unexpected bend assignment.");
         std::array<std::vector<RotationalLine>,2> rotor;
-        int last=0;
         for(int i=0;i<2;++i) {
             std::cerr<<p.temperatureK<<" K, general rotor "<<(i ? "with" : "without")<<" Herman-Wallis\n";
             rotor[i]=generalRotor(bands,v,p.temperatureK,i!=0,checks);
-            for(const auto& l:rotor[i]) last=(std::max)({last,l.lowerJ,l.upperJ});
         }
-        // Identical state widths in both bend calculations, no line mixing.
-        // The NIST stretch comparison uses optically thin intensities.
-        std::vector<double> grid;
-        if(bend) for(int i=1200;i<=2000;++i) grid.push_back(i);
-        else for(int i=3202;i<=3898;i+=4) grid.push_back(i);
-        WaterCollisionRates widths;
-        if(bend) {
-            const auto abc=WaterRotationalConstants(m,f,v,xyz).col(0).eval();
-            widths=WaterSelfCollisions(p.temperatureK,std::abs(raw.waterDipole),abc,m.exchangeAxis,last);
-        }
-        std::array<std::vector<double>,2> values;
+        samplePair(dest,bend,p,raw,v,rotor,false);
+    }
+}
+
+// Keep the full centrifugal operator in both calculations. Disable only
+// the off-diagonal coupling between J and vibrational angular momentum
+// in the control. The J=0 eigenstates, energies and dipoles are shared.
+void coupledTop(const SurfaceSpec& s,const std::filesystem::path& data,const std::filesystem::path& dest,int states) {
+    const auto raw=archived(s,data,true);
+    const auto& m=*raw.waterModes;
+    const auto& f=*raw.forceField;
+    const auto xyz=CoordinatesBohr(raw.geometry);
+    CoupledRotation opt;
+    opt.permanentDipole=Eigen::Vector3d::UnitY()*raw.waterDipole;
+    opt.states=states;
+    std::ofstream out(dest/"top-checks.csv");
+    out.exceptions(std::ios::failbit|std::ios::badbit);
+    out<<"temperature_K,model,states,order,origin_cm_inv,below,above,outside,km_mol\n"<<std::setprecision(14);
+    for(bool bend:{true,false}) {
+        auto p=bend ? detector(WaterCellPreset()) : InfraredMeasurement{};
+        if(!bend) { p.temperatureK=296.; p.instrumentFwhmCm=8.; p.jobs=0; }
+        const auto v=AnharmonicInfrared(f,options(10),p.temperatureK);
+        if(v.levels.at(1).quanta!=std::vector<int>{1,0,0} || m.exchangeAxis!=1 || states>int(v.levels.size()))
+            throw std::runtime_error("Check the H2O axes, bend assignment or requested number of states.");
+        const double origin=v.levels[1].energyCm-v.levels[0].energyCm;
+        std::array<std::vector<RotationalLine>,2> rotor;
         for(int i=0;i<2;++i) {
-            std::vector<InfraredLine> lines;
-            if(bend) lines=WaterGasLines(rotor[i],m.massesU.sum(),widths,false);
-            else for(const auto& l:rotor[i]) lines.push_back({l.wavenumberCm,l.weight,m.massesU.sum()});
-            values[i]=SampleInfrared(lines,grid,p);
-            if(bend) for(auto& y:values[i]) y=std::pow(10.,-y);
+            opt.coriolis=i!=0;
+            const char* model=opt.coriolis ? "coupled" : "no_coriolis";
+            std::cerr<<p.temperatureK<<" K, "<<states<<" states, general top "<<model<<'\n';
+            rotor[i]=CoupledTopBands(m,f,v,xyz,p.temperatureK,opt,nullptr,1.,3.,IRIntensityUnit::KmPerMol);
+            double below=0.,above=0.,outside=0.;
+            for(const auto& l:rotor[i]) {
+                const auto& t=v.lines.at(l.mode);
+                if(t.lower || t.upper!=1) continue;
+                const double nu=l.wavenumberCm;
+                (nu<1200 || nu>2000 ? outside : nu<origin ? below : above)+=l.weight;
+            }
+            if(!(below>0. && above>0.)) throw std::runtime_error("Missing water bend components.");
+            out<<p.temperatureK<<','<<model<<','<<states<<','<<opt.inertiaOrder<<','<<origin<<','
+               <<below<<','<<above<<','<<outside<<','<<below+above+outside<<'\n';
         }
-        std::ofstream out(dest/(bend ? "hw-bend.csv" : "hw-stretch.csv"));
-        out.exceptions(std::ios::failbit|std::ios::badbit);
-        out<<(bend ? "cm_inv,T_rigid,T_hw\n" : "cm_inv,I_rigid,I_hw\n")<<std::setprecision(15);
-        for(size_t i=0;i<grid.size();++i) out<<grid[i]<<','<<values[0][i]<<','<<values[1][i]<<'\n';
+        samplePair(dest,bend,p,raw,v,rotor,true);
+    }
+}
+
+// Break exchange symmetry by isotope substitution without resampling the
+// Born-Oppenheimer surface. Emit all ground rotational terms through J=8.
+// No list of observed frequencies or transition labels enters this step.
+void waterIsotopes(const SurfaceSpec& s,const std::filesystem::path& data,const std::filesystem::path& dest,int states) {
+    const auto mp=openGrid(data/"mp2.field",false),cc=openGrid(data/"delta.field",true);
+    std::ofstream out(dest/"isotope-rotation.csv"),origins(dest/"hdo-origins.csv");
+    for(auto* fp:{&out,&origins}) {
+        fp->exceptions(std::ios::failbit|std::ios::badbit);
+        *fp<<std::setprecision(14);
+    }
+    out<<"model,J,Ka,Kc,rigid_cm_inv,no_coriolis_cm_inv,coupled_cm_inv\n";
+    origins<<"v_OD,v_bend,v_OH,cm_inv,character\n";
+    constexpr int last=8;
+    constexpr double D=2.01410177812;
+    for(const std::string name:{"HDO","D2O","HD18O"}) {
+        std::cerr<<name<<", "<<states<<" states, rotational levels through J="<<last<<'\n';
+        auto mass=IsotopeMasses(s.molecule);
+        mass[2]=D;
+        if(name=="D2O") mass[1]=D;
+        if(name=="HD18O") mass[0]=17.99915961286;
+        const auto model=water::assemble(s,mp,&cc,mass);
+        const auto& m=model.modes;
+        if((m.exchangeAxis>=0)!=(name=="D2O"))
+            throw std::runtime_error("Incorrect exchange symmetry for deuterated water.");
+        const auto v=AnharmonicInfrared(model.field,options(10),300.);
+        if(name=="HDO") for(const auto& l:v.levels) {
+            const double gap=l.energyCm-v.levels[0].energyCm;
+            if(gap>0. && gap<4000.)
+                origins<<l.quanta[1]<<','<<l.quanta[0]<<','<<l.quanta[2]<<','<<gap<<','<<l.character<<'\n';
+        }
+        CoupledRotation opt;
+        opt.states=states;
+        opt.permanentDipole=Eigen::Vector3d::UnitY()*model.dipole;
+        const auto rigid=MultipoleLadder(m,m.axes.transpose()*opt.permanentDipole,Eigen::Matrix3d::Zero(),1,last);
+        std::array<Eigen::VectorXd,2> energies;
+        for(int i=0;i<2;++i) {
+            opt.coriolis=i!=0;
+            const auto lines=CoupledTopBands(m,model.field,v,model.geometry.coordinates(),300.,opt,
+                nullptr,name=="D2O" ? 2. : 1.,1.,IRIntensityUnit::KmPerMol,last,&energies[i]);
+            if(lines.empty() || energies[i].size()!=int(rigid.size()) || !energies[i].allFinite())
+                throw std::runtime_error("Incomplete rotational terms for deuterated water.");
+        }
+        for(size_t k=0;k<rigid.size();++k) {
+            const auto& r=rigid[k];
+            out<<name<<','<<r.J<<','<<(r.sublevel+1)/2<<','<<r.J-r.sublevel/2<<','<<r.energyCm
+               <<','<<energies[0][k]<<','<<energies[1][k]<<'\n';
+        }
     }
 }
 
@@ -690,14 +794,17 @@ int main(int argc,char** argv) try {
     const bool verify=command=="correlated" && argc>6 && std::string(argv[argc-1])=="--check-property";
     const int count=argc-int(verify);
     const bool replay=command=="origins" || command=="spectra" || command=="coupled" ||
-                      command=="rotation" || command=="generalized" || command=="herman-wallis";
+                      command=="rotation" || command=="generalized" || command=="herman-wallis" ||
+                      command=="coupled-top" || command=="isotopes";
     if(!((argc==5 && (command=="optimize" || replay)) ||
-         (argc==6 && (command=="mp2" || command=="delta" || command=="herman-wallis")) ||
+         (argc==6 && (command=="mp2" || command=="delta" || command=="herman-wallis" ||
+                      command=="coupled-top" || command=="isotopes")) ||
          ((count==6 || count==7) && command=="correlated")))
         throw std::invalid_argument("Usage: hartreefock_h2o optimize basis.nw output.csv jobs\n"
             "       hartreefock_h2o mp2|delta basis.nw optimization.csv jobs output-prefix\n"
             "       hartreefock_h2o origins|spectra|coupled|rotation|generalized basis.nw fields-dir output-dir\n"
             "       hartreefock_h2o herman-wallis basis.nw fields-dir output-dir [basis-quanta]\n"
+            "       hartreefock_h2o coupled-top|isotopes basis.nw fields-dir output-dir [coupled-states]\n"
             "       hartreefock_h2o correlated basis.nw correction.nw fields-dir output-dir [jobs] [--check-property]");
     Chemistry::Basis basis;
     basis.Load(argv[2]);
@@ -710,6 +817,8 @@ int main(int argc,char** argv) try {
         std::filesystem::create_directories(argv[4]);
         if(command=="origins") origins(s,argv[3],argv[4]);
         else if(command=="herman-wallis") hermanWallis(s,argv[3],argv[4],argc==6 ? std::stoi(argv[5]) : 10);
+        else if(command=="coupled-top") coupledTop(s,argv[3],argv[4],argc==6 ? std::stoi(argv[5]) : CoupledRotation{}.states);
+        else if(command=="isotopes") waterIsotopes(s,argv[3],argv[4],argc==6 ? std::stoi(argv[5]) : CoupledRotation{}.states);
         else if(command=="coupled") coupled(s,argv[3],argv[4]);
         else if(command=="rotation") rotationAudit(s,argv[3],argv[4]);
         else if(command=="generalized") generalized(s,argv[2],argv[3],argv[4]);

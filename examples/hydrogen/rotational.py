@@ -47,19 +47,19 @@ def check_response(curve, rotor):
             raise ValueError(f"Incorrect centrifugal response at {line['line']}")
 
 
-def calculate(exe, curve, verify=False):
+def fundamental(exe, curve, *options):
     basis = HERE.parents[1] / "HartreeFock/6-31+g_st__st_.1.nw"
+    output = subprocess.check_output(
+        [exe, "HF", basis, "saved", HERE / curve, str(T), *options], text=True)
+    lines = list(csv.DictReader(output.splitlines()))
+    indexed = {line["line"]: line for line in lines}
+    if len(lines) != 27 or len(indexed) != 27:
+        raise ValueError("Incomplete HF fundamental")
+    return indexed
 
-    def run(*options):
-        output = subprocess.check_output(
-            [exe, "HF", basis, "saved", HERE / curve, str(T), *options], text=True)
-        lines = list(csv.DictReader(output.splitlines()))
-        indexed = {line["line"]: line for line in lines}
-        if len(lines) != 27 or len(indexed) != 27:
-            raise ValueError("Incomplete HF fundamental")
-        return indexed
 
-    rotor, radial = run("--rotor"), run()
+def calculate(exe, curve, verify=False):
+    rotor, radial = fundamental(exe, curve, "--rotor"), fundamental(exe, curve)
     if rotor.keys() != radial.keys():
         raise ValueError("Different branch assignments")
     if verify:

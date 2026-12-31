@@ -57,8 +57,14 @@ def score(band, x, y, models=MODELS):
                    predicted_at_measured_peak_pct=round(100*y[peak[0], i], 6))
 
 
-def draw(dest, bands, scores, *, coupled=False, herman_wallis=False):
-    if herman_wallis:
+def draw(dest, bands, scores, *, coupled=False, herman_wallis=False, coupled_top=False):
+    if coupled_top:
+        output = "coupled-top.png"
+        title = "Water vapor with the general top solver"
+        context = "Same electronic surfaces"
+        left_model, right_model = "First-order Herman–Wallis", "Coupled rotation and vibration with Coriolis"
+        labels = ("First order", "Coupled")
+    elif herman_wallis:
         output = "hw-comparison.png"
         title = "Water vapor with the general rotational model"
         context = "Equilibrium rotor"
