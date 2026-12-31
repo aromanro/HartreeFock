@@ -36,7 +36,7 @@
     <ClInclude Include="HartreeFockView.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="Resource.h">
+    <ClInclude Include="resource.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Chart.h">
@@ -49,87 +49,6 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="OptionsPropertySheet.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="Vector3D.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="Atom.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="Molecule.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="Orbital.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="GaussianOrbital.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="ContractedGaussianOrbital.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="HartreeFockAlgorithm.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="QuantumNumbers.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="PrimitiveShell.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="MathUtils.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="BondLengthScan.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="Basis.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="BasisSets.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="ChemUtils.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="IntegralsRepository.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="QuantumMatrix.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="GaussianKinetic.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="GaussianOverlap.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="BoysFunction.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="GaussianNuclear.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="GaussianTwoElectrons.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="GaussianIntegral.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="TensorOrder3.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="TensorOrder4.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="Tensor.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="RestrictedHartreeFock.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="UnrestrictedHartreeFock.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Options.h">
@@ -148,21 +67,6 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="HartreeFockThread.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="BoysFunctions.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="Test.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="Constants.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="GaussianMoment.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="CISettings.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="CalculationProgress.h">
@@ -195,262 +99,10 @@
     <ClInclude Include="PostHFProperyPage.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="SpinOrbitalsElectronElectronIntegralsRepository.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="RestrictedCCSD.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="DIIS.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="RestrictedConfigurationIInteractionSingles.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="ChartAxis.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="DataSets.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="Coefficients.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="HartreeFockEigenABI.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="ElectronicTransition.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="ElectronicSpectrum.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="UnrestrictedConfigurationInteractionSingles.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="SpinOrbital.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="SpinOrbitalSpace.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="MOIntegrals.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="SpinOrbitalMP2.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="CISAmplitudeMap.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="CISDCorrection.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="Anharmonic.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="BiorthogonalTransition.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="BiorthogonalTransitionTests.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="CASSCF.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="CASSCFTests.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="CCEquations.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="CCSpace.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="CCTriples.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="CI.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="CIBenchmark.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="CIDetail.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="CIDirect.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="CIDirectTests.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="CISelective.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="CISelectiveTests.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="CISGeometry.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="CISInitialGuess.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="CISolver.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="CISolverTests.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="CISRoots.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="CITracking.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="DeltaSCF.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="DeltaSCFTests.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="DipoleResponse.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="DirectTDHF.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="ElectronicSolverPolicy.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="ElectronicSolverPolicyTests.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="EnergySurface.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="EOMCCSD.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="EOMCISGuess.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="EOMDavidson.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="EOMTriples.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="GaussianDerivatives.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="GroundTriplesTests.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="HFDerivatives.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="MP2Dipole.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="MRPT2.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="MRPT2AdaptersTests.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="MRPT2Contract.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="MRPT2Detail.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="MRPT2Integrals.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="MRPT2IntegralTests.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="MRPT2Settings.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="MRPT2Solver.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="MRPT2SolverTests.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="MRPT2Space.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="NOCI.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="NOCIKernel.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="NOCIKernelTests.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="NOCITests.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="OccupationTracking.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="OrthonormalSCFTests.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="Phosphorescence.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="PostHF.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="PostHFScanTests.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="PropertyJob.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="RadialDVR.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="Relativity.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="RelativityDetail.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="Relaxation.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="SCFCancellation.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="SpinOrbitalCCSD.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="SpinProjectedTransition.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="SpinProjectedTransitionTests.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="TDHFDavidson.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="Tests.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="TransitionOverlap.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="VibrationalSolverPolicy.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="Vibrations.h">
       <Filter>Header Files</Filter>
     </ClInclude>
   </ItemGroup>
@@ -580,9 +232,6 @@
     </None>
     <None Include="hydrogen-et.nw">
       <Filter>Resource Files</Filter>
-    </None>
-    <None Include="Vector3D.inl">
-      <Filter>Source Files</Filter>
     </None>
     <None Include="HartreeFockBuild.props" />
   </ItemGroup>

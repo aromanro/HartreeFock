@@ -1,0 +1,729 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="BasisSets">
+      <UniqueIdentifier>{D5F78953-F264-48C4-9F4B-ED964F5322DB}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Build">
+      <UniqueIdentifier>{6A037B93-077D-4BB4-A5C5-A204EB35E812}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="ConfigurationInteraction">
+      <UniqueIdentifier>{29E92334-CB9A-437F-86B2-6404FD91C5D9}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="ConfigurationInteraction\NonOrthogonal">
+      <UniqueIdentifier>{B75AE71E-529F-4B62-81F2-F61350BE9E35}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="ConfigurationInteraction\Singles">
+      <UniqueIdentifier>{6FCB3CE4-2C54-4E80-A585-461458C64A47}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="CoupledCluster">
+      <UniqueIdentifier>{2DC11E63-3D97-4190-BF00-8F37D129D83E}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="CoupledCluster\EquationOfMotion">
+      <UniqueIdentifier>{D20E1BA1-3202-4062-B5C0-E5CF56FBC775}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="ElectronicSpectra">
+      <UniqueIdentifier>{BBADDA53-455E-4ECD-A123-BD0E51568E2E}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Geometry">
+      <UniqueIdentifier>{C874BB36-E6BE-4DE6-93ED-D2BD92C26DAC}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="HartreeFock">
+      <UniqueIdentifier>{4373ED6C-77CA-4BC9-A1EC-89009AC853D3}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Infrared">
+      <UniqueIdentifier>{2B91AF4B-2BCB-4558-9424-7081378DB402}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Infrared\Collisions">
+      <UniqueIdentifier>{DD0F7B51-3FAE-4FE3-954F-505BA5A71BE7}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Integrals">
+      <UniqueIdentifier>{2C13A28D-8739-442E-9EA4-EC3467A98400}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Jobs">
+      <UniqueIdentifier>{0DAB9615-336C-4CBB-9322-9688630E6F12}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Math">
+      <UniqueIdentifier>{9C8E4B3C-14CB-431F-8691-5B70F6E4B2B0}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="MolecularStructure">
+      <UniqueIdentifier>{0179708E-C447-4E3D-867E-CF2FA6D8807E}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="PerturbationTheory">
+      <UniqueIdentifier>{040F0B66-1DDD-48B0-8987-2E37A53B7AE8}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="PostHartreeFock">
+      <UniqueIdentifier>{DC88F7C3-526C-4902-A374-247B432E4F31}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Relativity">
+      <UniqueIdentifier>{7D8B5EA5-1CB7-4C4E-8CA2-E57DC9FB6882}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Vibrations">
+      <UniqueIdentifier>{672D5498-2790-48B5-B3E2-EC8E0CD050C9}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="Basis.cpp">
+      <Filter>BasisSets</Filter>
+    </ClCompile>
+    <ClInclude Include="Basis.h">
+      <Filter>BasisSets</Filter>
+    </ClInclude>
+    <ClInclude Include="BasisSets.h">
+      <Filter>BasisSets</Filter>
+    </ClInclude>
+    <ClCompile Include="ContractedGaussianOrbital.cpp">
+      <Filter>BasisSets</Filter>
+    </ClCompile>
+    <ClInclude Include="ContractedGaussianOrbital.h">
+      <Filter>BasisSets</Filter>
+    </ClInclude>
+    <ClCompile Include="GaussianOrbital.cpp">
+      <Filter>BasisSets</Filter>
+    </ClCompile>
+    <ClInclude Include="GaussianOrbital.h">
+      <Filter>BasisSets</Filter>
+    </ClInclude>
+    <ClInclude Include="Orbital.h">
+      <Filter>BasisSets</Filter>
+    </ClInclude>
+    <ClCompile Include="PrimitiveShell.cpp">
+      <Filter>BasisSets</Filter>
+    </ClCompile>
+    <ClInclude Include="PrimitiveShell.h">
+      <Filter>BasisSets</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="HartreeFockBuild.props">
+      <Filter>Build</Filter>
+    </None>
+    <ClInclude Include="HartreeFockEigenABI.h">
+      <Filter>Build</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="CASSCF.cpp">
+      <Filter>ConfigurationInteraction</Filter>
+    </ClCompile>
+    <ClInclude Include="CASSCF.h">
+      <Filter>ConfigurationInteraction</Filter>
+    </ClInclude>
+    <ClCompile Include="CI.cpp">
+      <Filter>ConfigurationInteraction</Filter>
+    </ClCompile>
+    <ClInclude Include="CI.h">
+      <Filter>ConfigurationInteraction</Filter>
+    </ClInclude>
+    <ClCompile Include="CIDensity.cpp">
+      <Filter>ConfigurationInteraction</Filter>
+    </ClCompile>
+    <ClInclude Include="CIDetail.h">
+      <Filter>ConfigurationInteraction</Filter>
+    </ClInclude>
+    <ClCompile Include="CIDirect.cpp">
+      <Filter>ConfigurationInteraction</Filter>
+    </ClCompile>
+    <ClInclude Include="CIDirect.h">
+      <Filter>ConfigurationInteraction</Filter>
+    </ClInclude>
+    <ClCompile Include="CIIntegrals.cpp">
+      <Filter>ConfigurationInteraction</Filter>
+    </ClCompile>
+    <ClCompile Include="CISelective.cpp">
+      <Filter>ConfigurationInteraction</Filter>
+    </ClCompile>
+    <ClInclude Include="CISelective.h">
+      <Filter>ConfigurationInteraction</Filter>
+    </ClInclude>
+    <ClInclude Include="CISettings.h">
+      <Filter>ConfigurationInteraction</Filter>
+    </ClInclude>
+    <ClCompile Include="CISolver.cpp">
+      <Filter>ConfigurationInteraction</Filter>
+    </ClCompile>
+    <ClInclude Include="CISolver.h">
+      <Filter>ConfigurationInteraction</Filter>
+    </ClInclude>
+    <ClCompile Include="CITracking.cpp">
+      <Filter>ConfigurationInteraction</Filter>
+    </ClCompile>
+    <ClInclude Include="CITracking.h">
+      <Filter>ConfigurationInteraction</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="BiorthogonalTransition.cpp">
+      <Filter>ConfigurationInteraction\NonOrthogonal</Filter>
+    </ClCompile>
+    <ClInclude Include="BiorthogonalTransition.h">
+      <Filter>ConfigurationInteraction\NonOrthogonal</Filter>
+    </ClInclude>
+    <ClCompile Include="NOCI.cpp">
+      <Filter>ConfigurationInteraction\NonOrthogonal</Filter>
+    </ClCompile>
+    <ClInclude Include="NOCI.h">
+      <Filter>ConfigurationInteraction\NonOrthogonal</Filter>
+    </ClInclude>
+    <ClCompile Include="NOCIKernel.cpp">
+      <Filter>ConfigurationInteraction\NonOrthogonal</Filter>
+    </ClCompile>
+    <ClInclude Include="NOCIKernel.h">
+      <Filter>ConfigurationInteraction\NonOrthogonal</Filter>
+    </ClInclude>
+    <ClCompile Include="SpinProjectedTransition.cpp">
+      <Filter>ConfigurationInteraction\NonOrthogonal</Filter>
+    </ClCompile>
+    <ClInclude Include="SpinProjectedTransition.h">
+      <Filter>ConfigurationInteraction\NonOrthogonal</Filter>
+    </ClInclude>
+    <ClInclude Include="TransitionOverlap.h">
+      <Filter>ConfigurationInteraction\NonOrthogonal</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="CISAmplitudeMap.h">
+      <Filter>ConfigurationInteraction\Singles</Filter>
+    </ClInclude>
+    <ClInclude Include="CISDCorrection.h">
+      <Filter>ConfigurationInteraction\Singles</Filter>
+    </ClInclude>
+    <ClCompile Include="CISGeometry.cpp">
+      <Filter>ConfigurationInteraction\Singles</Filter>
+    </ClCompile>
+    <ClInclude Include="CISGeometry.h">
+      <Filter>ConfigurationInteraction\Singles</Filter>
+    </ClInclude>
+    <ClCompile Include="CISInitialGuess.cpp">
+      <Filter>ConfigurationInteraction\Singles</Filter>
+    </ClCompile>
+    <ClInclude Include="CISInitialGuess.h">
+      <Filter>ConfigurationInteraction\Singles</Filter>
+    </ClInclude>
+    <ClCompile Include="CISRoots.cpp">
+      <Filter>ConfigurationInteraction\Singles</Filter>
+    </ClCompile>
+    <ClInclude Include="CISRoots.h">
+      <Filter>ConfigurationInteraction\Singles</Filter>
+    </ClInclude>
+    <ClCompile Include="RestrictedConfigurationIInteractionSingles.cpp">
+      <Filter>ConfigurationInteraction\Singles</Filter>
+    </ClCompile>
+    <ClInclude Include="RestrictedConfigurationIInteractionSingles.h">
+      <Filter>ConfigurationInteraction\Singles</Filter>
+    </ClInclude>
+    <ClCompile Include="UnrestrictedConfigurationInteractionSingles.cpp">
+      <Filter>ConfigurationInteraction\Singles</Filter>
+    </ClCompile>
+    <ClInclude Include="UnrestrictedConfigurationInteractionSingles.h">
+      <Filter>ConfigurationInteraction\Singles</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="CCEquations.cpp">
+      <Filter>CoupledCluster</Filter>
+    </ClCompile>
+    <ClInclude Include="CCEquations.h">
+      <Filter>CoupledCluster</Filter>
+    </ClInclude>
+    <ClCompile Include="CCSpace.cpp">
+      <Filter>CoupledCluster</Filter>
+    </ClCompile>
+    <ClInclude Include="CCSpace.h">
+      <Filter>CoupledCluster</Filter>
+    </ClInclude>
+    <ClInclude Include="CCTriples.h">
+      <Filter>CoupledCluster</Filter>
+    </ClInclude>
+    <ClInclude Include="CCWorkspace.h">
+      <Filter>CoupledCluster</Filter>
+    </ClInclude>
+    <ClCompile Include="RestrictedCCSD.cpp">
+      <Filter>CoupledCluster</Filter>
+    </ClCompile>
+    <ClInclude Include="RestrictedCCSD.h">
+      <Filter>CoupledCluster</Filter>
+    </ClInclude>
+    <ClCompile Include="RestrictedCCSDTriples.cpp">
+      <Filter>CoupledCluster</Filter>
+    </ClCompile>
+    <ClCompile Include="RestrictedCCSD_F.cpp">
+      <Filter>CoupledCluster</Filter>
+    </ClCompile>
+    <ClCompile Include="RestrictedCCSD_W.cpp">
+      <Filter>CoupledCluster</Filter>
+    </ClCompile>
+    <ClCompile Include="SpinOrbitalCCSD.cpp">
+      <Filter>CoupledCluster</Filter>
+    </ClCompile>
+    <ClInclude Include="SpinOrbitalCCSD.h">
+      <Filter>CoupledCluster</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="EOMCCSD.cpp">
+      <Filter>CoupledCluster\EquationOfMotion</Filter>
+    </ClCompile>
+    <ClInclude Include="EOMCCSD.h">
+      <Filter>CoupledCluster\EquationOfMotion</Filter>
+    </ClInclude>
+    <ClInclude Include="EOMCISGuess.h">
+      <Filter>CoupledCluster\EquationOfMotion</Filter>
+    </ClInclude>
+    <ClCompile Include="EOMDavidson.cpp">
+      <Filter>CoupledCluster\EquationOfMotion</Filter>
+    </ClCompile>
+    <ClInclude Include="EOMDavidson.h">
+      <Filter>CoupledCluster\EquationOfMotion</Filter>
+    </ClInclude>
+    <ClCompile Include="EOMTriples.cpp">
+      <Filter>CoupledCluster\EquationOfMotion</Filter>
+    </ClCompile>
+    <ClInclude Include="EOMTriples.h">
+      <Filter>CoupledCluster\EquationOfMotion</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="DipoleResponse.cpp">
+      <Filter>ElectronicSpectra</Filter>
+    </ClCompile>
+    <ClInclude Include="DipoleResponse.h">
+      <Filter>ElectronicSpectra</Filter>
+    </ClInclude>
+    <ClCompile Include="DirectTDHF.cpp">
+      <Filter>ElectronicSpectra</Filter>
+    </ClCompile>
+    <ClInclude Include="DirectTDHF.h">
+      <Filter>ElectronicSpectra</Filter>
+    </ClInclude>
+    <ClCompile Include="ElectronicSpectrum.cpp">
+      <Filter>ElectronicSpectra</Filter>
+    </ClCompile>
+    <ClInclude Include="ElectronicSpectrum.h">
+      <Filter>ElectronicSpectra</Filter>
+    </ClInclude>
+    <ClInclude Include="ElectronicTransition.h">
+      <Filter>ElectronicSpectra</Filter>
+    </ClInclude>
+    <ClCompile Include="Phosphorescence.cpp">
+      <Filter>ElectronicSpectra</Filter>
+    </ClCompile>
+    <ClInclude Include="Phosphorescence.h">
+      <Filter>ElectronicSpectra</Filter>
+    </ClInclude>
+    <ClCompile Include="Relaxation.cpp">
+      <Filter>ElectronicSpectra</Filter>
+    </ClCompile>
+    <ClInclude Include="Relaxation.h">
+      <Filter>ElectronicSpectra</Filter>
+    </ClInclude>
+    <ClCompile Include="TDHFDavidson.cpp">
+      <Filter>ElectronicSpectra</Filter>
+    </ClCompile>
+    <ClInclude Include="TDHFDavidson.h">
+      <Filter>ElectronicSpectra</Filter>
+    </ClInclude>
+    <ClCompile Include="Vibronic.cpp">
+      <Filter>ElectronicSpectra</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="BondLengthScan.h">
+      <Filter>Geometry</Filter>
+    </ClInclude>
+    <ClCompile Include="EnergySurface.cpp">
+      <Filter>Geometry</Filter>
+    </ClCompile>
+    <ClInclude Include="EnergySurface.h">
+      <Filter>Geometry</Filter>
+    </ClInclude>
+    <ClCompile Include="GeometryOptimizer.cpp">
+      <Filter>Geometry</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="DeltaSCF.cpp">
+      <Filter>HartreeFock</Filter>
+    </ClCompile>
+    <ClInclude Include="DeltaSCF.h">
+      <Filter>HartreeFock</Filter>
+    </ClInclude>
+    <ClInclude Include="DIIS.h">
+      <Filter>HartreeFock</Filter>
+    </ClInclude>
+    <ClCompile Include="HartreeFockAlgorithm.cpp">
+      <Filter>HartreeFock</Filter>
+    </ClCompile>
+    <ClInclude Include="HartreeFockAlgorithm.h">
+      <Filter>HartreeFock</Filter>
+    </ClInclude>
+    <ClCompile Include="HFDerivatives.cpp">
+      <Filter>HartreeFock</Filter>
+    </ClCompile>
+    <ClInclude Include="HFDerivatives.h">
+      <Filter>HartreeFock</Filter>
+    </ClInclude>
+    <ClCompile Include="OccupationTracking.cpp">
+      <Filter>HartreeFock</Filter>
+    </ClCompile>
+    <ClInclude Include="OccupationTracking.h">
+      <Filter>HartreeFock</Filter>
+    </ClInclude>
+    <ClCompile Include="RestrictedHartreeFock.cpp">
+      <Filter>HartreeFock</Filter>
+    </ClCompile>
+    <ClInclude Include="RestrictedHartreeFock.h">
+      <Filter>HartreeFock</Filter>
+    </ClInclude>
+    <ClInclude Include="SCFCancellation.h">
+      <Filter>HartreeFock</Filter>
+    </ClInclude>
+    <ClCompile Include="SCFStability.cpp">
+      <Filter>HartreeFock</Filter>
+    </ClCompile>
+    <ClCompile Include="UnrestrictedHartreeFock.cpp">
+      <Filter>HartreeFock</Filter>
+    </ClCompile>
+    <ClInclude Include="UnrestrictedHartreeFock.h">
+      <Filter>HartreeFock</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="DipoleCoupling.h">
+      <Filter>Infrared</Filter>
+    </ClInclude>
+    <ClCompile Include="InfraredMeasurement.cpp">
+      <Filter>Infrared</Filter>
+    </ClCompile>
+    <ClInclude Include="InfraredMeasurement.h">
+      <Filter>Infrared</Filter>
+    </ClInclude>
+    <ClCompile Include="InfraredPoles.cpp">
+      <Filter>Infrared</Filter>
+    </ClCompile>
+    <ClCompile Include="LinearRovibrational.cpp">
+      <Filter>Infrared</Filter>
+    </ClCompile>
+    <ClInclude Include="LinearRovibrational.h">
+      <Filter>Infrared</Filter>
+    </ClInclude>
+    <ClCompile Include="WaterCoupling.cpp">
+      <Filter>Infrared</Filter>
+    </ClCompile>
+    <ClInclude Include="WaterCoupling.h">
+      <Filter>Infrared</Filter>
+    </ClInclude>
+    <ClCompile Include="WaterRotation.cpp">
+      <Filter>Infrared</Filter>
+    </ClCompile>
+    <ClInclude Include="WaterRotation.h">
+      <Filter>Infrared</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="CO2Collisions.cpp">
+      <Filter>Infrared\Collisions</Filter>
+    </ClCompile>
+    <ClInclude Include="CO2Collisions.h">
+      <Filter>Infrared\Collisions</Filter>
+    </ClInclude>
+    <ClInclude Include="CollisionChains.h">
+      <Filter>Infrared\Collisions</Filter>
+    </ClInclude>
+    <ClInclude Include="CollisionImpact.h">
+      <Filter>Infrared\Collisions</Filter>
+    </ClInclude>
+    <ClCompile Include="CollisionParameters.cpp">
+      <Filter>Infrared\Collisions</Filter>
+    </ClCompile>
+    <ClInclude Include="CollisionParameters.h">
+      <Filter>Infrared\Collisions</Filter>
+    </ClInclude>
+    <ClCompile Include="MolecularCollisions.cpp">
+      <Filter>Infrared\Collisions</Filter>
+    </ClCompile>
+    <ClInclude Include="MolecularCollisions.h">
+      <Filter>Infrared\Collisions</Filter>
+    </ClInclude>
+    <ClCompile Include="WaterCollisions.cpp">
+      <Filter>Infrared\Collisions</Filter>
+    </ClCompile>
+    <ClInclude Include="WaterCollisions.h">
+      <Filter>Infrared\Collisions</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="BoysFunction.cpp">
+      <Filter>Integrals</Filter>
+    </ClCompile>
+    <ClInclude Include="BoysFunction.h">
+      <Filter>Integrals</Filter>
+    </ClInclude>
+    <ClCompile Include="BoysFunctions.cpp">
+      <Filter>Integrals</Filter>
+    </ClCompile>
+    <ClInclude Include="BoysFunctions.h">
+      <Filter>Integrals</Filter>
+    </ClInclude>
+    <ClCompile Include="GaussianDerivatives.cpp">
+      <Filter>Integrals</Filter>
+    </ClCompile>
+    <ClInclude Include="GaussianDerivatives.h">
+      <Filter>Integrals</Filter>
+    </ClInclude>
+    <ClInclude Include="GaussianIntegral.h">
+      <Filter>Integrals</Filter>
+    </ClInclude>
+    <ClCompile Include="GaussianKinetic.cpp">
+      <Filter>Integrals</Filter>
+    </ClCompile>
+    <ClInclude Include="GaussianKinetic.h">
+      <Filter>Integrals</Filter>
+    </ClInclude>
+    <ClCompile Include="GaussianMoment.cpp">
+      <Filter>Integrals</Filter>
+    </ClCompile>
+    <ClInclude Include="GaussianMoment.h">
+      <Filter>Integrals</Filter>
+    </ClInclude>
+    <ClCompile Include="GaussianNuclear.cpp">
+      <Filter>Integrals</Filter>
+    </ClCompile>
+    <ClInclude Include="GaussianNuclear.h">
+      <Filter>Integrals</Filter>
+    </ClInclude>
+    <ClCompile Include="GaussianOverlap.cpp">
+      <Filter>Integrals</Filter>
+    </ClCompile>
+    <ClInclude Include="GaussianOverlap.h">
+      <Filter>Integrals</Filter>
+    </ClInclude>
+    <ClCompile Include="GaussianTwoElectrons.cpp">
+      <Filter>Integrals</Filter>
+    </ClCompile>
+    <ClInclude Include="GaussianTwoElectrons.h">
+      <Filter>Integrals</Filter>
+    </ClInclude>
+    <ClCompile Include="IntegralsRepository.cpp">
+      <Filter>Integrals</Filter>
+    </ClCompile>
+    <ClInclude Include="IntegralsRepository.h">
+      <Filter>Integrals</Filter>
+    </ClInclude>
+    <ClInclude Include="MOIntegrals.h">
+      <Filter>Integrals</Filter>
+    </ClInclude>
+    <ClCompile Include="QuantumMatrix.cpp">
+      <Filter>Integrals</Filter>
+    </ClCompile>
+    <ClInclude Include="QuantumMatrix.h">
+      <Filter>Integrals</Filter>
+    </ClInclude>
+    <ClCompile Include="SpinOrbitalsElectronElectronIntegralsRepository.cpp">
+      <Filter>Integrals</Filter>
+    </ClCompile>
+    <ClInclude Include="SpinOrbitalsElectronElectronIntegralsRepository.h">
+      <Filter>Integrals</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="PropertyJob.cpp">
+      <Filter>Jobs</Filter>
+    </ClCompile>
+    <ClInclude Include="PropertyJob.h">
+      <Filter>Jobs</Filter>
+    </ClInclude>
+    <ClCompile Include="SurfaceJobs.cpp">
+      <Filter>Jobs</Filter>
+    </ClCompile>
+    <ClInclude Include="SurfaceJobs.h">
+      <Filter>Jobs</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="Coefficients.cpp">
+      <Filter>Math</Filter>
+    </ClCompile>
+    <ClInclude Include="Coefficients.h">
+      <Filter>Math</Filter>
+    </ClInclude>
+    <ClInclude Include="Constants.h">
+      <Filter>Math</Filter>
+    </ClInclude>
+    <ClCompile Include="MathUtils.cpp">
+      <Filter>Math</Filter>
+    </ClCompile>
+    <ClInclude Include="MathUtils.h">
+      <Filter>Math</Filter>
+    </ClInclude>
+    <ClInclude Include="Tensor.h">
+      <Filter>Math</Filter>
+    </ClInclude>
+    <ClInclude Include="TensorOrder3.h">
+      <Filter>Math</Filter>
+    </ClInclude>
+    <ClInclude Include="TensorOrder4.h">
+      <Filter>Math</Filter>
+    </ClInclude>
+    <ClInclude Include="Vector3D.h">
+      <Filter>Math</Filter>
+    </ClInclude>
+    <ClInclude Include="Vector3D.inl">
+      <Filter>Math</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="Atom.cpp">
+      <Filter>MolecularStructure</Filter>
+    </ClCompile>
+    <ClInclude Include="Atom.h">
+      <Filter>MolecularStructure</Filter>
+    </ClInclude>
+    <ClCompile Include="ChemUtils.cpp">
+      <Filter>MolecularStructure</Filter>
+    </ClCompile>
+    <ClInclude Include="ChemUtils.h">
+      <Filter>MolecularStructure</Filter>
+    </ClInclude>
+    <ClCompile Include="Molecule.cpp">
+      <Filter>MolecularStructure</Filter>
+    </ClCompile>
+    <ClInclude Include="Molecule.h">
+      <Filter>MolecularStructure</Filter>
+    </ClInclude>
+    <ClCompile Include="QuantumNumbers.cpp">
+      <Filter>MolecularStructure</Filter>
+    </ClCompile>
+    <ClInclude Include="QuantumNumbers.h">
+      <Filter>MolecularStructure</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="CASPT2.cpp">
+      <Filter>PerturbationTheory</Filter>
+    </ClCompile>
+    <ClCompile Include="MP2Dipole.cpp">
+      <Filter>PerturbationTheory</Filter>
+    </ClCompile>
+    <ClInclude Include="MP2Dipole.h">
+      <Filter>PerturbationTheory</Filter>
+    </ClInclude>
+    <ClInclude Include="MP2DipoleDetail.h">
+      <Filter>PerturbationTheory</Filter>
+    </ClInclude>
+    <ClCompile Include="MRPT2.cpp">
+      <Filter>PerturbationTheory</Filter>
+    </ClCompile>
+    <ClInclude Include="MRPT2.h">
+      <Filter>PerturbationTheory</Filter>
+    </ClInclude>
+    <ClCompile Include="MRPT2Contract.cpp">
+      <Filter>PerturbationTheory</Filter>
+    </ClCompile>
+    <ClInclude Include="MRPT2Contract.h">
+      <Filter>PerturbationTheory</Filter>
+    </ClInclude>
+    <ClInclude Include="MRPT2Detail.h">
+      <Filter>PerturbationTheory</Filter>
+    </ClInclude>
+    <ClCompile Include="MRPT2Integrals.cpp">
+      <Filter>PerturbationTheory</Filter>
+    </ClCompile>
+    <ClInclude Include="MRPT2Integrals.h">
+      <Filter>PerturbationTheory</Filter>
+    </ClInclude>
+    <ClInclude Include="MRPT2Settings.h">
+      <Filter>PerturbationTheory</Filter>
+    </ClInclude>
+    <ClCompile Include="MRPT2Solver.cpp">
+      <Filter>PerturbationTheory</Filter>
+    </ClCompile>
+    <ClInclude Include="MRPT2Solver.h">
+      <Filter>PerturbationTheory</Filter>
+    </ClInclude>
+    <ClCompile Include="MRPT2Space.cpp">
+      <Filter>PerturbationTheory</Filter>
+    </ClCompile>
+    <ClInclude Include="MRPT2Space.h">
+      <Filter>PerturbationTheory</Filter>
+    </ClInclude>
+    <ClCompile Include="NEVPT2.cpp">
+      <Filter>PerturbationTheory</Filter>
+    </ClCompile>
+    <ClInclude Include="SpinOrbitalMP2.h">
+      <Filter>PerturbationTheory</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="ElectronicSolverPolicy.h">
+      <Filter>PostHartreeFock</Filter>
+    </ClInclude>
+    <ClCompile Include="PostHF.cpp">
+      <Filter>PostHartreeFock</Filter>
+    </ClCompile>
+    <ClInclude Include="PostHF.h">
+      <Filter>PostHartreeFock</Filter>
+    </ClInclude>
+    <ClInclude Include="SpinOrbital.h">
+      <Filter>PostHartreeFock</Filter>
+    </ClInclude>
+    <ClInclude Include="SpinOrbitalSpace.h">
+      <Filter>PostHartreeFock</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="Relativity.cpp">
+      <Filter>Relativity</Filter>
+    </ClCompile>
+    <ClInclude Include="Relativity.h">
+      <Filter>Relativity</Filter>
+    </ClInclude>
+    <ClInclude Include="RelativityDetail.h">
+      <Filter>Relativity</Filter>
+    </ClInclude>
+    <ClCompile Include="SpinInteraction.cpp">
+      <Filter>Relativity</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="Anharmonic.cpp">
+      <Filter>Vibrations</Filter>
+    </ClCompile>
+    <ClInclude Include="Anharmonic.h">
+      <Filter>Vibrations</Filter>
+    </ClInclude>
+    <ClCompile Include="AnharmonicField.cpp">
+      <Filter>Vibrations</Filter>
+    </ClCompile>
+    <ClInclude Include="CO2Field.h">
+      <Filter>Vibrations</Filter>
+    </ClInclude>
+    <ClCompile Include="IsotopicField.cpp">
+      <Filter>Vibrations</Filter>
+    </ClCompile>
+    <ClInclude Include="IsotopicField.h">
+      <Filter>Vibrations</Filter>
+    </ClInclude>
+    <ClCompile Include="RadialDVR.cpp">
+      <Filter>Vibrations</Filter>
+    </ClCompile>
+    <ClInclude Include="RadialDVR.h">
+      <Filter>Vibrations</Filter>
+    </ClInclude>
+    <ClInclude Include="VibrationalSolverPolicy.h">
+      <Filter>Vibrations</Filter>
+    </ClInclude>
+    <ClCompile Include="Vibrations.cpp">
+      <Filter>Vibrations</Filter>
+    </ClCompile>
+    <ClInclude Include="Vibrations.h">
+      <Filter>Vibrations</Filter>
+    </ClInclude>
+    <ClCompile Include="WaterField.cpp">
+      <Filter>Vibrations</Filter>
+    </ClCompile>
+    <ClInclude Include="WaterField.h">
+      <Filter>Vibrations</Filter>
+    </ClInclude>
+  </ItemGroup>
+</Project>
