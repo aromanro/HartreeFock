@@ -109,8 +109,11 @@ namespace {
         m.dipoleDerivatives=m.axes.col(flip ? 1-m.exchangeAxis : m.exchangeAxis);
         // The total spatial exchange parity determines the proton spin
         // multiplicity. For an odd lower vibration the 1:3 weights swap.
+        // Cached contours can move to another band origin. Apply photon
+        // energy and stimulated emission once, at the final line position.
         return RotationalBands(m,temperatureK,cancel,odd ? 3. : 1.,odd ? 1. : 3.,
-                               IRIntensityUnit::Relative,rotor);
+                               IRIntensityUnit::Relative,rotor,LinearPolarization::Displacement,
+                               RotationalWeight::Angular);
     }
 }
 

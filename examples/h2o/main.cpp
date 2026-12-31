@@ -226,6 +226,117 @@ void spectra(const SurfaceSpec& s,const std::filesystem::path& data,const std::f
     for(size_t i=0;i<x.size();++i) b<<x[i]<<','<<stretch[0][i]<<','<<stretch[1][i]<<'\n';
 }
 
+// General equilibrium rotor. Keep the same VCI transition indices for
+// both spin sectors and both intensity models, including weak hot bands.
+std::vector<RotationalLine> generalRotor(const NormalModes& bands,const AnharmonicSpectrum& v,
+        double temperature,bool hw,std::ostream& checks) {
+    constexpr double floor=1.e-10; // km/mol, after applying any intensity correction
+    // The asymmetric stretch is mode 2 on these grids. Count its quanta
+    // across each whole VCI eigenstate to determine proton exchange parity.
+    std::vector<bool> odd(v.levels.size());
+    for(size_t i=0;i<v.levels.size();++i) {
+        double weight=0.;
+        for(Eigen::Index r=0;r<v.basis.rows();++r)
+            if(v.basis(r,2)%2) weight+=std::pow(v.coefficients(r,i),2);
+        if(v.levels[i].population>0. && weight>1.e-7 && weight<1.-1.e-7)
+            throw std::runtime_error("Ambiguous exchange parity of a populated VCI state.");
+        odd[i]=weight>.5;
+    }
+    double input=0.,discardedBands=0.,resolved=0.,discardedLines=0.,retained=0.,low=0.,high=0.;
+    std::vector<double> area(v.lines.size());
+    std::vector<RotationalLine> lines;
+    for(bool antisymmetric:{false,true}) {
+        auto b=bands;
+        if(!hw) b.hermanWallis.clear();
+        for(size_t k=0;k<v.lines.size();++k)
+            if(odd[v.lines[k].lower]!=antisymmetric) b.intensities[k]=0.;
+        // The product of vibrational and rotational parities sets the
+        // spin multiplicity. For an odd lower vibration the weights swap.
+        const auto part=RotationalBands(b,temperature,nullptr,antisymmetric ? 3. : 1.,
+            antisymmetric ? 1. : 3.,IRIntensityUnit::KmPerMol,{},LinearPolarization::TransitionDipole);
+        for(const auto& l:part) {
+            const auto& t=v.lines.at(l.mode);
+            if(odd[t.lower]!=antisymmetric || !std::isfinite(l.weight) || l.weight<0.)
+                throw std::runtime_error("Invalid rotational component or spin sector.");
+            area[l.mode]+=l.weight;
+            if(l.weight<floor) { discardedLines+=l.weight; continue; }
+            if(!t.lower && t.upper==1) (l.wavenumberCm<t.wavenumberCm ? low : high)+=l.weight;
+            retained+=l.weight;
+            lines.push_back(l);
+        }
+    }
+    for(size_t k=0;k<v.lines.size();++k) {
+        const double strength=v.lines[k].weight*IRKmPerMolFactor;
+        input+=strength;
+        resolved+=area[k];
+        if(!area[k]) discardedBands+=strength;
+        else if(!hw && std::abs(area[k]-strength)>1.e-8*strength)
+            throw std::runtime_error("Rotational splitting changed a VCI band area.");
+    }
+    if(lines.empty() || !(discardedBands<1.e-9*input && discardedLines<1.e-7*resolved) ||
+       std::abs(resolved-discardedLines-retained)>1.e-9*resolved)
+        throw std::runtime_error("Excessive water line pruning.");
+    checks<<temperature<<','<<(hw ? "herman_wallis" : "rigid")<<','<<v.omittedPopulation<<','
+          <<input<<','<<discardedBands<<','<<resolved<<','<<discardedLines<<','<<retained<<','<<lines.size()
+          <<','<<low<<','<<high<<'\n';
+    return lines;
+}
+
+void hermanWallis(const SurfaceSpec& s,const std::filesystem::path& data,const std::filesystem::path& dest,int cutoff) {
+    if(cutoff<5 || cutoff>13) throw std::invalid_argument("Use 5 through 13 basis quanta for complete H2O VCI.");
+    const auto raw=archived(s,data,true);
+    const auto& m=*raw.waterModes;
+    const auto& f=*raw.forceField;
+    const auto xyz=CoordinatesBohr(raw.geometry);
+    Eigen::Index antisymmetric;
+    f.dipole1.row(0).cwiseAbs().maxCoeff(&antisymmetric);
+    if(m.exchangeAxis!=1 || antisymmetric!=2)
+        throw std::runtime_error("Expected the archived water axes and mode order.");
+    std::ofstream checks(dest/"hw-checks.csv");
+    checks.exceptions(std::ios::failbit|std::ios::badbit);
+    checks<<"temperature_K,model,omitted_population,input_km_mol,dropped_bands_km_mol,"
+        "resolved_km_mol,dropped_lines_km_mol,kept_km_mol,lines,bend_below_km_mol,bend_above_km_mol\n"
+        <<std::setprecision(15);
+    const auto cell=WaterCellPreset();
+    for(bool bend:{true,false}) {
+        auto p=bend ? detector(cell) : InfraredMeasurement{};
+        if(!bend) { p.temperatureK=296.; p.instrumentFwhmCm=8.; p.jobs=0; }
+        const auto v=AnharmonicInfrared(f,options(cutoff),p.temperatureK);
+        const auto bands=VCIRotorBands(m,f,v,xyz,Eigen::Vector3d::UnitY()*raw.waterDipole);
+        if(bands.hermanWallis.size()!=v.lines.size() || v.levels.at(1).quanta!=std::vector<int>{1,0,0})
+            throw std::runtime_error("Missing intensity corrections or unexpected bend assignment.");
+        std::array<std::vector<RotationalLine>,2> rotor;
+        int last=0;
+        for(int i=0;i<2;++i) {
+            std::cerr<<p.temperatureK<<" K, general rotor "<<(i ? "with" : "without")<<" Herman-Wallis\n";
+            rotor[i]=generalRotor(bands,v,p.temperatureK,i!=0,checks);
+            for(const auto& l:rotor[i]) last=(std::max)({last,l.lowerJ,l.upperJ});
+        }
+        // Identical state widths in both bend calculations, no line mixing.
+        // The NIST stretch comparison uses optically thin intensities.
+        std::vector<double> grid;
+        if(bend) for(int i=1200;i<=2000;++i) grid.push_back(i);
+        else for(int i=3202;i<=3898;i+=4) grid.push_back(i);
+        WaterCollisionRates widths;
+        if(bend) {
+            const auto abc=WaterRotationalConstants(m,f,v,xyz).col(0).eval();
+            widths=WaterSelfCollisions(p.temperatureK,std::abs(raw.waterDipole),abc,m.exchangeAxis,last);
+        }
+        std::array<std::vector<double>,2> values;
+        for(int i=0;i<2;++i) {
+            std::vector<InfraredLine> lines;
+            if(bend) lines=WaterGasLines(rotor[i],m.massesU.sum(),widths,false);
+            else for(const auto& l:rotor[i]) lines.push_back({l.wavenumberCm,l.weight,m.massesU.sum()});
+            values[i]=SampleInfrared(lines,grid,p);
+            if(bend) for(auto& y:values[i]) y=std::pow(10.,-y);
+        }
+        std::ofstream out(dest/(bend ? "hw-bend.csv" : "hw-stretch.csv"));
+        out.exceptions(std::ios::failbit|std::ios::badbit);
+        out<<(bend ? "cm_inv,T_rigid,T_hw\n" : "cm_inv,I_rigid,I_hw\n")<<std::setprecision(15);
+        for(size_t i=0;i<grid.size();++i) out<<grid[i]<<','<<values[0][i]<<','<<values[1][i]<<'\n';
+    }
+}
+
 // Use the same calculated origins and gas cell throughout. The original
 // spectra command remains the independent-rotor control.
 void coupled(const SurfaceSpec& s,const std::filesystem::path& data,const std::filesystem::path& dest) {
@@ -579,13 +690,14 @@ int main(int argc,char** argv) try {
     const bool verify=command=="correlated" && argc>6 && std::string(argv[argc-1])=="--check-property";
     const int count=argc-int(verify);
     const bool replay=command=="origins" || command=="spectra" || command=="coupled" ||
-                      command=="rotation" || command=="generalized";
+                      command=="rotation" || command=="generalized" || command=="herman-wallis";
     if(!((argc==5 && (command=="optimize" || replay)) ||
-         (argc==6 && (command=="mp2" || command=="delta")) ||
+         (argc==6 && (command=="mp2" || command=="delta" || command=="herman-wallis")) ||
          ((count==6 || count==7) && command=="correlated")))
         throw std::invalid_argument("Usage: hartreefock_h2o optimize basis.nw output.csv jobs\n"
             "       hartreefock_h2o mp2|delta basis.nw optimization.csv jobs output-prefix\n"
             "       hartreefock_h2o origins|spectra|coupled|rotation|generalized basis.nw fields-dir output-dir\n"
+            "       hartreefock_h2o herman-wallis basis.nw fields-dir output-dir [basis-quanta]\n"
             "       hartreefock_h2o correlated basis.nw correction.nw fields-dir output-dir [jobs] [--check-property]");
     Chemistry::Basis basis;
     basis.Load(argv[2]);
@@ -597,6 +709,7 @@ int main(int argc,char** argv) try {
     if(replay) {
         std::filesystem::create_directories(argv[4]);
         if(command=="origins") origins(s,argv[3],argv[4]);
+        else if(command=="herman-wallis") hermanWallis(s,argv[3],argv[4],argc==6 ? std::stoi(argv[5]) : 10);
         else if(command=="coupled") coupled(s,argv[3],argv[4]);
         else if(command=="rotation") rotationAudit(s,argv[3],argv[4]);
         else if(command=="generalized") generalized(s,argv[2],argv[3],argv[4]);

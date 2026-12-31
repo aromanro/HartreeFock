@@ -716,6 +716,12 @@
     <ClCompile Include="Vibrations.cpp">
       <Filter>Vibrations</Filter>
     </ClCompile>
+    <ClCompile Include="HermanWallis.cpp">
+      <Filter>Vibrations</Filter>
+    </ClCompile>
+    <ClInclude Include="HermanWallis.h">
+      <Filter>Vibrations</Filter>
+    </ClInclude>
     <ClInclude Include="Vibrations.h">
       <Filter>Vibrations</Filter>
     </ClInclude>

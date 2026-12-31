@@ -407,10 +407,17 @@ void HartreeFockThread::CalculateSpectrum()
 	else run.limits.validate();
 	if (!PrepareSpectrumReference(run)) return;
 	spectrumStage = L"Computing electronic transitions";
+	// Apply the mass correction once, before the spectrum is cached for replotting.
+	const auto absorption = [&](HartreeFock::PostHFMethod method) {
+		auto* summary = IsCISpectrum(run.method) ? &run.ciSummary : nullptr;
+		if (run.reducedMassH)
+			return HartreeFock::OneElectronAtomicSpectrum(*algorithm, method, run.limits,
+				HartreeFock::AtomicNuclearMassU(1), run.ci, summary);
+		return HartreeFock::PostHFSpectrum(*algorithm, method, run.limits, run.ci, summary);
+	};
 	if (IsCISpectrum(run.method))
 	{
-		run.spectrum = HartreeFock::PostHFSpectrum(*algorithm, CIMethod(run.method), run.limits,
-			run.ci, &run.ciSummary);
+		run.spectrum = absorption(CIMethod(run.method));
 	}
 	else if (run.method == SpectrumMethod::NOCI)
 	{
@@ -448,6 +455,6 @@ void HartreeFockThread::CalculateSpectrum()
 		case SpectrumMethod::EOMCCSDTaStar: method = PostHFMethod::EOMCCSDTaStar; break;
 		default: throw std::invalid_argument("Unknown spectrum method.");
 		}
-		run.spectrum = HartreeFock::PostHFSpectrum(*algorithm, method, run.limits);
+		run.spectrum = absorption(method);
 	}
 }

@@ -151,6 +151,18 @@ namespace HartreeFock {
     Spectral::ElectronicSpectrum PostHFSpectrum(HartreeFockAlgorithm& hf, PostHFMethod method,
         Spectral::ExcitationLimits limits, const CISettings& ci = {}, CISummary* summary = nullptr);
 
+    // Default nuclear mass in u from the neutral isotope table, subtracting
+    // Z electrons and neglecting the electronic binding mass.
+    double AtomicNuclearMassU(unsigned int Z);
+
+    // Isolated field-free one-electron atom or ion. Apply nonrelativistic
+    // Coulomb scaling to excitation energies and internal electric dipoles.
+    // The energy cutoff and CI energies use the finite-mass frame. The
+    // captured HF reference still describes the original clamped calculation.
+    Spectral::ElectronicSpectrum OneElectronAtomicSpectrum(HartreeFockAlgorithm& hf, PostHFMethod method,
+        Spectral::ExcitationLimits limits, double nuclearMassU, const CISettings& ci = {},
+        CISummary* summary = nullptr);
+
     // In Hartree. Ground-state methods return total energy. Excitation methods
     // return a vertical energy gap. Roots are one-based and include dark states.
     // CI scans select a quantity independently of the method. The root is

@@ -1,4 +1,5 @@
 #include "Anharmonic.h"
+#include "HermanWallis.h"
 #include "WaterCoupling.h"
 #include "VibrationalSolverPolicy.h"
 #include "CISolver.h"
@@ -371,12 +372,9 @@ namespace {
         }
     }
 
-    MatrixXd projectedDipole(const AnharmonicField& f,const Basis& basis,int axis,const MatrixXd& c)
+    MatrixXd projectedOperator(const Basis& basis,const Polynomial& terms,const MatrixXd& c)
     {
-        const int n=int(f.frequenciesCm.size()), size=int(c.rows()), count=int(c.cols());
-        auto terms=polynomial(f.dipole1,n,1,axis);
-        append(terms,polynomial(f.dipole2,n,2,axis));
-        append(terms,polynomial(f.dipole3,n,3,axis));
+        const int size=int(c.rows()), count=int(c.cols());
         const Sparse mu=basis.matrix(terms,size,size,true);
         MatrixXd result(count,count);
         for (int j=0;j<count;j+=16) {
@@ -386,6 +384,15 @@ namespace {
             result.middleCols(j,width).noalias()=c.transpose()*applied;
         }
         return result;
+    }
+
+    MatrixXd projectedDipole(const AnharmonicField& f,const Basis& basis,int axis,const MatrixXd& c)
+    {
+        const int n=int(f.frequenciesCm.size());
+        auto terms=polynomial(f.dipole1,n,1,axis);
+        append(terms,polynomial(f.dipole2,n,2,axis));
+        append(terms,polynomial(f.dipole3,n,3,axis));
+        return projectedOperator(basis,terms,c);
     }
 
     // The linear dipole needs one extra shell. A 3:1 resonance can
@@ -486,6 +493,91 @@ namespace {
         }
         return op;
     }
+}
+
+NormalModes VCIRotorBands(const NormalModes& m,const AnharmonicField& f,const AnharmonicSpectrum& s,
+    const VectorXd& x,const std::optional<Vector3d>& permanentDipole,Stop cancel)
+{
+    check(cancel);
+    if (bool(x.size())!=permanentDipole.has_value() || (permanentDipole && !permanentDipole->allFinite()))
+        throw std::invalid_argument("Provide geometry and permanent dipole together for VCI rotation.");
+    NormalModes bands=m;
+    bands.hermanWallis.clear();
+    bands.frequenciesCm.resize(s.lines.size());
+    bands.intensities.resize(s.lines.size());
+    bands.dipoleDerivatives.resize(3,s.lines.size());
+    const int count=int(s.levels.size());
+    for (size_t i=0;i<s.lines.size();++i) {
+        const auto& t=s.lines[i];
+        if (t.lower<0 || t.upper<=t.lower || t.upper>=count || !t.dipole.allFinite() ||
+            !(t.dipole.norm()>0. && t.wavenumberCm>0. && t.weight>0. && std::isfinite(t.weight)))
+            throw std::invalid_argument("Invalid VCI transition for the general rotor.");
+        bands.frequenciesCm[i]=t.wavenumberCm;
+        bands.intensities[i]=t.weight;
+        bands.dipoleDerivatives.col(i)=std::sqrt(t.weight)*t.dipole.normalized();
+    }
+    bands.intensitiesKmPerMol=IRKmPerMolFactor*bands.intensities;
+    if (!permanentDipole || s.lines.empty()) return bands;
+
+    const int n=int(f.frequenciesCm.size()),size=int(s.basis.rows());
+    if (!size || !n || n>maxAnharmonicModes || s.basis.cols()!=n || s.basis.minCoeff()<0 ||
+        s.basis.maxCoeff()>16 || size>maxVCIBasisStates || count>size ||
+        s.coefficients.rows()!=size || s.coefficients.cols()!=count || !s.coefficients.allFinite())
+        throw std::invalid_argument("Check VCI basis and eigenvectors for Herman-Wallis intensities.");
+    AnharmonicOptions o;
+    o.method=AnharmonicMethod::VCI;
+    o.maxStates=count;
+    o.basisQuanta=s.basis.rowwise().sum().maxCoeff();
+    o.maxQuanta=1;
+    o.populatedQuanta=0;
+    validate(f,o,0.);
+    const Basis basis(f.frequenciesCm,o.basisQuanta,cancel);
+    if (size!=int(basis.keys.size())) throw std::invalid_argument("Incomplete VCI basis for rotation.");
+    for (int i=0;i<size;++i) for (int k=0;k<n;++k)
+        if (s.basis(i,k)!=number(basis.keys[i],k))
+            throw std::invalid_argument("Unexpected VCI product order for rotation.");
+
+    const auto gradients=detail::rotationGradients(m,x);
+    // Include diagonal vibrational averages and intermediate states that
+    // were not bright or thermally populated in the IR line list.
+    std::array<MatrixXd,3> dipole;
+    for (int a=0;a<3;++a) {
+        dipole[a]=projectedDipole(f,basis,a,s.coefficients);
+        dipole[a].diagonal().array()+=(*permanentDipole)[a];
+    }
+    bands.hermanWallis.resize(s.lines.size());
+    for (int k=0;k<n;++k) {
+        const int mode=f.modes.empty() ? k : f.modes[k];
+        if (mode<0 || mode>=int(gradients.size()) || std::abs(m.frequenciesCm[mode]-f.frequenciesCm[k])>1.e-6)
+            throw std::invalid_argument("Normal modes do not match the VCI field.");
+        // Q = q / sqrt(omega). The two response terms act on opposite
+        // legs. Their denominators are vibrational energies in cm^-1.
+        const Eigen::Matrix3d g=std::sqrt(wavenumberPerHartree/f.frequenciesCm[k])*gradients[mode];
+        if (g.isZero(0.)) continue;
+        MatrixXd response=projectedOperator(basis,Polynomial{Term{{k},1,1.}},s.coefficients);
+        for (int i=0;i<count;++i) for (int j=0;j<count;++j) {
+            const double gap=s.levels[i].energyCm-s.levels[j].energyCm;
+            // Degenerate and closely spaced states require a coupled
+            // treatment. Exclude within-block mixing over one B_max.
+            if (!std::isfinite(gap)) throw std::invalid_argument("Nonfinite VCI energy.");
+            response(i,j)=std::abs(gap)>m.rotationalCm.maxCoeff() ? response(i,j)/gap : 0.;
+        }
+        for (size_t i=0;i<s.lines.size();++i) {
+            if (!(i%256)) check(cancel);
+            const auto& t=s.lines[i];
+            Vector3d upper,lower;
+            for (int a=0;a<3;++a) {
+                upper[a]=response.row(t.upper).dot(dipole[a].col(t.lower));
+                lower[a]=response.row(t.lower).dot(dipole[a].col(t.upper));
+            }
+            const double scale=std::sqrt(t.weight)/t.dipole.norm();
+            for (int a=0;a<3;++a) {
+                bands.hermanWallis[i].upper[a]+=(scale*m.axes.col(a).dot(upper))*g;
+                bands.hermanWallis[i].lower[a]+=(scale*m.axes.col(a).dot(lower))*g;
+            }
+        }
+    }
+    return bands;
 }
 
 water::Operators water::project(const NormalModes& m,const AnharmonicField& f,

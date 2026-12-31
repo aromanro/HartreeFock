@@ -249,6 +249,7 @@ namespace {
                 next->bond = run.bondAngstrom;
                 next->description = subject(document,document.options,run.target);
                 if (run.diffuseH) next->description += L" +3 diffuse p";
+                if (run.reducedMassH) next->description += L" (reduced mass)";
                 next->description.AppendFormat(L"   /   Saved %s sum, %zu states",savedMethod(run).GetString(),
                     lines->transitions.size());
                 if (run.limits.maxStates || run.limits.cutoffEV || run.method==SpectrumMethod::DeltaSCF ||

@@ -66,6 +66,8 @@
     <ClCompile Include="EnergySurface.cpp" />
     <ClCompile Include="GeometryOptimizer.cpp" />
     <ClCompile Include="Vibrations.cpp" />
+    <ClCompile Include="HermanWallis.cpp" />
+    <ClInclude Include="HermanWallis.h" />
     <ClCompile Include="AnharmonicField.cpp" />
     <ClCompile Include="Anharmonic.cpp" />
     <ClCompile Include="LinearRovibrational.cpp" />

@@ -76,4 +76,12 @@ namespace HartreeFock {
     AnharmonicSpectrum AnharmonicInfrared(const AnharmonicField&,
         const AnharmonicOptions& options = {}, double temperatureK = 0.,
         const std::atomic_bool* cancel = nullptr);
+
+    // Convert signed VCI dipoles and thermal strengths to general-rotor
+    // inputs. Supply geometry and permanent dipole together for centrifugal
+    // intensity borrowing through the retained VCI levels.
+    NormalModes VCIRotorBands(const NormalModes&, const AnharmonicField&, const AnharmonicSpectrum&,
+        const Eigen::VectorXd& coordinatesBohr = {},
+        const std::optional<Eigen::Vector3d>& permanentDipole = std::nullopt,
+        const std::atomic_bool* cancel = nullptr);
 }

@@ -1,4 +1,5 @@
 #include "DipoleCoupling.h"
+#include "HermanWallis.h"
 #include "Vibrations.h"
 #include "Molecule.h"
 #include <Eigen/Eigenvalues>
@@ -601,10 +602,12 @@ namespace HartreeFock {
 
     std::vector<RotationalLine> RotationalBands(const NormalModes& m, double temperatureK,
         const std::atomic_bool* cancel, double evenSpinWeight, double oddSpinWeight, IRIntensityUnit unit,
-        const RotorModel& model, LinearPolarization polarization)
+        const RotorModel& model, LinearPolarization polarization, RotationalWeight weighting)
     {
         checkCancel(cancel);
         const double intensityScale = checkedIRScale(m,temperatureK,unit);
+        if (weighting!=RotationalWeight::Absorption && weighting!=RotationalWeight::Angular)
+            throw std::invalid_argument("Unknown rotational intensity weighting.");
         if (temperatureK < 0. || !std::isfinite(evenSpinWeight) || !std::isfinite(oddSpinWeight) ||
             evenSpinWeight < 0. || oddSpinWeight < 0. || (evenSpinWeight == 0. && oddSpinWeight == 0.))
             throw std::invalid_argument("Invalid rotor temperature or spin weights.");
@@ -696,6 +699,13 @@ namespace HartreeFock {
         // Quantize along the C2 exchange axis or the unique symmetry axis.
         // Apply the same right-handed permutation in every vibrational state.
         const int axis=pair ? m.exchangeAxis : (axial && m.rotor==Rotor::Oblate ? 2 : 0);
+        auto response=m.hermanWallis;
+        if (!response.empty() && (response.size()!=bands.size() || weighting!=RotationalWeight::Absorption))
+            throw std::invalid_argument("Herman-Wallis intensities need absorption weighting and one response per band.");
+        std::vector<bool> active(bands.size());
+        for (size_t i=0;i<response.size();++i) active[i]=detail::prepareResponse(response[i],axis);
+        VectorXd referenceArea=VectorXd::Zero(m.intensities.size());
+        const auto photon=[&](double nu) { return nu*(kT>0. ? -std::expm1(-nu/kT) : 1.); };
         auto permute=[&](const Vector3d& v) {
             const Vector3d ordered(v[axis],v[(axis+1)%3],v[(axis+2)%3]);
             if (axial && std::abs(ordered[1]-ordered[2])>2.e-7*ordered[1])
@@ -772,7 +782,7 @@ namespace HartreeFock {
             // A top has at most sum_{J=0..96} 3(2J+1)^2 = 3,650,595
             // candidate lines per mode. Using the partial partition sum
             // (a lower bound on the final sum) limits the additional omitted
-            // area to <4e-12 of *each* retained fundamental, even a weak one.
+            // angular weight to <4e-12 of each retained fundamental before line factors.
             const double populationFloor=automaticTop ? negligible*partition : 0.;
             std::array<std::optional<RotorBlock>,3> commonUpper;
             for (int mode = 0; mode < m.frequenciesCm.size(); ++mode) {
@@ -801,8 +811,20 @@ namespace HartreeFock {
                                 +lowerD*jj*jj-band.distortion*u*u-.5*parity*band.doubling*xx;
                             if (!std::isfinite(nuLine)) throw std::runtime_error("Nonfinite linear rotational line.");
                             if (nuLine > 0. && p*intensity*c*c > 0.) {
-                                const Complex amplitude=l ? Complex(-mu[1],-mu[2]) : Complex(mu[0],0.);
-                                lines.push_back({mode,J,upperJ,0,l,nuLine,p*intensity*c*c,J%2 ? -1 : 1,
+                                Complex amplitude=l ? Complex(-mu[1],-mu[2]) : Complex(mu[0],0.);
+                                double corrected=intensity;
+                                if (active[mode]) {
+                                    referenceArea[mode]+=p*intensity*c*c*photon(nuLine);
+                                    const auto& h=response[mode];
+                                    const auto shift=[&](int a) {
+                                        return .5*(u*(h.upper[a](1,1)+h.upper[a](2,2))
+                                                 +jj*(h.lower[a](1,1)+h.lower[a](2,2)));
+                                    };
+                                    amplitude+=l ? Complex(-shift(1),-shift(2)) : Complex(shift(0),0.);
+                                    corrected=std::norm(amplitude);
+                                    if (!corrected) continue;
+                                }
+                                lines.push_back({mode,J,upperJ,0,l,nuLine,p*corrected*c*c,J%2 ? -1 : 1,
                                     parity,0,0,(amplitude/moment)*c});
                             }
                         }
@@ -817,6 +839,16 @@ namespace HartreeFock {
                             return *block;
                         }();
                         const auto [re,im]=axial ? std::pair<MatrixXd,MatrixXd>{} : topAmplitudes(current,upper,J,d,mu);
+                        Eigen::MatrixXcd correction;
+                        if (active[mode]) {
+                            correction=detail::topResponse(response[mode],J,d);
+                            if (!axial) {
+                                const MatrixXd real=upper.vectors.transpose()*correction.real()*current.vectors;
+                                const MatrixXd imag=upper.vectors.transpose()*correction.imag()*current.vectors;
+                                correction.real()=real;
+                                correction.imag()=imag;
+                            }
+                        }
                         for (int a = 0; a < current.energies.size(); ++a) {
                             const double prob = populations[a];
                             if (prob<=populationFloor) continue;
@@ -840,6 +872,13 @@ namespace HartreeFock {
                                     strength=re(b,a)*re(b,a)+im(b,a)*im(b,a);
                                 }
                                 if (!std::isfinite(nuLine)) throw std::runtime_error("Nonfinite rotational line.");
+                                if (active[mode] && nuLine>0.) {
+                                    if (strength>1.e-24*m.intensities[mode] && (!automaticTop || prob*strength>lineFloor))
+                                        referenceArea[mode]+=prob*strength*photon(nuLine);
+                                    amplitude+=axial ? correction(upperJ+kp,J+k) : correction(b,a);
+                                    strength=std::norm(amplitude);
+                                    if (!std::isfinite(strength)) throw std::runtime_error("Nonfinite rotor intensity.");
+                                }
                                 if (nuLine > 0. && strength > 1.e-24*m.intensities[mode] &&
                                     (!automaticTop || prob*strength>lineFloor))
                                     lines.push_back({mode,J,upperJ,current.label(a),upper.label(b),nuLine,prob*strength,
@@ -853,7 +892,25 @@ namespace HartreeFock {
             current = std::move(next);
         }
         if (!(partition > 0. && std::isfinite(partition))) throw std::runtime_error("Invalid rotor partition sum.");
-        for (auto& line : lines) line.weight = (line.weight / partition) * intensityScale;
+        if (weighting==RotationalWeight::Angular) {
+            for (auto& line : lines) line.weight = (line.weight / partition) * intensityScale;
+            return lines;
+        }
+
+        // Normalize frequency weighting on the unperturbed spectrum. A
+        // change to the actual dipole can change the total band strength.
+        for (auto& line : lines) {
+            line.weight*=photon(line.wavenumberCm);
+            if (!active[line.mode]) referenceArea[line.mode]+=line.weight;
+        }
+        checkCancel(cancel);
+        for (auto& line : lines) {
+            const double sum=referenceArea[line.mode];
+            if (!(sum>0. && std::isfinite(sum)))
+                throw std::runtime_error("Invalid rotational absorption strength.");
+            line.weight=(line.weight/sum)*m.intensities[line.mode]*intensityScale;
+            if (!std::isfinite(line.weight)) throw std::runtime_error("Nonfinite rotational absorption strength.");
+        }
         return lines;
     }
 

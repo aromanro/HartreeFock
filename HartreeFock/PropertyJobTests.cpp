@@ -282,6 +282,9 @@ namespace {
         d.temperatureK=40.;
         d.evenSpinWeight=1.;
         d.oddSpinWeight=3.;
+        // Spin weighting alone preserves the areas. Turning on the
+        // rotation-dependent dipole can change them.
+        d.hermanWallis=false;
         const auto warm=PresentProperties(water,d);
         double sum=0., reference=0.;
         for(const auto& line:warm.lines) sum+=line.weight;
@@ -289,6 +292,14 @@ namespace {
         if(!(reference>0.) || !(std::abs(sum/reference-1.)<1.e-9) ||
             warm.report.find("Automatic top resolution")==std::string::npos)
             throw std::runtime_error("Water spin weighting changed the integrated harmonic intensity");
+        d.hermanWallis=true;
+        const auto hw=PresentProperties(water,d);
+        double area=0.;
+        for(const auto& l:hw.lines) area+=l.weight;
+        if(!hw.generalRotor || hw.report.find("Herman-Wallis on")==std::string::npos ||
+           !(area>0. && std::abs(area/sum-1.)>1.e-5))
+            throw std::runtime_error("Water centrifugal intensities not applied on replot");
+        d.hermanWallis=false;
         d.rotor.maxLowerJ=4;
         d.rotor.bands[0].upper.constantsCm=Eigen::Vector3d(27.,14.,9.);
         d.rotor.bands[0].upper.distortionCm=.0004;
@@ -1051,6 +1062,13 @@ void runPropertyTests(const std::filesystem::path& sto) {
     display.resolveRotation=true;
     display.temperatureK=295.;
     auto rotational=PresentProperties(ir,display);
+    display.hermanWallis=false;
+    const auto fixedDipole=PresentProperties(ir,display);
+    if(!rotational.generalRotor || fixedDipole.lines.size()!=rotational.lines.size() || rotational.lines.empty() ||
+       fixedDipole.lines[0].energyHartree!=rotational.lines[0].energyHartree ||
+       std::abs(fixedDipole.lines[0].weight/rotational.lines[0].weight-1.)<1.e-5)
+        throw std::runtime_error("Missing or displaced Herman-Wallis line in isotope replot");
+    display.hermanWallis=true;
     if(rotational.plot.points.size()<4 || rotational.report.find("   R   0,")==std::string::npos ||
         rotational.report.find("   P   1,")==std::string::npos)
         throw std::runtime_error("Missing rotational structure");

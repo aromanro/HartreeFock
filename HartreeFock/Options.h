@@ -155,6 +155,7 @@ public:
 	static bool ParseNOCIRoots(const CString& text, std::vector<int>& roots);
 	static CString FormatNOCIRoots(const std::vector<int>& roots);
 	bool spectrumDiffuseH = false;
+	bool spectrumReducedMassH = true;
 	double spectrumBondAngstrom = 0.; // 0 uses the scan minimum
 	int spectrumUnit = 0;            // Spectral::SpectrumUnit, defaults to eV
 	double spectrumMinEV = 0.;       // 0 selects an automatic bound

@@ -22,12 +22,13 @@ def read(path, header):
     return data
 
 
-def spectra(measured, predictions, band):
+def spectra(measured, predictions, band, *, prefix='', models=MODELS):
     bend = band == 'bend'
     grid = np.arange(1200, 2001) if bend else np.arange(3202, 3899, 4)
     ref = read(measured / (band + '.csv'), 'cm_inv,T' if bend else 'cm_inv,absorbance')
-    pred = read(predictions / (band + '.csv'),
-                'cm_inv,T_mp2,T_composite' if bend else 'cm_inv,I_mp2,I_composite')
+    unit = 'T' if bend else 'I'
+    pred = read(predictions / (prefix + band + '.csv'),
+                'cm_inv,' + ','.join(f'{unit}_{model}' for model in models))
     ref = ref[(ref[:, 0] >= grid[0]) & (ref[:, 0] <= grid[-1])]
     if not np.array_equal(grid, ref[:, 0]) or not np.array_equal(grid, pred[:, 0]):
         raise ValueError(f'Expected both {band} spectra on the original comparison grid')
@@ -56,8 +57,14 @@ def score(band, x, y, models=MODELS):
                    predicted_at_measured_peak_pct=round(100*y[peak[0], i], 6))
 
 
-def draw(dest, bands, scores, *, coupled=False):
-    if coupled:
+def draw(dest, bands, scores, *, coupled=False, herman_wallis=False):
+    if herman_wallis:
+        output = "hw-comparison.png"
+        title = "Water vapor with the general rotational model"
+        context = "Equilibrium rotor"
+        left_model, right_model = "Fixed dipoles", "Herman–Wallis intensity correction"
+        labels = ("Fixed dipoles", "Herman–Wallis")
+    elif coupled:
         output = "coupled.png"
         title = "Water vapor with rotation–vibration coupling"
         context = "Bend with state widths only"

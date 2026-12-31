@@ -1,5 +1,6 @@
 #include "Vibrations.h"
 #include "Constants.h"
+#include <Eigen/LU>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -8,6 +9,7 @@
 
 namespace {
     using namespace HartreeFock;
+    using Eigen::Matrix3d;
     using Eigen::Vector3d;
 
     void require(bool test, const char* message)
@@ -55,7 +57,8 @@ namespace {
             probability[j]=(2*j+1)*(j%2 ? 3. : 1.)*std::exp(-(4.-.015*x)*x/kT);
         }
         probability/=probability.sum();
-        const auto lines=spectrum(m,model,t,1.,3.);
+        const auto lines=RotationalBands(m,t,nullptr,1.,3.,IRIntensityUnit::Relative,model,
+                                         LinearPolarization::Displacement,RotationalWeight::Angular);
         Vector3d total=Vector3d::Zero();
         bool seen[3][5][3]={};
         for (const auto& line : lines) {
@@ -98,6 +101,213 @@ namespace {
             if (line.upperJ==1) require(std::abs(line.wavenumberCm-(700.+3.8-.008-.04-8.+.06))<1.e-10,
                 "Changing the sign of q did not reverse the Q branch shift.");
         }
+    }
+
+    void absorptionWeights()
+    {
+        // Odd J only, through J=1. The stretch has P:R angular weights
+        // 1:2, and each bend has Q:R weights 1:1. Low origins make
+        // stimulated emission important even within one band.
+        auto m=linear();
+        m.frequenciesCm=Vector3d(15.,12.,12.);
+        RotorModel model;
+        model.maxLowerJ=1;
+        for (const double kT : {0.,50.,1.e14}) {
+            const double t=kT/(BoltzmannHartreePerK*Spectral::wavenumberPerHartree);
+            const auto lines=spectrum(m,model,t,0.,1.);
+            require(lines.size()==6,"Missing P, Q or R component in a single-J spectrum.");
+            auto factor=[&](double nu) {
+                if (!kT) return nu;
+                // Independent small-argument limit for the hot test.
+                return kT>1.e12 ? nu*nu/kT : nu*(1.-std::exp(-nu/kT));
+            };
+            for (const auto& line : lines) {
+                const double left=line.mode ? factor(7.) : factor(5.);
+                const double right=line.mode ? factor(27.) : 2.*factor(35.);
+                const double expected=(line.upperJ==2 ? right : left)/(left+right);
+                require(std::abs(line.weight/m.intensities[line.mode]-expected)<1.e-12,
+                    "Incorrect frequency or stimulated-emission factor for a rotational branch.");
+            }
+        }
+        m.frequenciesCm[0]=10.; // P(1) has zero frequency
+        const auto lines=spectrum(m,model,0.,0.,1.);
+        require(lines.size()==5,"Nonpositive rotational component retained.");
+        for (const auto& line:lines) if (!line.mode)
+            require(line.upperJ==2 && line.weight==m.intensities[0],
+                "Remaining positive-frequency line lost its parent area.");
+    }
+
+    void diatomicResponse()
+    {
+        // A harmonic bond with mu(R) = mu0 + slope*(R-R0). The derivative
+        // of B is -2B/R, so the signed fractional change in a transition
+        // moment is -2B mu0 [J'(J'+1)-J(J+1)] / (R nu slope).
+        const double r=2., nu=1800., mu0=.45, slope=.30;
+        const Eigen::Vector2d masses(1.,19.);
+        const double reduced=ElectronMassesPerU*masses.prod()/masses.sum();
+        const double b=Spectral::wavenumberPerHartree/(2.*reduced*r*r);
+        const double factor=-2.*b*mu0/(r*nu*slope);
+        Systems::Molecule molecule;
+        molecule.atoms.resize(2);
+        molecule.atoms[0].position={1.,-1.,2.};
+        molecule.atoms[1].position={1.+r,-1.,2.};
+        Eigen::VectorXd dr(6);
+        dr << -1.,0.,0.,1.,0.,0.;
+        const auto x=CoordinatesBohr(molecule);
+        auto m=AnalyzeVibrations(molecule,
+            reduced*std::pow(nu/Spectral::wavenumberPerHartree,2)*dr*dr.transpose(),
+            slope*Vector3d::UnitX()*dr.transpose(),masses);
+        RotorModel model;
+        model.maxLowerJ=1;
+        const auto rigid=spectrum(m,model,0.,0.,1.);
+        require(rigid.size()==2,"Expected P(1) and R(1) for the test bond.");
+        m.hermanWallis=HarmonicHermanWallis(m,x,Vector3d::Zero());
+        const auto zero=spectrum(m,model,0.,0.,1.);
+        require(zero.size()==rigid.size(),"Zero permanent moment changed the bond line count.");
+        for (size_t i=0;i<rigid.size();++i)
+            require(std::abs(zero[i].weight/rigid[i].weight-1.)<1.e-12,
+                "Zero permanent dipole changed a branch strength.");
+        for (int phase=0;phase<2;++phase) {
+            if (phase) {
+                m.modes*=-1.;
+                m.cartesianModes*=-1.;
+                m.dipoleDerivatives*=-1.;
+            }
+            m.hermanWallis=HarmonicHermanWallis(m,x,mu0*Vector3d::UnitX());
+            const auto corrected=spectrum(m,model,0.,0.,1.);
+            require(corrected.size()==rigid.size(),"The bond response lost a P or R branch.");
+            for (size_t i=0;i<rigid.size();++i) {
+                const double change=rigid[i].upperJ ? 4. : -2.;
+                require(corrected[i].wavenumberCm==rigid[i].wavenumberCm &&
+                    std::abs(corrected[i].weight/rigid[i].weight-std::pow(1.+change*factor,2))<1.e-11,
+                    "Incorrect centrifugal sign, amplitude, area normalization or mode phase.");
+            }
+        }
+
+        // For a perpendicular band the upper centrifugal coordinate is
+        // J'(J'+1)-1. Use unequal upper and lower responses to test both.
+        auto bend=linear();
+        const auto before=spectrum(bend,model,0.,0.,1.);
+        bend.hermanWallis.resize(3);
+        for (int k:{1,2}) {
+            bend.hermanWallis[k].upper[k]=Vector3d(0.,.03,.03).asDiagonal();
+            bend.hermanWallis[k].lower[k]=Vector3d(0.,-.01,-.01).asDiagonal();
+        }
+        const auto after=spectrum(bend,model,0.,0.,1.);
+        require(after.size()==before.size(),"Unexpected centrifugal bend lines.");
+        for (size_t i=0;i<before.size();++i) {
+            const int j=before[i].upperJ;
+            const double a=before[i].mode ? 1.+.03*(j*(j+1.)-1.)-.02 : 1.;
+            require(std::abs(after[i].weight/before[i].weight-a*a)<1.e-12,
+                "Perpendicular response lost the vibrational angular momentum.");
+        }
+    }
+
+    void inertiaResponse()
+    {
+        // Differentiate the inverse of the actual displaced inertia, using
+        // fixed equilibrium axes. Rediagonalizing it would erase cross terms.
+        Systems::Molecule molecule;
+        molecule.atoms.resize(3);
+        molecule.atoms[0].position={1.,-1.,0.};
+        molecule.atoms[1].position={2.,1.,.5};
+        molecule.atoms[2].position={-1.,.5,1.};
+        const auto x=CoordinatesBohr(molecule);
+        const auto m=AnalyzeVibrations(molecule,Eigen::MatrixXd::Identity(9,9),
+            Eigen::MatrixXd::Identity(3,9),Vector3d(1.,12.,16.));
+        const Vector3d mu(.3,-.6,.7);
+        const auto hw=HarmonicHermanWallis(m,x,mu);
+        require(m.rotor==Rotor::Asymmetric && hw.size()==3,"Missing asymmetric-top responses.");
+        const Vector3d body=m.axes.transpose()*mu;
+        for (int k=0;k<3;++k) {
+            auto constants=[&](double q) -> Matrix3d {
+                Matrix3d inertia=Matrix3d::Zero();
+                for (int i=0;i<3;++i) {
+                    const Vector3d r=m.axes.transpose()*(x.segment<3>(3*i)-m.centerBohr+
+                        q*m.cartesianModes.col(k).segment<3>(3*i));
+                    inertia+=ElectronMassesPerU*m.massesU[i]*(r.squaredNorm()*Matrix3d::Identity()-r*r.transpose());
+                }
+                return .5*Spectral::wavenumberPerHartree*inertia.inverse();
+            };
+            const double h=.001;
+            const Matrix3d derivative=(constants(h)-constants(-h))/(2.*h*m.frequenciesCm[k]);
+            for (int a=0;a<3;++a)
+                require(hw[k].upper[a].isApprox(body[a]*derivative,1.e-7) &&
+                        hw[k].lower[a].isApprox(-body[a]*derivative,1.e-7),
+                    "Harmonic centrifugal tensor disagrees with displaced inverse inertia.");
+        }
+    }
+
+    void topResponse()
+    {
+        NormalModes m;
+        m.rotor=Rotor::Asymmetric;
+        m.rotationalCm << 28.,15.,9.;
+        m.frequenciesCm=Eigen::VectorXd::Constant(1,1200.);
+        m.dipoleDerivatives=Vector3d(1.,2.,0.);
+        m.intensities=Eigen::VectorXd::Constant(1,5.);
+        m.hermanWallis.resize(1);
+        auto& hw=m.hermanWallis[0];
+        // At J=0 -> 1 the three final states transform like Cartesian
+        // vectors. J.G.J = tr(G)I-G on those vectors. In particular a,c
+        // and b,c cross terms lend intensity to the dark c component.
+        hw.upper[0] << .01,.02,.05, .02,.03,0., .05,0.,.04;
+        hw.upper[1] << .02,.03,0., .03,.01,-.12, 0.,-.12,.04;
+        hw.lower[2]=.04*Matrix3d::Identity(); // vanishes at J=0
+        const Vector3d effective(1.+.03+.04-.03,2.+.02+.04-.02,-.05+.12);
+        const Vector3d nu(1224.,1237.,1243.);
+        const double baseline=nu[0]+4.*nu[1];
+        RotorModel model;
+        for (int axis:{-1,1,2}) {
+            m.exchangeAxis=axis;
+            const auto lines=spectrum(m,model,0.);
+            require(lines.size()==3,"A top cross term failed to activate a missing dipole component.");
+            for (const auto& line:lines) {
+                const int a=line.upperSublevel;
+                require(a>=0 && a<3 && std::abs(line.wavenumberCm-nu[a])<1.e-10 &&
+                    std::abs(line.weight-5.*nu[a]*effective[a]*effective[a]/baseline)<1.e-11,
+                    "Incorrect signed top tensor, cyclic axis choice or area normalization.");
+            }
+        }
+        // An isotropic quadratic operator is a scalar on each J shell,
+        // even with different initial and final asymmetric-top eigenbases.
+        m.exchangeAxis=1;
+        m.dipoleDerivatives=Vector3d(1.,2.,-3.);
+        m.intensities[0]=14.;
+        m.hermanWallis.clear();
+        model.band.upper.constantsCm=Vector3d(27.,14.,8.);
+        model.maxLowerJ=2;
+        const auto plain=spectrum(m,model,120.,1.,3.);
+        m.hermanWallis.resize(1);
+        for (int i=0;i<3;++i) {
+            m.hermanWallis[0].upper[i]=.01*m.dipoleDerivatives(i,0)*Matrix3d::Identity();
+            m.hermanWallis[0].lower[i]=-.02*m.dipoleDerivatives(i,0)*Matrix3d::Identity();
+        }
+        const auto lines=spectrum(m,model,120.,1.,3.);
+        require(!lines.empty() && lines.size()==plain.size(),"Isotropic response changed the allowed top lines.");
+        for (size_t i=0;i<lines.size();++i) {
+            const int l=lines[i].lowerJ,u=lines[i].upperJ;
+            const double factor=1.+.01*u*(u+1)-.02*l*(l+1);
+            require(lines[i].wavenumberCm==plain[i].wavenumberCm &&
+                std::abs(lines[i].weight-plain[i].weight*factor*factor)<1.e-11,
+                "Isotropic top response did not follow both rotational quantum numbers.");
+        }
+        auto rejects=[&](RotationalWeight weighting) {
+            try {
+                RotationalBands(m,120.,nullptr,1.,1.,IRIntensityUnit::Relative,model,
+                    LinearPolarization::Displacement,weighting);
+            } catch (const std::invalid_argument&) { return; }
+            throw std::runtime_error("Invalid rotational intensity response accepted.");
+        };
+        rejects(RotationalWeight::Angular);
+        m.hermanWallis.emplace_back();
+        rejects(RotationalWeight::Absorption);
+        m.hermanWallis.pop_back();
+        m.hermanWallis[0].upper[0](1,2)=.1;
+        rejects(RotationalWeight::Absorption);
+        m.hermanWallis[0].upper[0](1,2)=0.;
+        m.hermanWallis[0].lower[1](0,0)=std::numeric_limits<double>::quiet_NaN();
+        rejects(RotationalWeight::Absorption);
     }
 
     void populatedRange()
@@ -169,7 +379,7 @@ namespace {
         std::array<double,5> second{84.-split,63.,78.,111.,84.+split};
         std::sort(second.begin(),second.end());
         const double t=65., kT=t*BoltzmannHartreePerK*Spectral::wavenumberPerHartree;
-        double ground=0.;
+        double ground=0., total=0.;
         Vector3d populations=Vector3d::Zero();
         for (const auto& line : spectrum(m,model,t,1.,3.)) {
             require(line.lowerJ>=0 && line.lowerJ<=1 && line.upperJ>=0 && line.upperJ<=2 &&
@@ -181,10 +391,13 @@ namespace {
                            line.upperJ==1 ? upper[line.upperSublevel]-.04 : 0.;
             require(std::abs(line.wavenumberCm-(1500.+b-a))<1.e-10,
                 "Incorrect upper or lower effective asymmetric top energies.");
-            if (!line.lowerJ) ground+=line.weight;
-            else populations[line.lowerSublevel]+=line.weight;
+            total+=line.weight;
+            const double nu=1500.+b-a;
+            const double angular=line.weight/(nu*(-std::expm1(-nu/kT)));
+            if (!line.lowerJ) ground+=angular;
+            else populations[line.lowerSublevel]+=angular;
         }
-        require(ground>0. && std::abs(ground+populations.sum()-14.)<1.e-10,
+        require(ground>0. && std::abs(total-14.)<1.e-10,
             "Asymmetric top lost intensity with distinct rotational constants.");
         for (int i=0;i<3;++i)
             require(std::abs(populations[i]/ground-3.*(i==1 ? 1. : 3.)*std::exp(-((lower[i]-.08)/kT)))<1.e-10,
@@ -216,8 +429,9 @@ namespace {
                     perpendicular+=l.weight;
                 }
             }
-            require(std::abs(parallel-4.)<1.e-12 && std::abs(perpendicular-1.)<1.e-12,
-                "Coriolis correction changed the parallel or perpendicular integrated strength.");
+            const double ratio=4.*1218./(1209.+axial*(1.-2.*zeta));
+            require(std::abs(parallel+perpendicular-5.)<1.e-12 && std::abs(parallel/perpendicular-ratio)<1.e-12,
+                "Incorrect frequency weighting of the cold Coriolis components.");
         }
 
         model.maxLowerJ=1;
@@ -288,6 +502,10 @@ namespace {
 void runRotorModelTests()
 {
     linearTerms();
+    absorptionWeights();
+    diatomicResponse();
+    inertiaResponse();
+    topResponse();
     populatedRange();
     asymmetricTerms();
     coriolisTerms(HartreeFock::Rotor::Prolate);

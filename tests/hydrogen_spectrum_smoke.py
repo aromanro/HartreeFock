@@ -35,6 +35,11 @@ def check(process):
     def field(name):
         return ui.GetDlgItem(dialog, ids["IDC_" + name])
 
+    def wavelength_range(low, high):
+        for name, value in [("SPECTRUM_MIN", low), ("EDIT2", high)]:
+            buf = c.create_unicode_buffer(value)
+            send(field(name), 12, 0, c.addressof(buf))
+
     def finish(button, count):
         ui.PostMessageW(button, CLICK, 0, 0)
         wait(lambda: dialog not in windows(process), "closing spectrum dialog", 8)
@@ -52,11 +57,16 @@ def check(process):
     dialog = open_spectrum()
     send(field("RADIO1"), CLICK)
     assert not ui.IsWindowVisible(field("SPECTRUM_LYMAN"))
+    assert not ui.IsWindowVisible(field("SPECTRUM_H_MASS"))
     send(field("SPECTRUM_H_ET"), CLICK)
     assert ui.IsWindowVisible(field("SPECTRUM_LYMAN"))
     assert not ui.IsWindowEnabled(field("DIFFUSE_H"))
     assert not ui.IsWindowVisible(field("EDIT1"))
-    assert "79 functions" in read(field("SPECTRUM_BOND_LABEL"))
+    assert ui.IsWindowVisible(field("SPECTRUM_H_BASIS"))
+    assert "79 functions" in read(field("SPECTRUM_H_BASIS"))
+    assert ui.IsWindowVisible(field("SPECTRUM_H_MASS"))
+    send(field("SPECTRUM_DELTA"), CLICK)
+    assert not ui.IsWindowEnabled(field("SPECTRUM_H_MASS"))
 
     # Both the CI preview and the UCIS worker must use the dedicated H basis.
     send(field("SPECTRUM_FCI"), CLICK)
@@ -70,7 +80,8 @@ def check(process):
 
     send(field("SHAPE_GAUSSIAN"), CLICK)
     send(field("SPECTRUM_LYMAN"), CLICK)
-    for name in ("SPECTRUM_H_ET", "RADIO4", "SHAPE_STICK"):
+    assert ui.IsWindowEnabled(field("SPECTRUM_H_MASS"))
+    for name in ("SPECTRUM_H_ET", "RADIO4", "SHAPE_STICK", "SPECTRUM_H_MASS"):
         assert send(field(name), GETCHECK), name
     assert send(field("SPECTRUM_UNIT"), 0x147) == 1  # CB_GETCURSEL, wavelength
     for name, value in [("SPECTRUM_MAX_STATES", 0), ("SPECTRUM_CUTOFF", 0),
@@ -79,33 +90,46 @@ def check(process):
 
     xs = finish(ui.GetDlgItem(dialog, 1), 5)
     # Compare relative pixel spacings so this works with different DPI settings.
-    nm = [93.72282, 94.92217, 97.20173, 102.51760, 121.50237]
+    nm = [93.77386, 94.97387, 97.25466, 102.57343, 121.56854]
     scale = (xs[-1] - xs[0]) / (nm[-1] - nm[0])
     assert all(abs((x - xs[0]) - (w - nm[0]) * scale) < 3 for x, w in zip(xs, nm)), xs
 
     dialog = open_spectrum()
     assert send(field("SPECTRUM_H_ET"), GETCHECK)
     assert ui.IsWindowEnabled(field("SPECTRUM_REPLOT"))
+    assert send(field("SPECTRUM_H_MASS"), GETCHECK)
+    # A narrow window selects only the finite-mass result. A replot must
+    # neither remove the correction nor apply it again.
+    send(field("SPECTRUM_H_MASS"), CLICK)
+    wavelength_range("121.55", "121.59")
+    finish(field("SPECTRUM_REPLOT"), 1)
+
+    dialog = open_spectrum()
+    assert send(field("SPECTRUM_H_MASS"), GETCHECK)
+    send(field("SPECTRUM_H_MASS"), CLICK)
+    wavelength_range("121.49", "121.52")
+    finish(ui.GetDlgItem(dialog, 1), 1)
+
+    dialog = open_spectrum()
+    assert not send(field("SPECTRUM_H_MASS"), GETCHECK)
     send(field("RADIO1"), CLICK)
     assert ui.IsWindowVisible(field("EDIT1"))
     assert not ui.IsWindowVisible(field("SPECTRUM_LYMAN"))
-    for name, value in [("SPECTRUM_MIN", "96"), ("EDIT2", "104")]:
-        buf = c.create_unicode_buffer(value)
-        send(field(name), 12, 0, c.addressof(buf))
+    wavelength_range("96", "104")
     finish(field("SPECTRUM_REPLOT"), 2)
     ui.PostMessageW(frame, CLOSE, 0, 0)
     assert process.wait(timeout=10) == 0
 
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, PROFILE) as key:
-        for name, value in {**MOLECULE, "SpectrumTarget": 3, "SpectrumMethod": 0}.items():
+        for name, value in {**MOLECULE, "SpectrumTarget": 3, "SpectrumMethod": 0, "SpectrumReducedMassH": 0}.items():
             assert winreg.QueryValueEx(key, name)[0] == value, name
-    print("Hydrogen preset, 79-orbital CI preview, five Lyman sticks and two-stick replot passed")
+    print("Hydrogen preset, CI preview, reduced and fixed mass Lyman sticks, and replot passed")
 
 
 if __name__ == "__main__":
     assert (exe.parent / "hydrogen-et.nw").read_bytes() == (root / "HartreeFock/hydrogen-et.nw").read_bytes()
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, PROFILE) as key:
-        for name, value in MOLECULE.items():
+        for name, value in {**MOLECULE, "SpectrumReducedMassH": 0}.items():
             kind = winreg.REG_SZ if isinstance(value, str) else winreg.REG_DWORD
             winreg.SetValueEx(key, name, 0, kind, value)
     run_gui(check, env={**os.environ, "HARTREEFOCK_TEST_PROFILE": "1"})

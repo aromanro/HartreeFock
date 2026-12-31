@@ -2426,6 +2426,72 @@ END
 			throw std::runtime_error("Incorrect fallback for unavailable basis data");
 	}
 
+	void checkAtomicRecoil(HartreeFock::UnrestrictedHartreeFock& hydrogen,
+		const Spectral::ElectronicSpectrum& fixed, const Systems::AtomWithShells& basis)
+	{
+		using namespace HartreeFock;
+		const double proton = AtomicNuclearMassU(1);
+		if (!(std::abs(proton - (1.00782503223 - 1. / ElectronMassesPerU)) < 1.e-14))
+			throw std::runtime_error("Expected a nuclear mass for hydrogen");
+		const auto [energy, strength] = firstBrightP(fixed);
+		for (double massU : {proton, 2.01355321}) {
+			// A cutoff between the two energies must retain the full finite-mass
+			// p triplet. Grouping avoids comparing arbitrary degenerate vectors.
+			const double mu = 1. / (1. + 1. / (massU * ElectronMassesPerU));
+			const double cutoff = energy * Hartree * (1. + mu) / 2.;
+			const auto lines = OneElectronAtomicSpectrum(hydrogen, PostHFMethod::CIS,
+				{0, cutoff, Spectral::CISAlgorithm::Dense}, massU);
+			const auto [w, f] = firstBrightP(lines);
+			if (!(std::abs(w / energy - mu) < 1.e-10 && std::abs(f / strength - 1. / mu) < 1.e-9 &&
+				lines.transitions.back().getEnergyEV() <= cutoff &&
+				lines.reference.energyHartree == fixed.reference.energyHartree))
+				throw std::runtime_error("Incorrect hydrogen isotope line energy, strength or cutoff");
+		}
+
+		// A tiny 1s,1p basis is enough to check the COM charge factor for He+.
+		Systems::Molecule ion;
+		ion.atoms.emplace_back(2, 1);
+		ion.atoms.front().shells = {basis.shells[13], basis.shells[25]};
+		ion.alphaElectrons = 1;
+		ion.Init();
+		UnrestrictedHartreeFock u;
+		u.addAsymmetry = false;
+		u.Init(&ion);
+		u.Calculate();
+		const double nuclear = AtomicNuclearMassU(2), mass = nuclear * ElectronMassesPerU;
+		const double mu = mass / (mass + 1.), charge = (mass + 2.) / (mass + 1.);
+		CISummary a, b;
+		const auto clamped = PostHFSpectrum(u, PostHFMethod::FCI, {}, {}, &a);
+		const auto moving = OneElectronAtomicSpectrum(u, PostHFMethod::FCI, {}, nuclear, {}, &b);
+		const auto [e0, f0] = firstBrightP(clamped);
+		const auto [e1, f1] = firstBrightP(moving);
+		auto rate = [](const Spectral::ElectronicSpectrum& s) {
+			double sum = 0.;
+			for (const auto& t : s.transitions) sum += t.getEinsteinA();
+			return sum;
+		};
+		if (!(std::abs(e1 / e0 - mu) < 1.e-12 && std::abs(b.lowestHartree / a.lowestHartree - mu) < 1.e-12 &&
+			std::abs(f1 / f0 - charge * charge / mu) < 1.e-11 &&
+			std::abs(rate(moving) / rate(clamped) - mu * charge * charge) < 1.e-11))
+			throw std::runtime_error("Incorrect one-electron ion recoil or internal dipole");
+
+		auto reject = [&](double massU) {
+			try { OneElectronAtomicSpectrum(u, PostHFMethod::CIS, {}, massU); }
+			catch (const std::invalid_argument&) { return; }
+			throw std::runtime_error("Accepted invalid atomic recoil inputs");
+		};
+		reject(0.);
+		reject(std::numeric_limits<double>::quiet_NaN());
+		ion.ElectricField.X = .001;
+		reject(nuclear);
+		ion.ElectricField.X = 0.;
+		ion.betaElectrons = 1;
+		reject(nuclear);
+		ion.betaElectrons = 0;
+		ion.atoms.emplace_back(1, 0);
+		reject(nuclear);
+	}
+
 	void checkEvenTemperedHydrogen(const std::filesystem::path& directory)
 	{
 		const auto& entry = BasisSets::catalog[BasisSets::hydrogenETIndex];
@@ -2487,6 +2553,7 @@ END
 			if (!(std::abs(wavelength - expected[i].first) < 1.e-5 && std::abs(strength - expected[i].second) < 1.e-7))
 				throw std::runtime_error("Incorrect even-tempered hydrogen Lyman line near " + std::to_string(expected[i].first) + " nm");
 		}
+		checkAtomicRecoil(u, spectrum, basis.atoms.front());
 	}
 
 	void checkAugmentedBasis(const std::filesystem::path& file, const std::vector<unsigned>& expectedAOs,

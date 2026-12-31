@@ -65,7 +65,9 @@ void contour(double radiusAngstrom) {
         m.intensities[0]=area/IRKmPerMolFactor;
         m.dipoleDerivatives=Eigen::Vector3d::Unit(axis)*std::sqrt(m.intensities[0]);
         double sum=0.;
-        for(const auto& line:RotationalBands(m,296.,nullptr,1.,0.,IRIntensityUnit::KmPerMol)) {
+        // Preserve the published angular-only Cartesian reference.
+        for(const auto& line:RotationalBands(m,296.,nullptr,1.,0.,IRIntensityUnit::KmPerMol,
+                {},LinearPolarization::Displacement,RotationalWeight::Angular)) {
             if(line.lowerJ%2 || (axis==0 && line.lowerJ==line.upperJ))
                 throw std::runtime_error("Forbidden branch");
             sum+=line.weight;

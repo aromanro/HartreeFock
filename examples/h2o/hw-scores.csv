@@ -1,0 +1,5 @@
+band,model,scale,samples,rmse_pp,mae_pp,measured_area_cm_inv,predicted_area_cm_inv,measured_peak_cm_inv,predicted_peak_cm_inv,measured_peak_pct,predicted_peak_pct,predicted_at_measured_peak_pct,measured_centroid_cm_inv,predicted_centroid_cm_inv
+bend,rigid,absorbed,801,3.018116,1.969194,39.638152,37.676471,1508,1627,18.811781,17.305348,7.883032,1606.802625,1624.218469
+bend,herman_wallis,absorbed,801,2.905598,1.922128,39.638152,35.614364,1508,1553,18.811781,16.325936,8.967545,1606.802625,1590.734656
+stretch,rigid,peak_normalized,175,22.767248,17.1529,173.091877,59.877165,3750,3750,100.0,100.0,100.0,3663.240198,3755.398426
+stretch,herman_wallis,peak_normalized,175,22.65927,17.017003,173.091877,60.092214,3750,3750,100.0,100.0,100.0,3663.240198,3742.290739

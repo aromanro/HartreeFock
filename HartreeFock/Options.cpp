@@ -292,6 +292,7 @@ void Options::Load()
 	spectrumCutoffEV = GetDouble(L"SpectrumCutoffEV", 0.);
 	if (!std::isfinite(spectrumCutoffEV) || spectrumCutoffEV < 0.)
 		spectrumCutoffEV = 0.;
+	spectrumReducedMassH = theApp.GetProfileInt(L"options", L"SpectrumReducedMassH", 1) == 1;
 	spectrumDiffuseH = theApp.GetProfileInt(L"options", L"SpectrumDiffuseH", 0) == 1;
 	spectrumBondAngstrom = GetDouble(L"SpectrumBondAngstrom", 0.);
 	const UINT unit = theApp.GetProfileInt(L"options", L"SpectrumUnit", 0);
@@ -389,6 +390,7 @@ void Options::Save()
 	theApp.WriteProfileBinary(L"options", L"SpectrumCutoffEV",
 		reinterpret_cast<LPBYTE>(&spectrumCutoffEV), sizeof(spectrumCutoffEV));
 	theApp.WriteProfileInt(L"options", L"SpectrumDiffuseH", spectrumDiffuseH);
+	theApp.WriteProfileInt(L"options", L"SpectrumReducedMassH", spectrumReducedMassH);
 	theApp.WriteProfileBinary(L"options", L"SpectrumBondAngstrom",
 		reinterpret_cast<LPBYTE>(&spectrumBondAngstrom), sizeof(spectrumBondAngstrom));
 	theApp.WriteProfileInt(L"options", L"SpectrumUnit", spectrumUnit);

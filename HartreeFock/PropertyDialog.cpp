@@ -9,6 +9,7 @@
 #include "ChemUtils.h"
 #include "VibrationalSolverPolicy.h"
 #include "CISettingsDialog.h"
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <cwchar>
@@ -708,6 +709,7 @@ namespace {
 			SetDlgItemText(IDC_PROP_FIELD_STEP, L"0.001");
 			CheckDlgButton(IDC_PROP_EXTRAP, BST_CHECKED);
 			CheckDlgButton(IDC_PROP_PRECONDITION, BST_CHECKED);
+			CheckDlgButton(IDC_PROP_HERMAN_WALLIS, BST_CHECKED);
 			if (saved) {
 				const auto& in = saved->inputs;
 				ci = in.ci;
@@ -743,6 +745,7 @@ namespace {
 					{ d.evenSpinWeight, d.oddSpinWeight }, 0).c_str());
 				if (d.upperLevels) SetDlgItemInt(IDC_PROP_UPPER, *d.upperLevels);
 				CheckDlgButton(IDC_PROP_ROTATE, d.resolveRotation);
+				CheckDlgButton(IDC_PROP_HERMAN_WALLIS, d.hermanWallis);
 				if (d.rangeEV.lower || d.rangeEV.upper) {
 					const auto cm = d.rangeEV.fromEV(Spectral::SpectrumUnit::InverseCentimeter);
 					SetDlgItemText(IDC_PROP_WINDOW, Parse::format<double>({ cm.lower, cm.upper }, 0).c_str());
@@ -820,7 +823,7 @@ namespace {
 				SetDlgItemText(IDC_PROP_GRID_LABEL, grid);
 			}
 			CString bandHelp = t == Task::AnharmonicIR ?
-				L"Replot for VPT2, VCI or hot bands at T > 0 K.\r\nVCI can resolve rotation for CO2 and H2O." :
+				L"Replot for VPT2, VCI or hot bands at T > 0 K.\r\nUse all modes and VCI to resolve rotation." :
 				harmonicTask(t) ?
 				L"Spin weights for even, odd J or C2 symmetric,\r\nantisymmetric states. Use 1, 1 for equal weights." :
 				t == Task::RadialEmission ?
@@ -1017,29 +1020,33 @@ namespace {
 			const auto atoms = std::wcstol(value(IDC_PROP_XYZ).GetString(), nullptr, 10);
 			const auto rigid = 3LL * atoms - static_cast<long long>(forceField.modes.size());
 			if (atoms < 2 || (rigid != 5 && rigid != 6)) return false;
-			for (size_t i = 0; i < forceField.modes.size(); ++i)
-				if (forceField.modes[i] != int(i)) return false;
+			auto selected = forceField.modes;
+			std::sort(selected.begin(), selected.end());
+			for (size_t i = 0; i < selected.size(); ++i)
+				if (selected[i] != int(i)) return false;
 			return true;
 		}
+
+		void visible(int id, bool show) { GetDlgItem(id)->ShowWindow(show ? SW_SHOW : SW_HIDE); }
 
 		void rotationControl()
 		{
 			const bool anh = task() == Task::AnharmonicIR;
-			bool available = harmonicTask(task());
-			if (anh && !gridModes() && irOptions.enabled && irOptions.molecularWidths)
-				available = anharmonic.method == AnharmonicMethod::VCI && allModesSelected();
-			else if (anh && anharmonic.method == AnharmonicMethod::VCI) {
+			const bool harmonic = harmonicTask(task());
+			bool available = harmonic || (anh && anharmonic.method == AnharmonicMethod::VCI && allModesSelected());
+			bool generalVCI = anh && available && !gridModes();
+			if (generalVCI && !(irOptions.enabled && irOptions.molecularWidths)) {
 				// Don't expand a large pasted geometry on every edit. The
 				// calculation checks the optimized geometry independently.
 				try {
 					if (std::wcstol(value(IDC_PROP_XYZ).GetString(), nullptr, 10) == 3) {
 						const auto m = molecule();
 						const auto u = masses();
-						const auto& modes = forceField.modes;
-						available = ((modes.empty() || modes == std::vector<int>{ 0, 1, 2, 3 }) &&
-							HartreeFock::SupportsCO2Rotation(m, u)) ||
-							((modes.empty() || modes == std::vector<int>{ 0, 1, 2 }) &&
-							HartreeFock::SupportsWaterRotation(m, u));
+						const bool co2 = HartreeFock::SupportsCO2Rotation(m, u);
+						generalVCI = !co2 && !HartreeFock::SupportsWaterRotation(m, u);
+						if (!generalVCI && !forceField.modes.empty())
+							available = co2 ? forceField.modes == std::vector<int>{ 0, 1, 2, 3 } :
+								forceField.modes.size() == 3;
 					}
 				} catch (const std::exception&) {
 					// Incomplete XYZ or isotope fields are normal while typing.
@@ -1050,6 +1057,13 @@ namespace {
 			const bool radial = task() == Task::RadialIR || task() == Task::RadialEmission;
 			box->ShowWindow(!radial && (!anh || available) ? SW_SHOW : SW_HIDE);
 			box->EnableWindow(available);
+			const bool general = (harmonic || generalVCI) && checked(IDC_PROP_ROTATE);
+			visible(IDC_PROP_HELP, !general);
+			visible(IDC_PROP_HERMAN_WALLIS, general);
+			GetDlgItem(IDC_PROP_HERMAN_WALLIS)->EnableWindow(general);
+			for (int id : { IDC_PROP_WEIGHTS_LABEL, IDC_PROP_SPIN_WEIGHTS })
+				visible(id, harmonic || generalVCI || task() == Task::RadialIR);
+			GetDlgItem(IDC_PROP_SPIN_WEIGHTS)->EnableWindow(task() == Task::RadialIR || general);
 		}
 
 		void infraredPreset(bool water)
@@ -1183,7 +1197,7 @@ namespace {
 					IDC_PROP_DIPOLE_MODEL, IDC_PROP_FIELD_STEP, IDC_PROP_IR_UNITS,
 					IDC_PROP_ROTOR_MODEL, IDC_PROP_RADIAL_MODEL, IDC_PROP_ANH_MODEL, IDC_PROP_CIS_SOLVER,
 					IDC_PROP_RADIAL_SOLVER, IDC_PROP_ANGULAR_BASIS, IDC_PROP_IR_OPTIONS, IDC_PROP_CO2_PRESET,
-					IDC_PROP_H2O_PRESET })
+					IDC_PROP_H2O_PRESET, IDC_PROP_HERMAN_WALLIS })
 				GetDlgItem(id)->EnableWindow(!busy);
 			GetDlgItem(IDOK)->EnableWindow(!busy);
 			CheckDlgButton(IDC_PROP_SHOW_MAIN, document.ShowingPropertyChart(saved) ? BST_CHECKED : BST_UNCHECKED);
@@ -1215,7 +1229,6 @@ namespace {
 			GetDlgItem(IDC_PROP_SCALAR)->EnableWindow(!soc);
 			const bool pair = t == Task::Relaxation || t == Task::RadialEmission;
 			const bool ir = vibrationalTask(t) || t == Task::RadialIR;
-			auto visible = [this](int id, bool show) { GetDlgItem(id)->ShowWindow(show ? SW_SHOW : SW_HIDE); };
 			const bool model = chooseDipole(t, method);
 			visible(IDC_PROP_DIPOLE_MODEL, model);
 			GetDlgItem(IDC_PROP_DIPOLE_MODEL)->EnableWindow(model);
@@ -1258,11 +1271,6 @@ namespace {
 			visible(IDC_PROP_BAND_HELP, (pair || ir) && t != Task::RadialIR);
 			for (int id : { IDC_PROP_POP_LABEL, IDC_PROP_POPULATIONS }) visible(id, soc);
 			GetDlgItem(IDC_PROP_POPULATIONS)->EnableWindow(soc);
-			const bool molecularVCI = anh && !gridModes() && irOptions.enabled && irOptions.molecularWidths &&
-				anharmonic.method == AnharmonicMethod::VCI;
-			for (int id : { IDC_PROP_WEIGHTS_LABEL, IDC_PROP_SPIN_WEIGHTS }) visible(id, ir && (!anh || molecularVCI));
-			GetDlgItem(IDC_PROP_SPIN_WEIGHTS)->EnableWindow(t == Task::RadialIR ||
-				((regular || molecularVCI) && checked(IDC_PROP_ROTATE)));
 			rotationControl();
 			for (int id : { IDC_PROP_GRID_LABEL, IDC_PROP_RANGE }) visible(id, radial);
 			visible(IDC_PROP_MODEL_HELP, !radial);
@@ -1517,10 +1525,10 @@ namespace {
 				d.observable = HartreeFock::Observation::Photons;
 			d.resolveRotation = (harmonic || anh) && (t == task() ?
 				GetDlgItem(IDC_PROP_ROTATE)->IsWindowEnabled() && checked(IDC_PROP_ROTATE) : saved->display.resolveRotation);
+			d.hermanWallis = t == task() ? checked(IDC_PROP_HERMAN_WALLIS) : saved->display.hermanWallis;
 			if (harmonic) d.rotor = t == task() ? rotor : saved->display.rotor;
 			if (infraredTask(t)) d.infrared = t == task() ? irOptions : saved->display.infrared;
-			if (d.resolveRotation && (harmonic || (anh && d.infrared.enabled && d.infrared.molecularWidths &&
-				!d.infrared.co2Grid && !d.infrared.waterGrid))) {
+			if (d.resolveRotation && (harmonic || t != task() || GetDlgItem(IDC_PROP_SPIN_WEIGHTS)->IsWindowEnabled())) {
 				if (t == task()) readSpinWeights(d);
 				else {
 					d.evenSpinWeight = saved->display.evenSpinWeight;
@@ -1843,8 +1851,8 @@ namespace {
 				spectrum = display.anharmonic.method == AnharmonicMethod::VCI ?
 					L"Anharmonic IR (VCI)" : L"Anharmonic IR (VPT2)";
 				if (display.resolveRotation) {
-					if (display.infrared.enabled && display.infrared.molecularWidths) spectrum += L"  |  Rotation";
-					else spectrum += HartreeFock::SupportsWaterRotation(result.raw->geometry) ?
+					if (output.generalRotor) spectrum += L"  |  Rotation";
+					else spectrum += HartreeFock::SupportsWaterRotation(result.raw->geometry, result.raw->job.massesU) ?
 						L"  |  H2O rotation" : L"  |  CO2 rotation";
 				}
 				if (output.anharmonic && output.anharmonic->levels.size() < size_t(output.anharmonic->basis.rows()))
@@ -1857,6 +1865,9 @@ namespace {
 			default: spectrum = !display.resolveRotation ? L"Harmonic IR" :
 				display.rotor.custom() ? L"Rotational IR (effective)" : L"Rotational IR"; break;
 			}
+			if (output.generalRotor && display.hermanWallis && result.raw->derivatives &&
+				result.raw->derivatives->center.dipoleSource != HartreeFock::DipoleSource::Unavailable)
+				spectrum += L"  |  Herman-Wallis";
 			chart.title = spectrum + L"   |   " + result.basis + L"   |   " + chart.YAxisLabel;
 			if (display.infrared.enabled) {
 				// The preview is only a few hundred pixels wide. Keep the basis

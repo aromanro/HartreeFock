@@ -554,6 +554,7 @@ namespace {
 					o.spectrumCutoffEV = run.limits.cutoffEV;
 				}
 				if (!o.diffuseLayers) o.spectrumDiffuseH = extend == BST_CHECKED;
+				if (massAvailable) o.spectrumReducedMassH = run.reducedMassH;
 				if (target == 0)
 					o.spectrumBondAngstrom = run.bondAngstrom;
 			}
@@ -574,6 +575,7 @@ namespace {
 		int shape;
 		double fwhmEV;
 		int target, method, guidedSpin, extend;
+		bool massAvailable = false;
 		bool singletAllowed = false;
 		bool preferSinglet;
 
@@ -662,10 +664,11 @@ namespace {
 				(IsDlgButtonChecked(IDC_RADIO3) && o.m_atom2 == L"H");
 
 			const bool evenTempered = IsDlgButtonChecked(IDC_SPECTRUM_H_ET) == BST_CHECKED;
-			SetDlgItemText(IDC_SPECTRUM_BOND_LABEL, evenTempered
-				? L"19s, 20p (79 functions). Auto diffuse off."
-				: L"&Bond length (angstroms, molecule only)");
-			GetDlgItem(IDC_EDIT1)->ShowWindow(evenTempered ? SW_HIDE : SW_SHOW);
+			const bool isolatedH = hydrogen || evenTempered;
+			GetDlgItem(IDC_SPECTRUM_BOND_LABEL)->ShowWindow(isolatedH ? SW_HIDE : SW_SHOW);
+			GetDlgItem(IDC_EDIT1)->ShowWindow(isolatedH ? SW_HIDE : SW_SHOW);
+			GetDlgItem(IDC_SPECTRUM_H_BASIS)->ShowWindow(evenTempered ? SW_SHOW : SW_HIDE);
+			GetDlgItem(IDC_SPECTRUM_H_MASS)->ShowWindow(isolatedH ? SW_SHOW : SW_HIDE);
 			GetDlgItem(IDC_EDIT1)->EnableWindow(IsDlgButtonChecked(IDC_RADIO1));
 			GetDlgItem(IDC_SPECTRUM_LYMAN)->ShowWindow(evenTempered ? SW_SHOW : SW_HIDE);
 			GetDlgItem(IDC_DIFFUSE_H)->ShowWindow(evenTempered ? SW_HIDE : SW_SHOW);
@@ -678,6 +681,8 @@ namespace {
 			const bool delta = IsDlgButtonChecked(IDC_SPECTRUM_DELTA) == BST_CHECKED;
 			const bool guided = delta && IsDlgButtonChecked(IDC_DELTA_GUIDED) == BST_CHECKED;
 			const bool noci = IsDlgButtonChecked(IDC_SPECTRUM_NOCI) == BST_CHECKED;
+			massAvailable = isolatedH && !delta && !noci;
+			GetDlgItem(IDC_SPECTRUM_H_MASS)->EnableWindow(massAvailable);
 			const bool spectrumSolver = IsDlgButtonChecked(IDC_RADIO4) || IsDlgButtonChecked(IDC_RADIO5) ||
 				IsDlgButtonChecked(IDC_SPECTRUM_CISD);
 			const bool eom = IsDlgButtonChecked(IDC_SPECTRUM_EOMCCSD) || IsDlgButtonChecked(IDC_SPECTRUM_EOMCCSD_TA_STAR);
@@ -748,6 +753,7 @@ namespace {
 		{
 			// Only the calculation and display settings change. UCIS supplies all line data.
 			GetDlgItem(IDC_RADIO4)->SendMessage(BM_CLICK);
+			CheckDlgButton(IDC_SPECTRUM_H_MASS, BST_CHECKED);
 			GetDlgItem(IDC_SHAPE_STICK)->SendMessage(BM_CLICK);
 			SetDlgItemInt(IDC_SPECTRUM_MAX_STATES, 0);
 			SetDlgItemInt(IDC_SPECTRUM_CUTOFF, 0);
@@ -760,6 +766,7 @@ namespace {
 		BOOL OnInitDialog() override
 		{
 			const BOOL result = CDialog::OnInitDialog();
+			CheckDlgButton(IDC_SPECTRUM_H_MASS, theApp.options.spectrumReducedMassH ? BST_CHECKED : BST_UNCHECKED);
 			if (theApp.options.diffuseLayers)
 				SetDlgItemText(IDC_DIFFUSE_H, L"H preset off with Auto diffuse");
 			for (const auto& labels : spectrumLabels)
@@ -1043,6 +1050,7 @@ namespace {
 			}
 			run.target = static_cast<SpectrumTarget>(target);
 			run.method = static_cast<SpectrumMethod>(method);
+			run.reducedMassH = massAvailable && IsDlgButtonChecked(IDC_SPECTRUM_H_MASS) == BST_CHECKED;
 			run.diffuseH = extend == BST_CHECKED &&
 				GetDlgItem(IDC_DIFFUSE_H)->IsWindowEnabled();
 		}
@@ -1535,6 +1543,7 @@ void CHartreeFockDoc::SetSpectrumChart()
 		subject = run.target == SpectrumTarget::Atom2 ? options.m_atom2 : options.m_atom1;
 		if (run.target == SpectrumTarget::HydrogenET) subject = BasisSets::catalog[BasisSets::hydrogenETIndex].name;
 		if (run.diffuseH) subject += L" (+3 diffuse p shells)";
+		if (run.reducedMassH) subject += L" (reduced mass)";
 	}
 	if (options.diffuseLayers)
 		subject.AppendFormat(options.diffuseLayers == 1 ? L" (+%d diffuse layer)" : L" (+%d diffuse layers)",

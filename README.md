@@ -138,6 +138,8 @@ Select **CASCI**, eight states and **CI setup** with inactive orbital `1` and ac
 
 **Rotational fine structure.** Enable **Resolve rotation**, open **Rotor model**, and set the lower and upper rotational constants. Enter a single B for a linear molecule or A, B, C for a top. You can also set centrifugal distortion D, ℓ-type doubling q for linear bends, Coriolis ζ for symmetric tops, a maximum lower J and individual upper-state parameters by mode. Choose **OK** and **Replot**. **Reset to rigid rotor** restores equilibrium constants in both states. See the [effective rotor examples](VIBRATIONS.md#effective-rotor-parameters) for units, sign conventions and limits.
 
+**Rotation-dependent intensities.** The general harmonic and all-mode VCI rotors default to **Herman-Wallis (rotation-dependent dipoles)**. Clear the checkbox and choose **Replot** to compare fixed transition dipoles at the same line positions. The [first-order calculation](VIBRATIONS.md#rotation-dependent-transition-dipoles) uses the molecular geometry, normal modes and calculated dipoles. See the experimental comparisons for [hydrogen fluoride](examples/hydrogen/rotational.md) and [water vapor](examples/h2o/herman-wallis.md). The dedicated radial, H₂O and CO₂ calculations retain their own optical models.
+
 **Fit diatomic bands.** Under **Diatomic radial IR**, use **Fit + compare** and **Replot** to extract vibrational origins, B and D from the saved potential. The report compares fitted and exact line positions through the requested maximum lower J. **Fitted positions** moves the plotted lines while retaining DVR weights. **Exact DVR** restores the original result. Set maximum lower J to at least 1 for a fit and at least 2 to test the residuals.
 
 **Check numerical derivatives.** When **Half step** is checked, the report gives the largest and RMS changes from the full step to the half step for each numerical Cartesian derivative. This step is in bohr and is independent of the electric field step. Compare several steps if the changes are significant for the modes of interest.
@@ -222,10 +224,12 @@ Use **Replot last** to change the axis unit, range, line shape or width while re
 #### Hydrogen Lyman series
 
 1. In **Computation > Absorption spectrum**, select **H (even-tempered)**. This target uses one neutral hydrogen atom and the [19s, 20p basis](HartreeFock/hydrogen-et.nw). It leaves your molecule settings intact and skips both **Auto diffuse** and the three extra p shells.
-2. Click **Lyman preset**. This selects **CIS / UCIS**, clears both calculation limits to zero and sets **Sticks** over **93.5–124 nm** in vacuum wavelength.
-3. Click **Calculate**. The main chart shows five lines, from Lyman α at **121.502 nm** to Lyman ε at **93.723 nm**. The weaker lines are shorter because stick heights show calculated oscillator strengths.
+2. Click **Lyman preset**. This selects **CIS / UCIS**, enables **Include proton motion (reduced mass)**, clears both calculation limits to zero and sets **Sticks** over **93.5–124 nm** in vacuum wavelength.
+3. Click **Calculate**. The main chart shows five lines, from Lyman α at **121.569 nm** to Lyman ε at **93.774 nm**. Stick heights show the calculated oscillator strengths.
 
-To inspect the four shorter-wavelength lines, change the range to **93.5–104 nm** and click **Replot last**. The `hartreefock_hydrogen_et` CTest group checks all five calculated positions. The [hydrogen example](examples/hydrogen/README.md#atomic-hydrogen) compares those lines with observations and with spherical and Cartesian d-aug-cc-pVTZ calculations.
+To inspect the four shorter-wavelength lines, change the range to **93.5–104 nm** and click **Replot last**. Replot uses the mass convention of the saved result. To reproduce the fixed-nucleus calculation (121.502 to 93.723 nm), clear **Include proton motion** and click **Calculate**. The [hydrogen example](examples/hydrogen/README.md#nuclear-motion-in-the-lyman-series) compares both calculations with the five measured wavelengths.
+
+The checkbox is also available for **Atom 1** or **Atom 2** when that atom is hydrogen. It applies to field-free one-electron spectra through the post-HF solver. It is unavailable for ΔSCF and NOCI. The original HF reference, bond scans, direct response calculations and molecular spectra keep their original mass conventions. The state-sum response reuses the saved absorption transitions.
 
 #### Vertical ΔSCF
 

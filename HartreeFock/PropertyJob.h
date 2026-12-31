@@ -110,6 +110,7 @@ namespace HartreeFock {
         // This affects the plot only. Zero displays all positive weights.
         double irNoiseFloor = 1.e-18;
         bool resolveRotation = false;
+        bool hermanWallis = true; // general harmonic and VCI rotors, replot only
         Observation observable = Observation::Default;
         Eigen::VectorXd massesU;
         std::vector<double> populations; // optional explicit mixed-state populations
@@ -142,6 +143,7 @@ namespace HartreeFock {
         bool radialCutoffWarning = false;
         std::optional<RadialFit> radialFit;
         std::optional<AnharmonicSpectrum> anharmonic;
+        bool generalRotor = false;
         // Actual solvers after any retries, lower surface first.
         std::optional<std::array<Spectral::CISAlgorithm,2>> radialEmissionAlgorithms;
     };

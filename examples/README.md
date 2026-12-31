@@ -8,7 +8,7 @@ The examples use the project's numerical library. The reference spectra and line
 | [CO₂ infrared spectrum](co2/README.md) | Spherical and Cartesian band positions, rotational structure, pressure broadening and line mixing | `hartreefock_co2` |
 | [CO₂ in nitrogen](co2/bend-cell.md) | Absolute transmission through three gas mixtures and the bending-band shoulders | `hartreefock_co2` and `hartreefock_co2_n2` |
 | Correlated collision moments | [CO₂ and N₂](co2/correlated.md) and [water vapor](h2o/correlated.md) with RHF, MP2 and CCSD(T)-corrected moments on the same optical lines | `hartreefock_co2_response`, `hartreefock_co2` and `hartreefock_h2o` |
-| [Hydrogen fluoride and atomic hydrogen](hydrogen/README.md) | Rotationally resolved infrared absorption and five Lyman groups in both conventions | `hartreefock_hydrogen` |
+| [Hydrogen fluoride and atomic hydrogen](hydrogen/README.md) | [Absolute HF rotational intensities](hydrogen/rotational.md) and five Lyman groups with a fixed or moving proton | `hartreefock_hydrogen` |
 | [Early Cartesian CO₂ study](co2/cartesian/README.md) | RHF and MP2, symmetry-reduced and general force fields, rigid-rotor contours | `hartreefock_co2_baseline` |
 
 ## Build and check

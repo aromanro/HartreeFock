@@ -105,6 +105,12 @@ def check(process):
     wait(lambda: not ui.IsWindowEnabled(control("REPLOT")), "missing collision data blocks Replot")
     assert send(control("ROTATE"), GETCHECK)
     pure = calculate()
+    hw = control("HERMAN_WALLIS")
+    assert ui.IsWindowVisible(hw) and send(hw, GETCHECK) and "Herman-Wallis on" in pure
+    send(hw, CLICK)
+    assert "Herman-Wallis off" in calculate(True)
+    send(hw, CLICK)
+    assert "Herman-Wallis on" in calculate(True)
     for label in ("Molecular collisions", "Auto selected MP2 permanent moments", "TDHF", "C6",
                   "Traceless quadrupole", "State-dependent molecular HWHM", "Line mixing on"):
         assert label in pure, (label, pure[:600])
@@ -187,13 +193,30 @@ def check(process):
     assert "VCI" in read(control("ANH_STATUS"))
     vci = calculate()
     assert "State-dependent molecular HWHM" in vci and "VCI" in vci
+    assert ui.IsWindowVisible(hw) and "Herman-Wallis on" in vci
+    send(hw, CLICK)
+    assert "Herman-Wallis off" in calculate(True)
+    send(hw, CLICK)
+    cell = options()
+    toggle("MEASURE")
+    close(cell, 1)
+    wait(lambda: ui.IsWindowVisible(control("IR_UNITS")), "ordinary VCI spectrum")
+    ordinary = calculate(True)
+    assert "Herman-Wallis on" in ordinary and "VCI rigid-rotor lines" in ordinary
+    assert "State-dependent molecular HWHM" not in ordinary
+    cell = options()
+    toggle("MEASURE")
+    close(cell, 1)
+    wait(lambda: not ui.IsWindowVisible(control("IR_UNITS")), "gas cell restored")
     select("TASK", 6)  # radial IR
+    assert not ui.IsWindowVisible(hw)
     put(control("RANGE"), "0.7, 4.0, 121")
     put(control("LIMITS"), "3, 1, 12")
     radial = calculate()
     assert "State-dependent molecular HWHM" in radial and "Radial DVR" in radial
     for name in ("CO2_PRESET", "H2O_PRESET"):
         send(control(name), CLICK)
+        assert not ui.IsWindowVisible(hw)
         cell = options()
         assert send(ir("CO2_GRID"), GETCHECK) and send(ir("CAPTURE"), GETCHECK)
         assert send(ir("USE_ARCHIVE"), GETCHECK) and not send(ir("MOLECULAR"), GETCHECK)

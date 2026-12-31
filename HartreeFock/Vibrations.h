@@ -3,6 +3,7 @@
 #include "HartreeFockEigenABI.h"
 #include "ElectronicSpectrum.h"
 #include "EnergySurface.h"
+#include <array>
 #include <complex>
 #include <map>
 #include <optional>
@@ -16,12 +17,22 @@ namespace HartreeFock {
     enum class IRIntensityUnit { Relative, KmPerMol };
     // VCI transitions need not correspond to a single harmonic displacement.
     enum class LinearPolarization { Displacement, TransitionDipole };
+    enum class RotationalWeight { Absorption, Angular };
 
     // d(mu)/dQ is in e/sqrt(m_e). The integrated harmonic intensity is
     // pi N_A r_e / 3 times its squared norm in m/mol, with r_e the classical
     // electron radius (CODATA 2022). Convert metres to kilometres once here.
     inline constexpr double IRKmPerMolFactor =
         3.14159265358979323846 * 6.02214076e23 * 2.8179403205e-15 / 3000.;
+
+    // First-order centrifugal response of a signed transition moment.
+    // Each principal dipole component a,b,c has a symmetric tensor acting
+    // on either the upper or lower rotor. Units match dipoleDerivatives.
+    struct HermanWallis {
+        using Tensor = std::array<Eigen::Matrix3d,3>;
+        Tensor upper{Eigen::Matrix3d::Zero(),Eigen::Matrix3d::Zero(),Eigen::Matrix3d::Zero()};
+        Tensor lower{Eigen::Matrix3d::Zero(),Eigen::Matrix3d::Zero(),Eigen::Matrix3d::Zero()};
+    };
 
     struct NormalModes {
         Eigen::VectorXd massesU, frequenciesCm, intensities;
@@ -41,7 +52,14 @@ namespace HartreeFock {
         int exchangeAxis = -1;
         // Like intensities, empty when the dipole Jacobian was not supplied.
         Eigen::VectorXd intensitiesKmPerMol;
+        // Empty selects fixed dipoles. Otherwise one response per band.
+        std::vector<HermanWallis> hermanWallis;
     };
+
+    // Input geometry in bohr, permanent dipole in au about the center
+    // of mass, both Cartesian. Returns the leading harmonic response.
+    std::vector<HermanWallis> HarmonicHermanWallis(const NormalModes&,
+        const Eigen::VectorXd& coordinatesBohr, const Eigen::Vector3d& permanentDipole);
 
     // The Hessian and optional 3 x 3N dipole Jacobian must refer to the same
     // fixed frame and geometry, in atomic units. Check stationarity separately.
@@ -150,16 +168,20 @@ namespace HartreeFock {
     // Relative nuclear spin weights for even/odd J of a linear lower state,
     // or symmetric/antisymmetric rotational states under a supported C2 exchange.
     // They exclude the magnetic degeneracy, which is already included here.
-    // Temperature sets the rotational populations only. Splitting redistributes
-    // the integrated harmonic intensity, with no vibrational population model.
+    // Absorption weights each populated angular component by its own positive
+    // wavenumber times (1 - exp(-hc nu/kT)), with the latter factor 1 at T=0.
+    // The fixed-dipole distribution is normalized to its input area before
+    // applying any Herman-Wallis amplitude correction. Angular returns only
+    // population times angular strength for callers applying line factors later.
     // At positive temperature automatic top spectra omit negligible fundamentals
     // totaling at most 1e-18 of the strongest band, and weak components totaling
-    // under 4e-12 of each retained band. Supply maxLowerJ for the full listing
+    // under 4e-12 of each band before line factors. Supply maxLowerJ for a listing
     // through that J without either thermal weight cutoff.
     std::vector<RotationalLine> RotationalBands(const NormalModes& modes, double temperatureK,
         const std::atomic_bool* cancel = nullptr, double evenSpinWeight = 1., double oddSpinWeight = 1.,
         IRIntensityUnit unit = IRIntensityUnit::Relative, const RotorModel& model = {},
-        LinearPolarization polarization = LinearPolarization::Displacement);
+        LinearPolarization polarization = LinearPolarization::Displacement,
+        RotationalWeight weighting = RotationalWeight::Absorption);
 
     // Negative temperature selects unresolved fundamentals. For resolved bands
     // use Kelvin and equal spin weights. The default rotor is rigid.

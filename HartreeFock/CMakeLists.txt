@@ -24,6 +24,7 @@ add_library(hartreefock_numerics STATIC
   EnergySurface.cpp
   GeometryOptimizer.cpp
   Vibrations.cpp
+  HermanWallis.cpp
   AnharmonicField.cpp
   Anharmonic.cpp
   LinearRovibrational.cpp

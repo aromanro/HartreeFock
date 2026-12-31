@@ -302,6 +302,24 @@ namespace {
         return mixture;
     }
 
+    std::optional<Eigen::Vector3d> opticalDipole(const PropertyResult& result,const NormalModes& modes,
+                                               const PropertyDisplay& d,std::ostream& text) {
+        if(!d.hermanWallis) {
+            text<<"Herman-Wallis off. Fixed transition dipoles.\n";
+            return {};
+        }
+        if(!result.derivatives || result.derivatives->center.dipoleSource==DipoleSource::Unavailable) {
+            text<<"Herman-Wallis unavailable without an equilibrium dipole. Using fixed transition dipoles.\n";
+            return {};
+        }
+        double charge=-double(result.geometry.ElectronsNumber());
+        for(const auto& atom:result.geometry.atoms) charge+=atom.Z;
+        text<<"Herman-Wallis on. First-order centrifugal transition dipoles. "
+            <<"The listed J=0 intensities can differ from sums of rotational lines.\n"
+            <<"Large J or nearby vibrational levels can require a coupled calculation.\n";
+        return result.derivatives->center.dipole-charge*modes.centerBohr;
+    }
+
     bool anharmonicReport(PropertyOutput& out,std::ostream& text,const PropertyResult& result,
                           const NormalModes& modes,const PropertyDisplay& d,Stop cancel,
                           std::vector<InfraredLine>& mixture,std::vector<RotationalLine>& resolved,
@@ -312,10 +330,13 @@ namespace {
         std::optional<IsotopicField> co2;
         // A symmetric grid retains its molecule-specific optical rotor,
         // including VCI-averaged inertias, exchange weights and hot bands.
-        const bool molecular=d.resolveRotation && d.infrared.enabled && d.infrared.molecularWidths &&
-            !result.co2Modes && !result.waterModes;
+        const bool molecular=d.resolveRotation && !result.co2Modes && !result.waterModes &&
+            ((d.infrared.enabled && d.infrared.molecularWidths) ||
+             (!SupportsWaterRotation(result.geometry,modes.massesU) && !SupportsCO2Rotation(result.geometry,modes.massesU)));
         const bool waterRotor=d.resolveRotation && !molecular && SupportsWaterRotation(result.geometry,modes.massesU);
         if(molecular) {
+            if(d.infrared.enabled && d.infrared.co2StateWidths)
+                throw std::invalid_argument("Calculated CO2 widths require symmetric CO2.");
             if(o.method!=AnharmonicMethod::VCI ||
                result.forceField->modes.size()!=size_t(modes.frequenciesCm.size()))
                 throw std::invalid_argument("For molecular rotation select all vibrational modes and VCI.");
@@ -335,6 +356,7 @@ namespace {
                 : SymmetrizeLinearTriatomic(CoordinatesBohr(result.geometry),modes,*result.forceField);
         }
         const auto& f=co2 ? co2->field : *result.forceField;
+        out.generalRotor=molecular;
         if(progress) progress(vpt ? "Solving VPT2" : "Solving vibrational configuration interaction",0,0);
         out.anharmonic=AnharmonicInfrared(f,o,d.temperatureK,cancel);
         const auto& s=*out.anharmonic;
@@ -436,24 +458,18 @@ namespace {
         if(s.lines.empty()) text<<"No active anharmonic transitions at these cutoffs.\n";
         if(molecular && !s.lines.empty()) {
             if(progress) progress("Resolving VCI rigid-rotor bands",0,0);
-            // The VCI weight already includes population and stimulated
-            // emission. Split it using the signed transition direction.
-            NormalModes bands=modes;
-            bands.frequenciesCm.resize(s.lines.size());
-            bands.intensities.resize(s.lines.size());
-            bands.dipoleDerivatives.resize(3,s.lines.size());
-            for(size_t i=0;i<s.lines.size();++i) {
-                const auto& t=s.lines[i];
-                bands.frequenciesCm[i]=t.wavenumberCm;
-                bands.intensities[i]=t.weight;
-                bands.dipoleDerivatives.col(i)=std::sqrt(t.weight)*t.dipole.normalized();
-            }
+            const auto mu=opticalDipole(result,modes,d,text);
+            const auto bands=VCIRotorBands(modes,f,s,mu ? CoordinatesBohr(result.geometry) : Eigen::VectorXd{},mu,cancel);
+            if(mu) text<<"Intermediate levels limited to the retained VCI space. "
+                <<"Omitted couplings within "<<modes.rotationalCm.maxCoeff()<<" cm^-1 (largest rotational constant).\n";
             resolved=RotationalBands(bands,d.temperatureK,cancel,d.evenSpinWeight,d.oddSpinWeight,
-                                     IRIntensityUnit::KmPerMol,d.rotor,LinearPolarization::TransitionDipole);
+                                     d.absoluteIR ? IRIntensityUnit::KmPerMol : IRIntensityUnit::Relative,
+                                     d.rotor,LinearPolarization::TransitionDipole);
             for(const auto& l:resolved) out.lines.push_back({l.wavenumberCm/Spectral::wavenumberPerHartree,l.weight});
             text<<"VCI rigid-rotor lines   "<<resolved.size()
                 <<"\nEquilibrium constants and transition directions for each vibrational pair."
-                <<"\nNo vibration-dependent inertia or Coriolis correction.\n";
+                <<"\nLine frequencies include rigid rotation. Strengths include stimulated emission."
+                <<"\nNo rotation-vibration Coriolis mixing or centrifugal shifts of line centers.\n";
         } else if(waterRotor) {
             if(progress) progress("Resolving water asymmetric-top branches",0,0);
             auto lines=WaterRovibrationalBands(modes,f,s,d.temperatureK,cancel,
@@ -811,7 +827,7 @@ namespace {
         } else {
             if(!r.maxLowerJ && display.temperatureK>0.)
                 text<<"Automatic top resolution omits fundamentals totaling at most 1e-18 of the strongest band "
-                    <<"and components totaling less than 4e-12 of each retained band. "
+                    <<"and angular components totaling less than 4e-12 of each retained band before line factors. "
                     <<"Set a maximum lower J for a full listing through that J.\n";
             if(r.usesCoriolis(modes->frequenciesCm.size())) text<<"Spin-free symmetric top with first-order axial Coriolis coupling. "
                 <<"Perpendicular components use l = K' - K and dimensionless zeta.\n";
@@ -1569,7 +1585,7 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
         }
         if(result.optimization) history(text,*result.optimization);
         if(r.hessian.size()) {
-            const auto modes=AnalyzeVibrations(m,r.hessian,r.dipoleJacobian,
+            auto modes=AnalyzeVibrations(m,r.hessian,r.dipoleJacobian,
                 display.massesU.size()?display.massesU:job.massesU);
             const bool stationary=r.gradient.size() && r.gradient.cwiseAbs().maxCoeff()<1.e-5;
             if(!modes.frequenciesCm.size()) text<<"No internal vibrational modes.\n";
@@ -1599,7 +1615,11 @@ PropertyOutput PresentProperties(const PropertyResult& result,const PropertyDisp
                 // rotational component of a bright band must survive.
                 darkIR=modes.intensities.size() && modes.intensities.maxCoeff()<=display.irNoiseFloor;
                 if(display.resolveRotation) {
+                    out.generalRotor=true;
                     rotorReport(text,spec,display,&modes);
+                    if(const auto mu=opticalDipole(result,modes,display,text))
+                        modes.hermanWallis=HarmonicHermanWallis(modes,CoordinatesBohr(m),*mu);
+                    text<<"Line frequency and stimulated emission redistribute each harmonic band intensity.\n";
                     const bool linear=modes.rotor==Rotor::Linear;
                     const bool axial=display.rotor.usesCoriolis(modes.frequenciesCm.size());
                     text<<"Mode   branch   lower J,sublevel   upper J,sublevel   cm^-1   "

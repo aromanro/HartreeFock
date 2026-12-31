@@ -10,6 +10,8 @@ Earlier collision comparisons hold the optical lines fixed at the independent-ro
 
 The [rotational convergence checks](coupled.md#asymmetric-stretch-convergence) compare strong asymmetric-stretch lines against all 286 vibrational levels and test the transition to independent rotors at temperatures up to 2000 K.
 
+The [general rotor comparison](herman-wallis.md) holds the equilibrium rotational constants fixed to isolate the effect of the Herman–Wallis intensity correction on the bend and stretches.
+
 ## Equilibrium geometry
 
 The [NIST CCCBDB water geometry](https://cccbdb.nist.gov/exp2x.asp?casno=7732185&charge=0) gives the equilibrium angle and lists the O–H distance to four decimals in its distance matrix. The comparison is to the minimum of the potential, before vibrational averaging. Load [h2o.xyz](h2o.xyz) in ångströms to inspect the corrected equilibrium structure.

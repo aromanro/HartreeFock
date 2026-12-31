@@ -29,11 +29,12 @@ def compare(reference, output):
 
 
 def check(exe, dest):
-    for task in ("origins", "spectra", "coupled", "rotation"):
+    for task in ("origins", "spectra", "coupled", "rotation", "herman-wallis"):
         subprocess.run([exe, task, BASIS, HERE, dest], check=True)
     for name in ("geometry", "origins", "rotors", "bend", "bend-doppler", "stretch",
                  "collisions", "widths", "refined", "losses-296", "coupled-bend",
-                 "coupled-stretch", "branches", "stretch-convergence", "hot-rotation"):
+                 "coupled-stretch", "branches", "stretch-convergence", "hot-rotation",
+                 "hw-bend", "hw-stretch"):
         compare(HERE / f"{name}.csv", dest / f"{name}.csv")
 
     # A delta about a different minimum must never silently change the spectrum.

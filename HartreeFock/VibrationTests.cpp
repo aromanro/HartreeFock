@@ -345,8 +345,9 @@ namespace {
             require(line.lowerJ % 2 == 0, "Odd spin population");
         for (double t : {0.,1.e-5}) {
             const auto odd = RotationalBands(lih,t,nullptr,0.,1.);
+            const double p=center-2.*b, r=center+4.*b;
             require(odd.size() == 2 && odd[0].lowerJ == 1 && odd[1].lowerJ == 1 &&
-                std::abs(odd[0].weight/lih.intensities[0]-1./3.) < 1.e-12, "Odd-only J=1 population");
+                std::abs(odd[0].weight/lih.intensities[0]-p/(p+2.*r)) < 1.e-12, "Odd-only J=1 population");
         }
         Systems::Molecule axis;
         axis.atoms.emplace_back(3);
@@ -391,8 +392,10 @@ namespace {
         top.dipoleDerivatives.col(0) = top.axes * Eigen::Vector3d(1.,2.,3.);
         top.intensities[0] = 14.;
         const auto cold = RotationalBands(top,0.);
-        require(cold.size() == 3 && std::abs(cold[0].weight - 1.) < 1.e-12 &&
-            std::abs(cold[1].weight - 4.) < 1.e-12 && std::abs(cold[2].weight - 9.) < 1.e-12 &&
+        const double scale = 14./((center+24.)+4.*(center+37.)+9.*(center+43.));
+        require(cold.size() == 3 && std::abs(cold[0].weight - (center+24.)*scale) < 1.e-12 &&
+            std::abs(cold[1].weight - 4.*(center+37.)*scale) < 1.e-12 &&
+            std::abs(cold[2].weight - 9.*(center+43.)*scale) < 1.e-12 &&
             std::abs(cold[0].wavenumberCm - center - 24.) < 1.e-10, "Rigid top principal axes");
         sum = 0.;
         for (const auto& line : RotationalBands(top,80.)) sum += line.weight;

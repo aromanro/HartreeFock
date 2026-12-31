@@ -37,6 +37,7 @@ struct SpectrumRun
 	std::optional<double> singletEnergyHartree;
 	std::optional<HartreeFock::SpinProjectionInfo> spinProjection;
 	bool diffuseH = false;
+	bool reducedMassH = false;
 	double bondAngstrom = 0.;
 	double minEV = 0.;
 	double maxEV = 0.;

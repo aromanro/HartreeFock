@@ -79,8 +79,12 @@ namespace {
                     line.exchangeParity == exchange(axis,line.upperJ,line.upperSublevel),
                     "C2 parity, energy order or parallel transition selection.");
             }
-            if (line.lowerJ == 0) ground += line.weight;
-            if (line.lowerJ == 1) first[line.lowerSublevel] += line.weight;
+            // Remove photon and stimulated-emission factors before
+            // comparing the population of each lower rotational state.
+            const double nu=line.wavenumberCm;
+            const double angular=line.weight/(nu*(-std::expm1(-nu/kT)));
+            if (line.lowerJ == 0) ground += angular;
+            if (line.lowerJ == 1) first[line.lowerSublevel] += angular;
             sum += line.weight;
         }
         require(std::abs(sum-1.) < 1.e-11 && ground > 0., "Missing asymmetric rotor band strength.");

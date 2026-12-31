@@ -622,7 +622,9 @@ std::vector<InfraredLine> rigid(const NormalModes& m,const Bands& bands,double k
         r.frequenciesCm=Eigen::VectorXd::Constant(1,bands[i].first);
         r.intensities=Eigen::VectorXd::Constant(1,bands[i].second/IRKmPerMolFactor);
         r.dipoleDerivatives=Eigen::Vector3d::Unit(axis)*std::sqrt(r.intensities[0]);
-        for(const auto& l:RotationalBands(r,kelvin,nullptr,1.,0.,IRIntensityUnit::KmPerMol))
+        // This column reproduces the original angular-only rigid control.
+        for(const auto& l:RotationalBands(r,kelvin,nullptr,1.,0.,IRIntensityUnit::KmPerMol,
+                {},LinearPolarization::Displacement,RotationalWeight::Angular))
             lines.push_back({l.wavenumberCm,l.weight,m.massesU.sum()});
     }
     return lines;

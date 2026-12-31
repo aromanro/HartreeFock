@@ -7,6 +7,7 @@
 #include "EOMCCSD.h"
 #include "RestrictedConfigurationIInteractionSingles.h"
 #include "UnrestrictedConfigurationInteractionSingles.h"
+#include "Vibrations.h"
 
 #include <algorithm>
 #include <cmath>
@@ -581,6 +582,55 @@ namespace HartreeFock {
             return std::move(result.spectrum);
         }
         return withReference(hf, [&](auto& ref) { return spectrum(ref, method, limits); });
+    }
+
+    double AtomicNuclearMassU(unsigned int Z)
+    {
+        Systems::Molecule atom;
+        atom.atoms.emplace_back(Z);
+        return IsotopeMasses(atom)[0] - Z / ElectronMassesPerU;
+    }
+
+    Spectral::ElectronicSpectrum OneElectronAtomicSpectrum(HartreeFockAlgorithm& hf,
+        PostHFMethod method, Spectral::ExcitationLimits limits, double nuclearMassU,
+        const CISettings& ci, CISummary* summary)
+    {
+        const auto* mol = hf.integralsRepository.getMolecule();
+        const auto* u = dynamic_cast<const UnrestrictedHartreeFock*>(&hf);
+        if (!mol || mol->atoms.size() != 1 || !mol->atoms.front().Z || mol->ElectronsNumber() != 1 ||
+            !u || u->nrOccupiedLevelsPlus + u->nrOccupiedLevelsMinus != 1 ||
+            !(mol->ElectricField == Vector3D<double>{}))
+            throw std::invalid_argument("Nuclear recoil requires an isolated, field-free one-electron atom or ion.");
+        const double mass = nuclearMassU * ElectronMassesPerU;
+        if (!(mass > 1. && std::isfinite(mass)))
+            throw std::invalid_argument("Supply a finite nuclear mass in u greater than one electron mass.");
+
+        // For r = r_e - r_N the internal Hamiltonian is p^2/(2 mu) - Z/r.
+        // Dilation r -> r/mu scales all energies by mu. In the COM frame
+        // the dipole is -(M+Z)r/(M+1), giving the factor below after dilation.
+        const double mu = mass / (mass + 1.);
+        const double dipoleScale = 1. + mol->atoms.front().Z / mass;
+        // Select roots in the clamped frame, including those brought below
+        // the requested photon energy by recoil. Root ordering is unchanged.
+        limits.cutoffEV /= mu;
+        auto result = PostHFSpectrum(hf, method, limits, ci, summary);
+        auto scale = [=](Spectral::ElectronicTransition& line) {
+            line.energy *= mu;
+            line.transitionDipole *= dipoleScale;
+            if (line.reverseTransitionDipole) *line.reverseTransitionDipole *= dipoleScale;
+        };
+        for (auto& line : result.transitions) scale(line);
+        if (summary && IsCI(method)) {
+            summary->lowestHartree *= mu;
+            for (auto& line : summary->parentTransitions) scale(line);
+            for (auto& state : summary->corrections) {
+                state.parentHartree *= mu;
+                state.correctionHartree *= mu;
+                state.totalHartree *= mu;
+                if (state.closestDenominator) *state.closestDenominator *= mu;
+            }
+        }
+        return result;
     }
 
     double PostHFScanEnergy(HartreeFockAlgorithm& hf, PostHFMethod method, int root,

@@ -67,6 +67,48 @@ namespace {
         }
     }
 
+    void centrifugalDipoles()
+    {
+        // For mu(q)=mu0+d1*q+d2*q^2/2 the 0->1 upper response
+        // involves states 0 and 2, the lower one involves state 1.
+        // This exercises diagonal, virtual and thermal matrix elements.
+        using Eigen::Vector3d;
+        const double r=2., w=1600., d1=.04, d2=.05, mu0=.8;
+        NormalModes m;
+        m.rotor=Rotor::Linear;
+        m.massesU=Eigen::Vector2d(1.,1.);
+        const double reduced=.5*ElectronMassesPerU, b=cm/(2.*reduced*r*r);
+        m.rotationalCm=Vector3d(0.,b,b);
+        m.modes.resize(6,1);
+        m.modes<<-1.,0.,0.,1.,0.,0.;
+        m.modes/=std::sqrt(2.);
+        Eigen::VectorXd x(6);
+        x<<0.,0.,0.,r,0.,0.;
+        auto f=field({w});
+        m.frequenciesCm=f.frequenciesCm;
+        f.dipole1(0,0)=d1;
+        f.dipole2(0,0)=d2;
+        AnharmonicOptions o;
+        o.method=AnharmonicMethod::VCI;
+        const double g=-2.*b/r*std::sqrt(cm/(reduced*w));
+        for (double temperature:{0.,950.}) {
+            auto s=AnharmonicInfrared(f,o,temperature);
+            for (int phase:{1,-1}) {
+                if (phase<0) {
+                    s.coefficients.col(1)*=-1.;
+                    for (auto& t:s.lines) if(t.upper==1 || t.lower==1) t.dipole*=-1.;
+                }
+                const auto bands=VCIRotorBands(m,f,s,x,mu0*Vector3d::UnitX());
+                const auto& hw=bands.hermanWallis.at(0);
+                const double factor=g/(w*d1)*bands.dipoleDerivatives(0,0);
+                require(std::abs(hw.upper[0](1,1)/factor-(mu0-.25*d2))<1.e-10 &&
+                        std::abs(hw.lower[0](2,2)/factor+(mu0+.75*d2))<1.e-10,
+                    "VCI centrifugal response omitted intermediate levels, dipole phase or thermal factor");
+                require(VCIRotorBands(m,f,s).hermanWallis.empty(),"VCI fixed-dipole control has a correction");
+            }
+        }
+    }
+
     void higherOrders()
     {
         auto f=field({1000.});
@@ -494,6 +536,7 @@ namespace {
 void runAnharmonicTests()
 {
     harmonicAndThermal();
+    centrifugalDipoles();
     higherOrders();
     electricalAnharmonicity();
     oneMode();
