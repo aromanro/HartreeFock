@@ -76,6 +76,7 @@ namespace HartreeFock {
         std::string partnerXYZ;
         std::optional<Chemistry::Basis> partnerBasis;
         int jobs = 0; // 0 selects a worker count from CPU and memory availability
+        std::optional<Chemistry::Basis> preconditionerBasis; // owned across asynchronous calculations
     };
 
     // Expensive, geometry-dependent data. Keep separate from display and

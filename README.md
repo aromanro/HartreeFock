@@ -87,7 +87,9 @@ H 0 0 0
 H 0 0 1.4
 ```
 
-Select **Compare both** for the gradient, Hessian and dipole response. Leave **Also use half step** checked at 0.005 bohr. **Calculate** compares the analytical results with 145 energy evaluations, including the center. The second H has a z gradient near +0.02845406 hartree/bohr and a zz curvature near 0.48199509 hartree/bohr². The report includes both step sizes, signed differences, maximum and RMS errors and the four HF gradient contributions. **Optimize geometry** should give a separation near 1.34591936 bohr for this basis.
+Select **Compare both** for the gradient, Hessian and dipole response. Leave **Half step** checked at 0.005 bohr. **Calculate** compares the analytical results with 145 energy evaluations, including the center. The second H has a z gradient near +0.02845406 hartree/bohr and a zz curvature near 0.48199509 hartree/bohr². The report includes both step sizes, signed differences, maximum and RMS errors and the four HF gradient contributions. **Optimize geometry** should give a separation near 1.34591936 bohr for this basis.
+
+**Precondition BFGS** is checked by default for restricted ground-state geometry and IR optimizations. It uses one analytical RHF/STO-3G Hessian at the starting geometry to estimate the stiffness of each direction. All energies and forces used to accept steps and the final vibrational calculation still use your selected method and basis. This can save expensive numerical gradients. For short optimizations the extra Hessian can cost more than it saves. Clear the box to use ordinary BFGS. The report identifies the starting Hessian or explains a fallback. The H₂O and CO₂ grid presets keep their own symmetry-based Newton optimizers. See [geometry optimization](STRUCTURE.md#compare-derivatives-and-find-a-minimum).
 
 For a polar molecule, change the two atom rows to `Li 0 0 0` and `H 0 0 3`, reset the spin counts to 0 and 0, and choose one of the following tasks.
 
@@ -138,7 +140,7 @@ Select **CASCI**, eight states and **CI setup** with inactive orbital `1` and ac
 
 **Fit diatomic bands.** Under **Diatomic radial IR**, use **Fit + compare** and **Replot** to extract vibrational origins, B and D from the saved potential. The report compares fitted and exact line positions through the requested maximum lower J. **Fitted positions** moves the plotted lines while retaining DVR weights. **Exact DVR** restores the original result. Set maximum lower J to at least 1 for a fit and at least 2 to test the residuals.
 
-**Check numerical derivatives.** When **Also use half step** is checked, the report gives the largest and RMS changes from the full step to the half step for each numerical Cartesian derivative. This step is in bohr and is independent of the electric field step. Compare several steps if the changes are significant for the modes of interest.
+**Check numerical derivatives.** When **Half step** is checked, the report gives the largest and RMS changes from the full step to the half step for each numerical Cartesian derivative. This step is in bohr and is independent of the electric field step. Compare several steps if the changes are significant for the modes of interest.
 
 **Check radial IR convergence.** Change **Levels, populated, max J** and choose **Replot** to recompute the nuclear motion on the saved electronic curve. The three entries give the total vibrational levels, the number used as lower states and the highest lower J. The report checks the next two J shells, one more populated vibrational level and up to two additional final levels. A change above 0.1% triggers a warning. Check larger limits independently, especially for hot bands. If a level lies outside the grid, reduce the limits and replot or extend the grid and choose **Calculate**. The dialog keeps a completed scan even if the first spectrum fails.
 

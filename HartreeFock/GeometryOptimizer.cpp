@@ -1,9 +1,11 @@
 #include "EnergySurface.h"
 #include "Constants.h"
+#include <Eigen/Eigenvalues>
 #include <Eigen/SVD>
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <new>
 #include <stdexcept>
 
 namespace HartreeFock {
@@ -42,6 +44,40 @@ namespace HartreeFock {
             for (Index i=0; i<step.size(); i+=3)
                 largest=(std::max)(largest,step.segment<3>(i).norm());
             return largest;
+        }
+
+        MatrixXd startingInverse(const SurfaceSpec& s, const Chemistry::Basis& basis,
+            const VectorXd& x, const MatrixXd& projector, const std::atomic_bool* cancel)
+        {
+            if (!s.restricted || s.method==PostHFMethod::CIS || s.quantity!=CIScanQuantity::GroundTotal ||
+                (s.method && IsCI(*s.method) && s.ci.twiceSpin>0))
+                throw std::invalid_argument("RHF preconditioning requires a restricted ground state.");
+
+            // This is a separate SCF solution. Never use its orbitals, energy or
+            // gradient as the reference for a step on the requested surface.
+            auto hf=s;
+            hf.method.reset();
+            hf.scalarCorrection=false;
+            for (auto& atom:hf.molecule.atoms) {
+                const auto* prototype=basis.FindAtomByZ(atom.Z);
+                if (!prototype) throw std::invalid_argument("Missing element in the starting Hessian basis.");
+                atom=*prototype;
+            }
+            DerivativeRequest request;
+            request.hessian=DerivativeMethod::Analytical;
+            const auto response=Differentiate(hf,x,request,cancel);
+            Eigen::SelfAdjointEigenSolver<MatrixXd> solver(projector*response.hessian*projector);
+            if (solver.info()!=Eigen::Success)
+                throw std::runtime_error("Starting Hessian diagonalization failed.");
+
+            // Away from equilibrium soft or unstable modes need a positive
+            // curvature floor (hartree/bohr^2). Project rigid motion out again
+            // after inversion so the floor cannot introduce translations or rotations.
+            const VectorXd weights=solver.eigenvalues().cwiseMax(.05).cwiseInverse();
+            const MatrixXd modes=projector*solver.eigenvectors();
+            MatrixXd inverse=modes*weights.asDiagonal()*modes.transpose();
+            if (!inverse.allFinite()) throw std::runtime_error("Invalid inverse starting Hessian.");
+            return inverse;
         }
     }
 
@@ -87,6 +123,30 @@ namespace HartreeFock {
             }
             if (iter==o.maxIterations) { out.diagnostic="Geometry iteration limit reached."; break; }
 
+            if (!iter && o.preconditionerBasis) {
+                if (s.progress) s.progress("Computing RHF starting Hessian for BFGS",0,0);
+                if (cancel && *cancel) { out.diagnostic="Geometry optimization cancelled."; break; }
+                try {
+                    inverse=startingInverse(s,*o.preconditionerBasis,initial,projector,cancel);
+                    out.preconditioned=true;
+                } catch (const std::bad_alloc&) {
+                    // The projected identity is already allocated. Keep the
+                    // diagnostic short enough for inline string storage.
+                    out.preconditionerDiagnostic="Out of memory.";
+                } catch (const std::invalid_argument& e) {
+                    out.preconditionerDiagnostic=e.what();
+                } catch (const std::length_error& e) {
+                    out.preconditionerDiagnostic=e.what();
+                } catch (const std::runtime_error& e) {
+                    out.preconditionerDiagnostic=e.what();
+                }
+                if (cancel && *cancel) {
+                    out.preconditionerDiagnostic.clear();
+                    out.diagnostic="Geometry optimization cancelled.";
+                    break;
+                }
+                if (s.progress) s.progress("Optimizing geometry",0,0);
+            }
             VectorXd direction=-projector*(inverse*g);
             if (!direction.allFinite() || g.dot(direction)>=0.) {
                 direction=-g;

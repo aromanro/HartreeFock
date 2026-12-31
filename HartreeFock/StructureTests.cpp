@@ -11,6 +11,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <new>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -642,6 +643,68 @@ namespace {
                 analytical.history[j].maxDisplacement<=o.stepLimit+1.e-12,"Invalid BFGS acceptance.");
     }
 
+    void checkPreconditioner(const Chemistry::Basis& small, const std::filesystem::path& directory)
+    {
+        Chemistry::Basis target;
+        target.Load((directory/"3-21g.1.nw").string());
+        auto s=geometry(target,"3\nwater\nO .1 0 0\nH 1.2 1.1 .2\nH -1.6 1.0 0\n");
+        s.molecule.spherical=true;
+        s.seedFromAnchor=true;
+        const auto plain=OptimizeGeometry(s);
+        OptimizationOptions o;
+        o.preconditionerBasis=&small;
+        const auto fit=OptimizeGeometry(s,o);
+        require(plain.converged && !plain.preconditioned && fit.converged && fit.preconditioned &&
+            fit.preconditionerDiagnostic.empty() && fit.evaluations<plain.evaluations &&
+            fit.evaluations==fit.history.size()+fit.rejectedSteps &&
+            std::abs(fit.point.totalHartree-plain.point.totalHartree)<1.e-9,
+            "RHF starting Hessian failed to accelerate the distorted water optimization.");
+        const auto& a=fit.point.coordinates;
+        const auto& b=plain.point.coordinates;
+        for (int i=3;i<a.size();i+=3) for (int j=0;j<i;j+=3)
+            require(std::abs((a.segment<3>(i)-a.segment<3>(j)).norm()-
+                (b.segment<3>(i)-b.segment<3>(j)).norm())<1.e-5,"Preconditioning changed water geometry.");
+        auto stationary=s;
+        stationary.molecule=MoleculeAt(s,fit.point);
+        const auto done=OptimizeGeometry(stationary,o);
+        require(done.converged && !done.preconditioned && done.evaluations==1,
+            "An already stationary geometry should skip the starting Hessian.");
+
+        Chemistry::Basis missing;
+        o.preconditionerBasis=&missing;
+        o.maxIterations=1;
+        const auto fallback=OptimizeGeometry(s,o);
+        require(!fallback.preconditioned && !fallback.preconditionerDiagnostic.empty() &&
+            fallback.history.size()==2 && fallback.point.coordinates.isApprox(plain.history[1].coordinates),
+            "Missing auxiliary basis did not restore the ordinary BFGS step.");
+
+        // Simulate allocation failure when the auxiliary RHF surface copies
+        // its progress callback. The target surface must stay usable.
+        struct FailHessianCopy {
+            bool armed=false;
+            FailHessianCopy()=default;
+            FailHessianCopy(const FailHessianCopy& other) {
+                if (other.armed) throw std::bad_alloc();
+            }
+            void operator()(const std::string& stage,size_t,size_t) {
+                armed=stage.find("starting Hessian")!=std::string::npos;
+            }
+        };
+        s.progress=FailHessianCopy{};
+        o.preconditionerBasis=&small;
+        const auto exhausted=OptimizeGeometry(s,o);
+        require(!exhausted.preconditioned && exhausted.preconditionerDiagnostic.find("memory")!=std::string::npos &&
+            exhausted.history.size()==2 && exhausted.point.coordinates.isApprox(plain.history[1].coordinates),
+            "Auxiliary allocation failure did not restore the ordinary BFGS step.");
+
+        std::atomic_bool stop{false};
+        s.progress=[&](const std::string&,size_t,size_t) { stop=true; };
+        const auto stopped=OptimizeGeometry(s,o,&stop);
+        require(stop && !stopped.converged && stopped.preconditionerDiagnostic.empty() &&
+            stopped.history.size()==1 && stopped.rejectedSteps==0 &&
+            stopped.diagnostic.find("cancelled")!=std::string::npos,"Cancellation during BFGS initialization.");
+    }
+
     void checkRollback(SurfaceSpec s)
     {
         OptimizationOptions o;
@@ -952,6 +1015,7 @@ void runStructureTests(const std::filesystem::path& sto)
     triplesDipole(lih);
     scalarSurface(h2);
     checkRollback(h2);
+    checkPreconditioner(basis,sto.parent_path());
     for (double r : {1.,1.9}) {
         h2.molecule.atoms[1].SetPosition({0,0,r});
         compareMinima(h2);

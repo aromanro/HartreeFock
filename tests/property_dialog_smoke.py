@@ -229,6 +229,42 @@ def check(process):
     set_text("SPIN_A", "0")
     set_text("SPIN_B", "0")
     set_text("XYZ", "2\r\nH2\r\nH 0 0 0\r\nH 0 0 1.4")
+    select("TASK", 2)  # Optimize geometry
+    precondition = control("PRECONDITION")
+    assert ui.IsWindowEnabled(precondition) and send(precondition, GETCHECK) == 1
+    # Auto resolves neutral OH to UHF, but the closed-shell OH- ion to RHF.
+    set_text("XYZ", "2\r\nOH\r\nO 0 0 0\r\nH 0 0 1.8")
+    select("SCF", 0)
+    assert not ui.IsWindowEnabled(precondition)
+    set_text("SPIN_A", "5")
+    set_text("SPIN_B", "5")
+    assert ui.IsWindowEnabled(precondition)
+    set_text("SPIN_B", "4")
+    assert not ui.IsWindowEnabled(precondition)
+    set_text("SPIN_A", "0")
+    set_text("SPIN_B", "0")
+    # Replace the multiline selection to send the same EN_CHANGE as a paste.
+    h2 = c.create_unicode_buffer("2\r\nH2\r\nH 0 0 0\r\nH 0 0 1.4")
+    send(control("XYZ"), 0xB1, 0, -1)  # EM_SETSEL
+    send(control("XYZ"), 0xC2, 1, c.addressof(h2))  # EM_REPLACESEL
+    assert ui.IsWindowEnabled(precondition) and send(precondition, GETCHECK) == 1
+    select("SCF", 1)
+    send(precondition, CLICK)
+    select("TASK", 1)  # Derivatives at input geometry
+    assert not ui.IsWindowEnabled(precondition) and send(precondition, GETCHECK) == 0
+    select("TASK", 2)
+    assert ui.IsWindowEnabled(precondition) and send(precondition, GETCHECK) == 0
+    ordinary = calculate()
+    assert "Accepted steps" in ordinary and "Preconditioned BFGS" not in ordinary
+    send(ui.GetDlgItem(dialog, 2), CLICK)
+    wait(lambda: dialog not in windows(process), "closing the optimization result", 5)
+    dialog = open_dialog()
+    precondition = control("PRECONDITION")
+    assert ui.IsWindowEnabled(precondition) and send(precondition, GETCHECK) == 0
+    send(precondition, CLICK)
+    assert "Preconditioned BFGS" in calculate()
+    print("Ordinary and preconditioned BFGS and saved optimizer choice passed")
+    select("TASK", 1)
     for item in ("GRAD", "HESS", "DIPOLE"):
         select(item, 3)
     report = calculate()
@@ -329,6 +365,7 @@ def check(process):
     assert send(control("DIPOLE"), 0x147) == 1
     correlated = calculate()
     assert "CCSD(T)" in correlated and "Minimum verified" in correlated
+    assert "Preconditioned BFGS" in correlated
     assert "IR intensity (km/mol)" in correlated and "Field evaluations 300" in correlated
     select("IR_UNITS", 0)
     assert "IR intensity (relative)" in calculate(True)

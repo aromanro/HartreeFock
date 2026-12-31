@@ -51,8 +51,11 @@ namespace {
         j.task=PropertyTask::Infrared;
         auto& d=j.derivatives;
         d.gradient=d.hessian=d.dipoleJacobian=DerivativeMethod::Numerical;
+        j.preconditionerBasis=basis;
         const auto field=CalculateProperties(j);
         const auto relative=PresentProperties(field,{});
+        if(!field.optimization->preconditioned || relative.report.find("Preconditioned BFGS")==std::string::npos)
+            throw std::runtime_error("Missing RHF starting Hessian for charged MP2 geometry.");
         PropertyDisplay display;
         display.absoluteIR=true;
         const auto absolute=PresentProperties(field,display);

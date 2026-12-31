@@ -882,6 +882,10 @@ namespace {
         }
     }
     void history(std::ostream& text,const OptimizationResult& opt) {
+        if(opt.preconditioned)
+            text<<"Preconditioned BFGS, one additional analytical RHF starting Hessian\n";
+        else if(!opt.preconditionerDiagnostic.empty())
+            text<<"Ordinary BFGS, starting Hessian unavailable. "<<opt.preconditionerDiagnostic<<'\n';
         text<<"Accepted steps "<<(opt.history.empty()?0:opt.history.size()-1)<<", rejected "<<opt.rejectedSteps
             <<", evaluations "<<opt.evaluations<<"\nEnergy   change   max gradient   RMS gradient   max step   overlap\n";
         for(const auto& step:opt.history)
@@ -1296,6 +1300,7 @@ PropertyResult CalculateProperties(const PropertyJob& j,Stop cancel,
     opt.differenceStep=j.derivatives.step;
     opt.extrapolate=j.derivatives.extrapolate;
     opt.progress=optimizationProgress;
+    if(j.preconditionerBasis) opt.preconditionerBasis=&*j.preconditionerBasis;
     switch(j.task) {
     case PropertyTask::SpinOrbit:
         result.soc=spinOrbit(j,result.geometry,cancel);

@@ -53,6 +53,19 @@ For H₂/STO-3G at 1.4 bohr, expect about −1.116714325 hartree and a second-at
 
 The optimizer uses projected Cartesian BFGS with bounded steps and backtracking. By default the maximum internal gradient must fall below 10⁻⁵ hartree/bohr. After any motion, the last accepted displacement must also be at most 10⁻⁵ bohr per atom or the absolute energy change at most 10⁻¹⁰ hartree. `fit.history` records accepted steps. A failed line search leaves `fit.point` at the last accepted geometry. Reject a minimum assignment when `modes.imaginary` is nonzero and investigate marginal modes. A stationary point can be a saddle.
 
+For **preconditioned BFGS**, supply a small basis before calling `OptimizeGeometry`. The library borrows it for the call. A null pointer (the library default) keeps ordinary BFGS. The desktop dialog supplies STO-3G when **Precondition BFGS** is checked. An asynchronous `PropertyJob` owns its copy via `job.preconditionerBasis = auxiliary;`.
+
+```cpp
+Chemistry::Basis auxiliary;
+auxiliary.Load("HartreeFock/sto3g.txt");
+options.preconditionerBasis = &auxiliary;
+auto preconditioned = OptimizeGeometry(s, options);
+```
+
+For a restricted ground state that needs a step, the [optimizer](HartreeFock/GeometryOptimizer.cpp) computes an independent analytical RHF Hessian at the input geometry with the same nuclear positions, electron counts and angular convention. It projects out translation and rotation, floors curvatures at 0.05 hartree/bohr² before inversion and projects again. This bounds the initial step along soft or unstable directions. The floor applies only to the initial inverse Hessian. BFGS updates, line searches and convergence checks use the requested surface. The final Hessian and frequencies are computed independently.
+
+`fit.preconditioned` indicates that the optimizer used the extra Hessian. `fit.evaluations` counts only target-surface evaluations. If the reference is ineligible, the basis lacks an element or the auxiliary calculation fails, `fit.preconditionerDiagnostic` explains why optimization continued with ordinary BFGS. An already stationary input skips the extra calculation.
+
 On an open-shell HF surface, a fresh SCF guess can jump to a different electronic state. If the line search rejects the first trial, it can retry the same geometry from the last accepted occupied orbitals before shortening the step. Subsequent trials in that line search use the same starting orbitals. The trial budget, overlap requirement and energy checks still apply.
 
 ## Choose a derivative method
@@ -71,7 +84,7 @@ With `d = 3N`, a numerical Hessian takes `1 + 2d²` energies including the cente
 
 The comparison reports store analytical and numerical tensors, signed differences, RMS and maximum absolute error, and zero-based row and column of the maximum. With extrapolation they also include both raw numerical estimates. Inspect `evaluations`, `maxResidual` and `hessianAsymmetry`. The latter measures the largest entry of H − Hᵀ before symmetrization. A failed displacement throws with the affected atom, axis and offset.
 
-With **Also use half step** (`extrapolate = true`), each numerical derivative also reports the maximum absolute and RMS entries of D(h/2) − D(h). Read `gradientSensitivity`, `hessianSensitivity` and `dipoleSensitivity` in the derivative result. These optional values use the raw Cartesian tensors before extrapolation and symmetrization. They are available for numerical-only methods, including MP2, and for Hessians obtained by differencing analytical gradients. They measure step dependence. Check a third step to distinguish truncation from electronic noise.
+With **Half step** (`extrapolate = true`), each numerical derivative also reports the maximum absolute and RMS entries of D(h/2) − D(h). Read `gradientSensitivity`, `hessianSensitivity` and `dipoleSensitivity` in the derivative result. These optional values use the raw Cartesian tensors before extrapolation and symmetrization. They are available for numerical-only methods, including MP2, and for Hessians obtained by differencing analytical gradients. They measure step dependence. Check a third step to distinguish truncation from electronic noise.
 
 ## Choose a surface
 

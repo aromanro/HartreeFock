@@ -282,6 +282,7 @@
 #define IDC_DP_PROGRESS                 1236
 #define IDC_DP_PROGRESS_DETAILS         1237
 #define IDC_PROP_H2O_PRESET             1238
+#define IDC_PROP_PRECONDITION           1239
 
 // Next default values for new objects
 // 
@@ -289,7 +290,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        321
 #define _APS_NEXT_COMMAND_VALUE         32777
-#define _APS_NEXT_CONTROL_VALUE         1239
+#define _APS_NEXT_CONTROL_VALUE         1240
 #define _APS_NEXT_SYMED_VALUE           311
 #endif
 #endif

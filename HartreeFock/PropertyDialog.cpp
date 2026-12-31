@@ -6,6 +6,7 @@
 #include "WaterRotation.h"
 #include "InfraredOptionsDialog.h"
 #include "CalculationProgress.h"
+#include "ChemUtils.h"
 #include "VibrationalSolverPolicy.h"
 #include "CISettingsDialog.h"
 #include <charconv>
@@ -649,7 +650,7 @@ namespace {
 			for (int id : { IDC_PROP_TASK, IDC_PROP_METHOD, IDC_PROP_UNIT, IDC_PROP_SCF, IDC_PROP_BASIS, IDC_PROP_ANGULAR_BASIS,
 					IDC_PROP_GRAD, IDC_PROP_HESS, IDC_PROP_DIPOLE, IDC_PROP_CIS_SOLVER })
 				result.selections.emplace_back(id, index(id));
-			for (int id : { IDC_PROP_MIX, IDC_PROP_EXTRAP, IDC_PROP_SCALAR, IDC_PROP_APPROX })
+			for (int id : { IDC_PROP_MIX, IDC_PROP_EXTRAP, IDC_PROP_SCALAR, IDC_PROP_APPROX, IDC_PROP_PRECONDITION })
 				result.checks.emplace_back(id, checked(id));
 			result.ci = ci;
 			result.socCI = socCI;
@@ -706,6 +707,7 @@ namespace {
 			SetDlgItemText(IDC_PROP_STEP, L"0.005");
 			SetDlgItemText(IDC_PROP_FIELD_STEP, L"0.001");
 			CheckDlgButton(IDC_PROP_EXTRAP, BST_CHECKED);
+			CheckDlgButton(IDC_PROP_PRECONDITION, BST_CHECKED);
 			if (saved) {
 				const auto& in = saved->inputs;
 				ci = in.ci;
@@ -1130,6 +1132,47 @@ namespace {
 			enable();
 		}
 
+		bool pairedInput()
+		{
+			int alpha, beta;
+			if (!Parse::number(value(IDC_PROP_SPIN_A).GetString(), alpha) ||
+				!Parse::number(value(IDC_PROP_SPIN_B).GetString(), beta)) return false;
+			if (alpha || beta) return alpha == beta;
+
+			// With automatic populations, Molecule::Init pairs an even number
+			// of electrons. Read just the symbols, without expanding shells on each edit.
+			std::istringstream input(CStringA(value(IDC_PROP_XYZ)).GetString());
+			std::string line, symbol;
+			int count;
+			if (!(input >> count) || count <= 0 || !std::getline(input, line) || !std::getline(input, line))
+				return false;
+			unsigned electrons = 0;
+			for (int i = 0; i < count; ++i) {
+				if (!std::getline(input, line) || !(std::istringstream(line) >> symbol)) return false;
+				const auto z = Chemistry::ChemUtils::GetZForAtom(symbol);
+				if (!z) return false;
+				electrons += z;
+			}
+			return electrons % 2 == 0;
+		}
+
+		const Chemistry::Basis* preconditionerBasis()
+		{
+			const auto t = task();
+			if ((t != Task::Optimize && t != Task::Infrared && t != Task::AnharmonicIR) ||
+				gridModes() || index(IDC_PROP_SCF) == 2) return nullptr;
+			const auto method = methods[methodIndex()];
+			if (method == Method::CIS || (method && IsCI(*method) &&
+				(GetDlgItemInt(IDC_PROP_ROOT) || ci.twiceSpin > 0))) return nullptr;
+			return document.GetBasis(BasisSets::sto3gIndex);
+		}
+
+		void updatePreconditioner()
+		{
+			GetDlgItem(IDC_PROP_PRECONDITION)->EnableWindow(!worker.valid() && preconditionerBasis() &&
+				(index(IDC_PROP_SCF) != 0 || pairedInput()));
+		}
+
 		void enable()
 		{
 			const bool busy = worker.valid();
@@ -1151,6 +1194,7 @@ namespace {
 			for (int id : { IDC_PROP_MERGE, IDC_PROP_FLOOR })
 				GetDlgItem(id)->EnableWindow(!busy && !index(IDC_PROP_PROFILE));
 			GetDlgItem(IDC_PROP_JOBS)->EnableWindow(!busy);
+			updatePreconditioner();
 			for (int id : { IDC_PROP_IR_OPTIONS, IDC_PROP_SHOW_MAIN, IDOK })
 				GetDlgItem(id)->ShowWindow(busy ? SW_HIDE : SW_SHOW);
 			CalculationUI::showProgress(*this, IDC_PROP_PROGRESS, IDC_PROP_PROGRESS_DETAILS, busy);
@@ -1542,6 +1586,9 @@ namespace {
 			auto& s = j.surface;
 			s.molecule = molecule();
 			s.restricted = restricted(s.molecule);
+			if (s.restricted && checked(IDC_PROP_PRECONDITION)) {
+				if (const auto* auxiliary = preconditionerBasis()) j.preconditionerBasis = *auxiliary;
+			}
 			s.useOrthonormalBasis = options.useOrthonormalBasis;
 			s.useDIIS = options.useDIIS;
 			s.useLotsOfMemory = options.useLotsOfMemory;
@@ -2041,6 +2088,8 @@ namespace {
 				id == IDC_PROP_SPIN_WEIGHTS || id == IDC_PROP_MASSES)))
 				updateSolverPreview();
 			if (HIWORD(w) == CBN_SELCHANGE && (id == IDC_PROP_PROFILE || id == IDC_PROP_SCF)) enable();
+			if (HIWORD(w) == EN_CHANGE && (id == IDC_PROP_ROOT || id == IDC_PROP_XYZ ||
+				id == IDC_PROP_SPIN_A || id == IDC_PROP_SPIN_B)) updatePreconditioner();
 			if (HIWORD(w) == CBN_SELCHANGE && (id == IDC_PROP_DIPOLE_MODEL || id == IDC_PROP_CIS_SOLVER)) {
 				updateHint();
 				enable();

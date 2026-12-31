@@ -9,6 +9,7 @@
 
 namespace BasisSets {
 
+	inline constexpr int sto3gIndex = 0;
 	inline constexpr int defaultIndex = 1;    // STO-6G
 	inline constexpr int diffuseHIndex = 20;  // 6-311++G** accepts the optional extra p shells.
 	inline constexpr int augVDZIndex = 23;

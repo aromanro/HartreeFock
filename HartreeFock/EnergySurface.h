@@ -142,6 +142,9 @@ namespace HartreeFock {
         double stepLimit = .2;
         int maxIterations = 100, maxTrials = 16;
         std::function<void(const OptimizationStep&)> progress;
+        // Optional small basis for one analytical RHF starting Hessian.
+        // Borrowed only for the duration of the optimization. Null uses ordinary BFGS.
+        const Chemistry::Basis* preconditionerBasis = nullptr;
     };
     struct OptimizationResult {
         SurfacePoint point;
@@ -150,6 +153,9 @@ namespace HartreeFock {
         std::size_t evaluations = 0, rejectedSteps = 0;
         bool converged = false;
         std::string diagnostic;
+        // evaluations counts only the requested surface, excluding the auxiliary RHF solve.
+        bool preconditioned = false;
+        std::string preconditionerDiagnostic; // reason for falling back to ordinary BFGS
     };
     // initialAnchor identifies the state to follow into the initial geometry.
     OptimizationResult OptimizeGeometry(const SurfaceSpec&, const OptimizationOptions& = {},

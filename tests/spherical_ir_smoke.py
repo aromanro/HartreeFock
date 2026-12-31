@@ -194,6 +194,7 @@ def check(process):
 
     # Exercise the shipped preset. Never start the reference electronic grid.
     send(item(dialog, "IDC_PROP_CO2_PRESET"), CLICK)
+    assert not ui.IsWindowEnabled(item(dialog, "IDC_PROP_PRECONDITION"))
     for name, expected in [("TASK", 10), ("METHOD", 1), ("BASIS", 28),
                            ("ANGULAR_BASIS", 1), ("DIPOLE_MODEL", 3)]:
         assert send(item(dialog, "IDC_PROP_" + name), 0x147) == expected
